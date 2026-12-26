@@ -17,29 +17,29 @@ The `v0.0.23` snapshot matches the syntax below.
 
 ## Write this
 
-| Write                                                          | Not                                 |
-| -------------------------------------------------------------- | ----------------------------------- |
-| `pub` exported items/fields; `priv` hidden                     | bare new items                      |
-| `@derive(Copy)` / `linear struct`                              | `copy struct`                       |
-| `let i: u64 = 0`; `i += 1`                                     | `let mut`                           |
-| `loop (i: u64 = 0) { ... continue(i + 1) }`                    | `recur(..)`                         |
-| `provide { std.mem.Arena } { .. }`                             | `region { .. }`                     |
-| `s.len()`, `v.len()`, `m.len()`                                | `s.len`                             |
-| `get_view` / `get_cloned` (`get` fails, `[i]` traps)           | `v.get(i)?`                         |
-| `dbg(expr)` (stderr; banned in external deps)                  | ad-hoc prints                       |
-| `std.sys.Stdio.write_out(s)?` (in `Host`)                      | `std.os.print` (needs FFI)          |
-| `pub fn main() -> u8`: the exit status                         | `std.os.exit(1)` (needs FFI)        |
-| `std.os.args()[0]`: the first argument, not the program's name | `std.os.args()[1]`                  |
-| `.Some(x)`, `.None`, `.Ok(x)`, `.Err(e)`                       | `Option.Some { value: x }`          |
-| `f() catch { E { .. } => v }`, `f() ?? v`                      | `catch { _ => () }`                 |
-| `f(mut x)`, `f(move x)` (dot `mut` is automatic)               | `f(x)` for `mut`/`move`             |
-| `fn f(x: T) -> U needs { S } fails { E }`                      | `needs`/`fails` before `-> U`       |
-| `if x is .Some(v)`, `let .Some(v) = x else { return }`         | 2-arm `match` -> `bool`             |
-| `std.u64.MAX`, `fail .BadInput`                                | `u64::MAX`, `fail MyError.BadInput` |
-| `'\n'`, `x + 1`, `[]`, `Map.new()` (omit inferred types)       | `10u8`, `Vec.new<T>()`              |
-| `x.to_u64()`, `"hi $name (${u.age + 1})"`, `s.push(t)`         | `as`, `"$u.age"`, `+` on `str`      |
-| `for i in 0..n`, `1..=n`; `match` guards `x if ...`            | typed binder / range patterns       |
-| `xs.filter { x => x.ok }`, `A -> B`, `ensures { r => r > 0 }`  | `\|x\|`, `\|A\| -> B`               |
+| Write | Not |
+|---|---|
+| `pub` exported items/fields; `priv` hidden | bare new items |
+| `@derive(Copy)` / `linear struct` | `copy struct` |
+| `let i: u64 = 0`; `i += 1` | `let mut` |
+| `loop (i: u64 = 0) { ... continue(i + 1) }` | `recur(..)` |
+| `provide { std.mem.Arena } { .. }` | `region { .. }` |
+| `s.len()`, `v.len()`, `m.len()` | `s.len` |
+| `get_view` / `get_cloned` (`get` fails, `[i]` traps) | `v.get(i)?` |
+| `dbg(expr)` (stderr; banned in external deps) | ad-hoc prints |
+| `std.sys.Stdio.write_out(s)?` (in `Host`) | `std.os.print` (needs FFI) |
+| `pub fn main() -> u8`: the exit status | `std.os.exit(1)` (needs FFI) |
+| `std.os.args()[0]`: the first argument, not the program's name | `std.os.args()[1]` |
+| `.Some(x)`, `.None`, `.Ok(x)`, `.Err(e)` | `Option.Some { value: x }` |
+| `f() catch { E { .. } => v }`, `f() ?? v` | `catch { _ => () }` |
+| `f(mut x)`, `f(move x)` (dot `mut` is automatic) | `f(x)` for `mut`/`move` |
+| `fn f(x: T) -> U needs { S } fails { E }` | `needs`/`fails` before `-> U` |
+| `if x is .Some(v)`, `let .Some(v) = x else { return }` | 2-arm `match` -> `bool` |
+| `std.u64.MAX`, `fail .BadInput` | `u64::MAX`, `fail MyError.BadInput` |
+| `'\n'`, `x + 1`, `[]`, `Map.new()` (omit inferred types) | `10u8`, `Vec.new<T>()` |
+| `x.to_u64()`, `"hi $name (${u.age + 1})"`, `s.push(t)` | `as`, `"$u.age"`, `+` on `str` |
+| `for i in 0..n`, `1..=n`; `match` guards `x if ...` | typed binder / range patterns |
+| `xs.filter { x => x.ok }`, `A -> B`, `ensures { r => r > 0 }` | `\|x\|`, `\|A\| -> B` |
 
 Closures (`v0.0.17`+): `retry() { ... }` for 0-arg; parens in `if`/`while`/`match`/`for` headers ([language.md](references/language.md#closures)). `@prelude` (`Vec`, `Option`, `Map`, `Ordering`, struct `NotFound`) resolves bare. Idioms: `std.mem.take`/`replace`, `Vec.replace`/`take`, `errdefer`/`defer`, `@ptr` FFI slices, `std.bytes.validate_utf8`, `to_str()` owns, `r"..."`/`"""`, `@overflow(wrap)` for wrapping math only, `@budget(max_heap_allocs: 0)` in test wrappers, `.clear()` loop reuse. No trailing `;`.
 
@@ -48,7 +48,6 @@ Closures (`v0.0.17`+): `retry() { ... }` for 0-arg; parens in `if`/`while`/`matc
 Same as `blood guide std` (regen via `blood.drive.sync_skill_std_doc_main`):
 
 <!-- BEGIN GENERATED: guide-std -->
-
 ```text
 Blood std (exact sigs; params borrow unless mut/move; `blood map --sig std/FILE.blood`)
 CLI: pub fn main() fails { std.sys.IoError, std.Malformed } { provide { std.sys.Host } { let a = std.os.args(); let s = if a.len() > 0 { std.sys.Fs.read_text(a[0])? } else { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? }; std.sys.Stdio.write_out(s)? } }
@@ -95,7 +94,6 @@ std.json (@derive(std.Json); field @std.Json(omit_empty)): encode<T:std.Json>(T)
 std.path: join(str,str)->str parent(str)->str fails { NotFound } normalize(str)->str relative(base:str,p:str)->str OsPath.from_str(str)->OsPath | cli.RawOperand
 tests: std.r#test.TempDir.with_prefix(str)->TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } .close(move t) needs { std.sys.Fs } fails { std.sys.IoError } | provide { std.sys.MemFs } | UI: pkg/ui/app ui.app.run
 ```
-
 <!-- END GENERATED: guide-std -->
 
 ## Already Exists
@@ -136,22 +134,21 @@ No stutter (`csv.parse`), `Owner.Companion`, `Error`/`Owner.Error`/`FooError`, `
 
 `blood --help` / `--help-all` / `blood VERB -h`. Piped output is compact. `check`, `test` (without `--update`), and `build` preserve files byte-for-byte. Non-test files run sibling `*_tests.blood` + 1-hop callers (widening if none match and none were refused). By default, a bare name picking `>500` tests, or widening by `>500`, needs `--all-reaching` (or `BLOOD_TEST_ALL_REACHING=1`). Outside `--list`, cache hits can lift the cap.
 
-| Question                       | Command (`blood [--db DIR] [--store-branch NAME] ...`)                                                                                                                                                                                                                                                                      |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Start, learn, inspect          | `new [PATH] [--name PKG] [--lib \| --workspace]` / `guide [topic\|list]` / `show [--sig \| --docs \| --callers \| --expanded] SYM...`                                                                                                                                                                                       |
-| Bind the checkout              | `load DIR` (a plain load checks the whole checkout)                                                                                                                                                                                                                                                                         |
-| Check, lint                    | `check [PATH\|SYM...]` / `lint [--fix [--dry-run]] [--dead [--entry NAME]...] [NAME\|FILE...]` / `rewrite (--to VER\|--pass NAME\|RULES.blood)`                                                                                                                                                                             |
-| Signatures and structure       | `map [PATH\|GLOB...] [--sig] [--docs] [--all] [--deps] [--outline] [--kind fn\|type\|trait\|impl\|test]`                                                                                                                                                                                                                    |
-| Tests                          | `test [TARGET...] [-k TEXT] [--all-reaching] [--list] [--dev \| --release] [--guard[=underflow]] [--seed N \| --seeds N\|START:COUNT \| --fuzz N\|Ns \| --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm\|native] [--trace] [--timeout SEC\|TEST=SEC]... [--show-output] [--update] [--slowest N]`             |
-| Build and measure              | `build [ENTRY] [-o OUT] [--dev] [--emit exe\|dylib\|cdylib\|staticlib\|ir] [--target TRIPLE]` / `build --std-store DIR` / `run [--dev \| --release] [--symbols] [--target TRIPLE] [ENTRY \| FILE.blood] [-- ARGS...]` / `bench [-k SUBSTR] [--compare REF]` / `profile ENTRY [--alloc] [--heap-live] [--compare TAG\|PATH]` |
-| Packages, cache and toolchains | `pkg add\|remove\|update\|lock\|fetch\|why\|info` / `cache prune [--max-gb N] [--dry-run]` / `toolchain install <ver>\|list\|default <ver>\|use <ver>` / `update [--check] [--offline]` / `daemon start\|stop\|status\|serve [--stdio]` / `lsp`                                                                             |
+| Question | Command (`blood [--db DIR] [--store-branch NAME] ...`) |
+|---|---|
+| Start, learn, inspect | `new [PATH] [--name PKG] [--lib \| --workspace]` / `guide [topic\|list]` / `show [--sig \| --docs \| --callers \| --expanded] SYM...` |
+| Bind the checkout | `load DIR` (a plain load checks the whole checkout) |
+| Check, lint | `check [PATH\|SYM...]` / `lint [--fix [--dry-run]] [--dead [--entry NAME]...] [NAME\|FILE...]` / `rewrite (--to VER\|--pass NAME\|RULES.blood)` |
+| Signatures and structure | `map [PATH\|GLOB...] [--sig] [--docs] [--all] [--deps] [--outline] [--kind fn\|type\|trait\|impl\|test]` |
+| Tests | `test [TARGET...] [-k TEXT] [--all-reaching] [--list] [--dev \| --release] [--guard[=underflow]] [--seed N \| --seeds N\|START:COUNT \| --fuzz N\|Ns \| --replay TOKEN] [--trials N] [--shrink-probes N] [--engine vm\|native] [--trace] [--timeout SEC\|TEST=SEC]... [--show-output] [--update] [--slowest N]` |
+| Build and measure | `build [ENTRY] [-o OUT] [--dev] [--emit exe\|dylib\|cdylib\|staticlib\|ir] [--target TRIPLE]` / `build --std-store DIR` / `run [--dev \| --release] [--symbols] [--target TRIPLE] [ENTRY \| FILE.blood] [-- ARGS...]` / `bench [-k SUBSTR] [--compare REF]` / `profile ENTRY [--alloc] [--heap-live] [--compare TAG\|PATH]` |
+| Packages, cache and toolchains | `pkg add\|remove\|update\|lock\|fetch\|why\|info` / `cache prune [--max-gb N] [--dry-run]` / `toolchain install <ver>\|list\|default <ver>\|use <ver>` / `update [--check] [--offline]` / `daemon start\|stop\|status\|serve [--stdio]` / `lsp` |
 
 Global flags: `--db`, `--store-branch` (not `test`), `--json`, `--color`, `--no-color`, `--format=tty|compact|json`, `--frozen` (locked/offline), `--read-only-store`, `--self-profile[-json]`, `--self-profile-trace`, `--all-errors`. `BLOOD_DAEMON=1` opts into resident daemon (`check`/`build`).
 
 ## Install
 
 **Recommended (installer):**
-
 - **macOS 15+ arm64 / Linux x86-64-v3 (glibc 2.27+):** check [Releases](https://github.com/anomalyco/blood/releases) for a matching latest-release archive, then download, inspect, and run `https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh` (`sh install.sh`). It installs `blood` and its precompiled `std-store` into `~/.blood` (SHA-256 verified, atomic staging). Then run `export PATH="$HOME/.blood/bin:$PATH"` and `blood --version`. Update later with `blood update` (`blood update --check` only checks; manages installs under `~/.blood/toolchains`).
 - **Linux arm64 (glibc 2.27+):** `install.sh`, `blood update`, and downloads of missing pinned versions use the `linux-arm64` archive when a release has one.
 - **Windows 10/11 x86-64-v3 (experimental in `0.x`):** native builds need Clang 16+, `lld-link`, MSVC C++ Build Tools, Windows SDK. If [Releases](https://github.com/anomalyco/blood/releases) has a Windows ZIP, download, inspect, and run `https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1` in PowerShell 5.1 or 7 (`powershell -File install.ps1` or `pwsh -File install.ps1`); it adds `$env:LOCALAPPDATA\Programs\Blood\bin` to user `PATH`. Open a new terminal and run `blood --version`. Otherwise see `docs/windows-bootstrap.md` in the Blood repo.
@@ -210,13 +207,13 @@ Intel macOS is cross-compile only. `blood guide` prints a minimal package, workf
 
 ## Where to read next
 
-| Need                              | Read                                                                                                  |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| One topic, offline                | `blood guide packages\|ffi\|effects\|bytes\|concurrency\|testing\|ui\|perf`                           |
-| A `std` function                  | Signatures above; in a project, `blood map --sig 'std.text.*'` or `'std.*gzip*'`                      |
-| One definition                    | `blood show --docs std.sys.run_bytes std.time.parse_rfc3339`; plain `blood show` adds fields/variants |
-| A package                         | `README.md` under `pkg/`, or `blood map --sig 'csv.*'` once added                                     |
-| A whole program                   | `examples/`                                                                                           |
-| Language rules, errors, surprises | `references/{language,errors,traps}.md`                                                               |
-| Style and naming                  | `blood guide style\|naming`                                                                           |
-| Upgrading Blood                   | `blood guide upgrading` (`UPGRADE.md`, `api-diff.txt`, `blood rewrite`, `blood pkg update`)           |
+| Need | Read |
+|---|---|
+| One topic, offline | `blood guide packages\|ffi\|effects\|bytes\|concurrency\|testing\|ui\|perf` |
+| A `std` function | Signatures above; in a project, `blood map --sig 'std.text.*'` or `'std.*gzip*'` |
+| One definition | `blood show --docs std.sys.run_bytes std.time.parse_rfc3339`; plain `blood show` adds fields/variants |
+| A package | `README.md` under `pkg/`, or `blood map --sig 'csv.*'` once added |
+| A whole program | `examples/` |
+| Language rules, errors, surprises | `references/{language,errors,traps}.md` |
+| Style and naming | `blood guide style\|naming` |
+| Upgrading Blood | `blood guide upgrading` (`UPGRADE.md`, `api-diff.txt`, `blood rewrite`, `blood pkg update`) |
