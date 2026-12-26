@@ -1,0 +1,6 @@
+/// `ingest`: Vessel ingestion orchestration.
+Package {
+    name: "ingest"
+    version: "0.1.0"
+    deps: [Dep { name: "core" }]
+}

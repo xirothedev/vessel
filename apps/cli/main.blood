@@ -1,0 +1,8 @@
+namespace vessel_cli
+
+/// Vessel CLI entrypoint.
+pub fn main() {}
+
+test "cli entrypoint loads" {
+    assert true
+}

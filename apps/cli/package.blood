@@ -1,0 +1,12 @@
+/// `vessel-cli`: Vessel command-line interface.
+Package {
+    name: "vessel-cli"
+    version: "0.1.0"
+    entry: "vessel_cli.main"
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "resolver" }
+        Dep { name: "search" }
+        Dep { name: "codemod" }
+    ]
+}

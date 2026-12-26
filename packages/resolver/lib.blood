@@ -1,0 +1,5 @@
+namespace resolver
+
+test "resolver package loads" {
+    assert true
+}

@@ -1,0 +1,8 @@
+namespace vessel_api
+
+/// Vessel HTTP API entrypoint.
+pub fn main() {}
+
+test "api entrypoint loads" {
+    assert true
+}

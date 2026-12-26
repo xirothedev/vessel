@@ -1,0 +1,8 @@
+namespace vessel_worker
+
+/// Vessel worker entrypoint.
+pub fn main() {}
+
+test "worker entrypoint loads" {
+    assert true
+}

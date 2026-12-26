@@ -1,0 +1,36 @@
+# dependencies
+node_modules/
+
+# turbo
+.turbo/
+
+# Next.js
+.next/
+out/
+build/
+next-env.d.ts
+
+# build outputs
+dist/
+*.tsbuildinfo
+coverage/
+*.log
+
+# Blood
+.blood/
+*.o
+*.obj
+*.lib
+*.exp
+*.exe
+*.dll
+*.pdb
+
+# environment
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# OS
+.DS_Store

@@ -1,0 +1,13 @@
+{
+  "name": "@vessel/worker",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "blood build -o dist/vessel-worker"
+  },
+  "dependencies": {
+    "@vessel/core": "workspace:*",
+    "@vessel/store": "workspace:*",
+    "@vessel/ingest": "workspace:*"
+  }
+}

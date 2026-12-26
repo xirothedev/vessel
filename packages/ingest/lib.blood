@@ -1,0 +1,5 @@
+namespace ingest
+
+test "ingest package loads" {
+    assert true
+}

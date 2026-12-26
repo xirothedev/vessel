@@ -1,0 +1,5 @@
+namespace codemod
+
+test "codemod package loads" {
+    assert true
+}

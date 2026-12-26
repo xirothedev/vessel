@@ -1,0 +1,15 @@
+Workspace {
+    members: [
+        "apps/api",
+        "apps/cli",
+        "apps/mcp",
+        "apps/worker",
+        "packages/core",
+        "packages/store",
+        "packages/ingest",
+        "packages/resolver",
+        "packages/search",
+        "packages/codemod",
+    ]
+    toolchain: "0.0.23"
+}

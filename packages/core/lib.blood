@@ -1,0 +1,10 @@
+namespace core
+
+/// Canonical engine name used by every Vessel surface.
+pub fn engine_name() -> str {
+    "vessel"
+}
+
+test "core exposes the engine name" {
+    assert engine_name() == "vessel"
+}

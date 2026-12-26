@@ -1,0 +1,5 @@
+namespace search
+
+test "search package loads" {
+    assert true
+}

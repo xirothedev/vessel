@@ -1,0 +1,14 @@
+{
+  "name": "@vessel/cli",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "blood build -o dist/vessel-cli"
+  },
+  "dependencies": {
+    "@vessel/core": "workspace:*",
+    "@vessel/resolver": "workspace:*",
+    "@vessel/search": "workspace:*",
+    "@vessel/codemod": "workspace:*"
+  }
+}

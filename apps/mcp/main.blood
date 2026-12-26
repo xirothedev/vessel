@@ -1,0 +1,8 @@
+namespace vessel_mcp
+
+/// Vessel MCP server entrypoint.
+pub fn main() {}
+
+test "mcp entrypoint loads" {
+    assert true
+}

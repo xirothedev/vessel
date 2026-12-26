@@ -1,0 +1,5 @@
+namespace store
+
+test "store package loads" {
+    assert true
+}

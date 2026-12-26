@@ -1,0 +1,11 @@
+/// `vessel-worker`: Vessel indexing and codemod worker.
+Package {
+    name: "vessel-worker"
+    version: "0.1.0"
+    entry: "vessel_worker.main"
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "store" }
+        Dep { name: "ingest" }
+    ]
+}

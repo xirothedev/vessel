@@ -1,0 +1,5 @@
+/// `core`: Vessel domain types and pure transformations shared by every surface.
+Package {
+    name: "core"
+    version: "0.1.0"
+}

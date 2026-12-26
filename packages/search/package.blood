@@ -1,0 +1,6 @@
+/// `search`: Vessel retrieval and ranking.
+Package {
+    name: "search"
+    version: "0.1.0"
+    deps: [Dep { name: "core" }]
+}
