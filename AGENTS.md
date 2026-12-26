@@ -14,6 +14,10 @@ GitHub Issues in `xirothedev/vessel`. See `docs/agents/issue-tracker.md`.
 
 Default five canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
 
+### Blood language
+
+Load the `blood` skill (`.agents/skills/blood/SKILL.md`) before writing, reviewing, or testing Blood code. Workers must use it for Blood changes.
+
 ### Domain docs
 
 Multi-context layout: root `GLOSSARY-MAP.md` points to per-app and per-package glossaries. See `docs/agents/domain.md`.
