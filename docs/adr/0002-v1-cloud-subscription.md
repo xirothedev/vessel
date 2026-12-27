@@ -49,9 +49,10 @@ plan and credit entitlements rather than self-host license keys.
 - The v1 payment provider is **PayPal Business for a Vietnamese legal entity**,
   using SolidInvoice's built-in PayPal gateway (PayPal Express/Pro). Customers
   pay by card or PayPal through a hosted payment link attached to each invoice.
-  Payment webhooks mark invoices as paid, and an operator confirms
-  activation/renewal. No card is stored and no auto-recurring charge is made in
-  v1.
+  Payment webhooks verify provider authenticity/signatures and are idempotent
+  under replay before marking invoices paid; invalid or duplicate events do not
+  change invoice state. An operator confirms activation/renewal. No card is
+  stored and no auto-recurring charge is made in v1.
 - Stripe is not used in v1 because Stripe's official global availability list
   does not include Vietnam and Stripe Managed Payments does not support
   Vietnamese sellers. Paddle (merchant of record) supports Vietnam but would
@@ -131,8 +132,9 @@ this ADR records the two-mode requirement and the billing model.
 - **v1 includes:** shared hosted public index and per-tenant private rows,
   tenant-scoped auth/tokens, minimal tenant isolation, usage ledger, credit
   plans/top-ups/free tier/trial, SolidInvoice invoice automation, PayPal hosted
-  payment links, manual onboarding/provisioning, backup/restore and break-glass
-  operations, and the MCP direct/code modes above.
+  payment links with signature-verified idempotent webhooks, manual
+  onboarding/provisioning, backup/restore and break-glass operations, and the
+  MCP direct/code modes above.
 - **v1.1 retains:** advanced hosted SaaS and tenant lifecycle automation
   ([#18](https://github.com/xirothedev/vessel/issues/18)), auto-recurring
   saved-card billing, customer portal, dunning/refund/chargeback/tax

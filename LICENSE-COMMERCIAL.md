@@ -13,8 +13,8 @@ Vessel for 30 days for free.
 
 ## Who needs a commercial license
 
-All production use by a company, business, or organization requires a paid
-commercial license, including use by:
+All production use of the self-hosted software by a company, business, or
+organization requires a paid commercial license, including use by:
 
 - corporations, partnerships, and other legal entities;
 - sole proprietors, freelancers, and independent contractors doing client work;
@@ -22,6 +22,12 @@ commercial license, including use by:
 - nonprofits, educational institutions, and government bodies;
 - anyone offering Vessel to third parties as a managed or hosted service, or
   reselling it (separate hosted/commercial agreement required).
+
+Vessel's own hosted cloud service is governed by the v1 cloud subscription
+terms recorded in
+[docs/adr/0002-v1-cloud-subscription.md](./docs/adr/0002-v1-cloud-subscription.md),
+not by an additional self-host commercial license. That hosted subscription
+does not replace a commercial license for self-hosting.
 
 ## Annual terms summary
 
@@ -36,8 +42,8 @@ commercial license, including use by:
   separately in the commercial agreement or order form.
 - **Enforcement:** the commercial terms include self-reporting and an audit
   right. Vessel v1 uses no license-key gate; automated self-host license-key
-  issuance and recurring subscription automation are deferred to v1.1. The v1
-  cloud subscription is described in
+  issuance, auto-recurring saved-card charging, and provider-side subscription
+  automation are deferred to v1.1. The v1 cloud subscription is described in
   [docs/adr/0002-v1-cloud-subscription.md](./docs/adr/0002-v1-cloud-subscription.md).
   Telemetry is governed by [PRIVACY.md](./PRIVACY.md).
 

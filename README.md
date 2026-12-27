@@ -45,12 +45,14 @@ bun run build
 Vessel is source-available under the [Business Source License 1.1](./LICENSE).
 The Additional Use Grant allows free production use for individual personal,
 noncommercial projects and for contributing to Vessel. All company, business,
-and organizational production use requires a paid annual per-organization
-commercial license; see [LICENSE-COMMERCIAL.md](./LICENSE-COMMERCIAL.md) for the
-summary. A 30-day evaluation is free. Each version converts to
-GPL-2.0-or-later on the fourth anniversary of its first publicly available
-distribution. Contributions require an individual or corporate [CLA](./CLA.md),
-and telemetry is described in [PRIVACY.md](./PRIVACY.md). The v1 hosted cloud
-subscription, tenant isolation, billing, credit model, and MCP modes are
-recorded in
+and organizational production use of the self-hosted software requires a paid
+annual per-organization commercial license; see
+[LICENSE-COMMERCIAL.md](./LICENSE-COMMERCIAL.md) for the summary. Vessel's own
+hosted cloud service is governed by the v1 cloud subscription terms rather than
+an additional self-host commercial license. A 30-day evaluation is free. Each
+version converts to GPL-2.0-or-later on the fourth anniversary of its first
+publicly available distribution. Contributions require an individual or
+corporate [CLA](./CLA.md), and telemetry is described in
+[PRIVACY.md](./PRIVACY.md). The v1 hosted cloud subscription, tenant isolation,
+billing, credit model, and MCP modes are recorded in
 [docs/adr/0002-v1-cloud-subscription.md](./docs/adr/0002-v1-cloud-subscription.md).
