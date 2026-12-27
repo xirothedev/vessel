@@ -1,0 +1,38 @@
+/// Throwaway prototype for Vessel ticket #15 (ingest/query feasibility). NOT production code.
+Package {
+    name: "ingest_query_prototype"
+    version: "0.0.1"
+    entry: "ingest_query_prototype.main"
+    ffi: Ffi {
+        symbols: [
+            "vdb_open",
+            "vdb_close",
+            "vdb_exec",
+            "vdb_prepare",
+            "vdb_bind_text",
+            "vdb_bind_i64",
+            "vdb_bind_double",
+            "vdb_step",
+            "vdb_column_i64",
+            "vdb_column_double",
+            "vdb_column_text_len",
+            "vdb_column_text_copy",
+            "vdb_finalize",
+            "vdb_reset",
+            "vdb_clear_bindings",
+            "vdb_errmsg_copy",
+            "vdb_changes",
+            "vdb_last_insert_rowid",
+            "vdb_total_changes",
+        ]
+        linux: Link {
+            c_sources: ["ffi/vdb.c"]
+            libs: ["sqlite3"]
+            ld_flags: ["-L/usr/lib/x86_64-linux-gnu"]
+        }
+        macos: Link {
+            c_sources: ["ffi/vdb.c"]
+            libs: ["sqlite3"]
+        }
+    }
+}
