@@ -15,5 +15,7 @@ no eventual open-source conversion), FSL/FCL (internal company use is free, and
 they do not charge all organizations), and AGPL-3.0 (compliant companies can
 self-host for free). Telemetry is default-on, anonymous, and opt-out, and
 excludes documentation content, queries, URLs, file paths, secrets, and
-personal information. Automated billing, license-key issuance, and audit tooling
-are deferred to v1.1.
+personal information. V1 cloud subscription billing and tenancy are recorded in
+[ADR-0002](0002-v1-cloud-subscription.md); automated self-host license-key
+issuance, audit tooling, and recurring subscription automation remain deferred
+to v1.1.

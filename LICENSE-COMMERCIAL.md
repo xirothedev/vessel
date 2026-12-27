@@ -35,8 +35,11 @@ commercial license, including use by:
 - **Fees:** price, taxes, payment, renewal, and billing details are published
   separately in the commercial agreement or order form.
 - **Enforcement:** the commercial terms include self-reporting and an audit
-  right. Vessel v1 uses no license-key gate; automated billing and license-key
-  issuance are deferred to v1.1. Telemetry is governed by [PRIVACY.md](./PRIVACY.md).
+  right. Vessel v1 uses no license-key gate; automated self-host license-key
+  issuance and recurring subscription automation are deferred to v1.1. The v1
+  cloud subscription is described in
+  [docs/adr/0002-v1-cloud-subscription.md](./docs/adr/0002-v1-cloud-subscription.md).
+  Telemetry is governed by [PRIVACY.md](./PRIVACY.md).
 
 ## Contributors
 
