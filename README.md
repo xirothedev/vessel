@@ -56,3 +56,6 @@ corporate [CLA](./CLA.md), and telemetry is described in
 [PRIVACY.md](./PRIVACY.md). The v1 hosted cloud subscription, tenant isolation,
 billing, credit model, and MCP modes are recorded in
 [docs/adr/0002-v1-cloud-subscription.md](./docs/adr/0002-v1-cloud-subscription.md).
+The v1 MCP transport, tool contract, Context7 compatibility, and code-mode
+limits are recorded in
+[docs/adr/0003-mcp-contract.md](./docs/adr/0003-mcp-contract.md).

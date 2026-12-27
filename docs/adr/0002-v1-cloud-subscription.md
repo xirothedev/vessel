@@ -114,16 +114,18 @@ clients; the ledger records the mode used.
    constant for every Vessel method invoked inside the sandbox, with a
    per-method breakdown in the response. Sandbox execution errors do not
    charge credits.
-2. **Direct mode:** the surface exposes individual tools, including
-   Context7-compatible `resolve-library-id` and `query-docs` plus
-   Vessel-native documentation search, composition, upgrade/codemod, and
-   ingestion tools. Each billable call uses the same per-method constants as
-   inside `execute`, with no sandbox base fee. Discovery-only operations such
-   as `resolve-library-id`, docs/help, and method listing are credit-free and
+2. **Direct mode:** the surface exposes individual read-only tools,
+   including Context7-compatible `resolve-library-id` and `query-docs` plus
+   Vessel-native documentation search, composition, and upgrade/codemod tools.
+   Ingestion is handled through the API, CLI, web, and admin surfaces, not
+   MCP v1. Each billable call uses the same per-method constants as inside
+   `execute`, with no sandbox base fee. Discovery-only operations such as
+   `resolve-library-id`, docs/help, and method listing are credit-free and
    rate-limited. Failed calls do not charge credits.
 
-The detailed MCP schemas, tool names/arguments, Context7 compatibility matrix,
-sandbox isolation, and limits are decided in
+The MCP tool/transport contract, schemas, Context7 compatibility matrix,
+sandbox isolation, and limits are recorded in
+[ADR-0003](0003-mcp-contract.md) from
 [#10 Decide the MCP/code-mode contract and Context7 compatibility](https://github.com/xirothedev/vessel/issues/10);
 this ADR records the two-mode requirement and the billing model.
 
