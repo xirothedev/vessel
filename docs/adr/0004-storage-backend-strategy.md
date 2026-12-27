@@ -113,6 +113,7 @@ the measured baseline for the lightweight SQLite mode.
 - [#14](https://github.com/xirothedev/vessel/issues/14) decides deployment
   configuration, secrets, migration orchestration, connection/TLS handling,
   Postgres service shape, and the separate hosted resource budget.
-- The existing prototype and research prove only the SQLite/FTS5 path; Postgres
-  and alternate search-stack performance must be benchmarked as part of #12
-  before schema/ranking choices are locked.
+- The existing prototype and research prove only the SQLite/FTS5 path; ADR-0006
+  records the shared schema and default lexical BM25 ranking, while Postgres and
+  alternate search-stack performance remain benchmarked follow-ups before any
+  non-FTS stack is selected as default.
