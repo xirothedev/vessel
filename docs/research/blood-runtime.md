@@ -15,21 +15,21 @@
 
 ## Summary of native support
 
-| Capability | Native in Blood 0.0.23? | What Vessel should use / watch out for |
-| --- | --- | --- |
-| HTTP/1.1 and HTTP/2 servers, routing | **Yes** — pure Blood `pkg/http` | Route services with `@derive(http.Api)`; HTTP/1.1 live probe passed. Use an external TLS terminator in production. |
-| MCP stdio JSON-RPC | **Yes** — pure Blood `pkg/mcp`, `mcp.stdio`, `pkg/jsonrpc` | Live `initialize` / `tools/list` / `tools/call` probe passed. Mind protocol-version surface, 4 MiB default message limit, and JSON-RPC framing limits. |
-| JSON parse/serialize | **Yes** — `std.json` | `@derive(std.Json)`, streaming `Cursor`/`Pull`, pretty output. Typed decode depth cap is 128. |
-| Concurrency and scheduling | **Yes** — `std.tasks` + `pkg/schedule` | Structured scoped tasks, `PoolTasks` threads, deterministic test tasks, channels/mutex/atomics, retry/cron/jitter schedules. |
-| Process spawning | **Yes** — `std.sys.Process` | `Process.run` captures stdout/stderr with timeout; `spawn_io`/pipe children for streaming. Live probe passed. |
-| File I/O | **Yes** — `std.sys.Fs` | Read/write/atomic writes, directories, stat, locks, `MemFs` for tests. Live file probe passed through SQLite. |
-| SQLite | **Yes** — pure Blood `pkg/sql/sqlite` + `pkg/bsqlite` | No FFI. File SQLite probe passed and was readable by the `sqlite3` CLI with WAL mode. Check unsupported SQL features and WAL/file-lock limits. |
-| FFI to C libraries | **Yes**, explicit and checked | `extern service` + `ffi: Ffi { ... }` + `allow_ffi: true` grants; C sources/libraries are compiled with Clang 16+. Live FFI probe passed. |
-| HTML parsing | **No (parser)** | `pkg/html` is entities/escaping/builders only. Use a C parser via FFI or an external sidecar service. |
-| Code parsing / Tree-sitter | **Runtime only** — pure Blood `pkg/tree_sitter` | Runtime has no grammar compiler; grammars must be pre-extracted to `.bstb` v2 tables. Only the JS external scanner is bundled. |
-| Embeddings / ML inference | **No** | No embedding, tokenizer, or ML inference runtime exists in the package catalog. Use an external service or FFI to ONNX Runtime/llama.cpp/etc. `pkg/gguf` only reads headers/metadata. |
-| Crypto and TLS | **Present but unaudited** | `std.crypto` and `pkg/tls` (TLS 1.3 + X.509) compile, but both are marked early pre-alpha and **not for production**. Terminate TLS outside Blood. |
-| Build / deployment | **Yes** — native binaries via Clang | Measured 50–899 KB for small services, ~5.4 MB for SQLite service. Linux glibc 2.27+, Clang 16+, macOS 15+ arm64, Windows experimental; musl cross needs musl-dev/sysroot. |
+| Capability                           | Native in Blood 0.0.23?                                    | What Vessel should use / watch out for                                                                                                                                                |
+| ------------------------------------ | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP/1.1 and HTTP/2 servers, routing | **Yes** — pure Blood `pkg/http`                            | Route services with `@derive(http.Api)`; HTTP/1.1 live probe passed. Use an external TLS terminator in production.                                                                    |
+| MCP stdio JSON-RPC                   | **Yes** — pure Blood `pkg/mcp`, `mcp.stdio`, `pkg/jsonrpc` | Live `initialize` / `tools/list` / `tools/call` probe passed. Mind protocol-version surface, 4 MiB default message limit, and JSON-RPC framing limits.                                |
+| JSON parse/serialize                 | **Yes** — `std.json`                                       | `@derive(std.Json)`, streaming `Cursor`/`Pull`, pretty output. Typed decode depth cap is 128.                                                                                         |
+| Concurrency and scheduling           | **Yes** — `std.tasks` + `pkg/schedule`                     | Structured scoped tasks, `PoolTasks` threads, deterministic test tasks, channels/mutex/atomics, retry/cron/jitter schedules.                                                          |
+| Process spawning                     | **Yes** — `std.sys.Process`                                | `Process.run` captures stdout/stderr with timeout; `spawn_io`/pipe children for streaming. Live probe passed.                                                                         |
+| File I/O                             | **Yes** — `std.sys.Fs`                                     | Read/write/atomic writes, directories, stat, locks, `MemFs` for tests. Live file probe passed through SQLite.                                                                         |
+| SQLite                               | **Yes** — pure Blood `pkg/sql/sqlite` + `pkg/bsqlite`      | No FFI. File SQLite probe passed and was readable by the `sqlite3` CLI with WAL mode. Check unsupported SQL features and WAL/file-lock limits.                                        |
+| FFI to C libraries                   | **Yes**, explicit and checked                              | `extern service` + `ffi: Ffi { ... }` + `allow_ffi: true` grants; C sources/libraries are compiled with Clang 16+. Live FFI probe passed.                                             |
+| HTML parsing                         | **No (parser)**                                            | `pkg/html` is entities/escaping/builders only. Use a C parser via FFI or an external sidecar service.                                                                                 |
+| Code parsing / Tree-sitter           | **Runtime only** — pure Blood `pkg/tree_sitter`            | Runtime has no grammar compiler; grammars must be pre-extracted to `.bstb` v2 tables. Only the JS external scanner is bundled.                                                        |
+| Embeddings / ML inference            | **No**                                                     | No embedding, tokenizer, or ML inference runtime exists in the package catalog. Use an external service or FFI to ONNX Runtime/llama.cpp/etc. `pkg/gguf` only reads headers/metadata. |
+| Crypto and TLS                       | **Present but unaudited**                                  | `std.crypto` and `pkg/tls` (TLS 1.3 + X.509) compile, but both are marked early pre-alpha and **not for production**. Terminate TLS outside Blood.                                    |
+| Build / deployment                   | **Yes** — native binaries via Clang                        | Measured 50–899 KB for small services, ~5.4 MB for SQLite service. Linux glibc 2.27+, Clang 16+, macOS 15+ arm64, Windows experimental; musl cross needs musl-dev/sysroot.            |
 
 ## Method and provenance
 
@@ -187,7 +187,7 @@ to libc.
 ([std guide / skill][blood-skill]):
 
 - Typed encode/decode: `std.json.encode<T: std.Json>(x) -> str`, `decode<T: std.Json>(str) -> T
-  fails { std.json.Bad }`, and `decode_bytes<T>(bytes)`. Derive support includes `@derive(std.Json)`,
+fails { std.json.Bad }`, and `decode_bytes<T>(bytes)`. Derive support includes `@derive(std.Json)`,
   field `@std.Json(omit_empty)`, and strict decoding with `@std.Json(deny_unknown_fields)` (the MCP
   probe compiled and ran with the latter).
 - Limits and streaming: `std.json.MAX_DEPTH = 128` bounds typed `from_json` recursion;
@@ -197,7 +197,7 @@ to libc.
   `std.json.Value` is available with `get_view`/`at_view` to avoid clones.
 - Pretty-printing: `format_pretty`, `format_pretty_with`, and
   `encode_pretty_into<T>(T, PrettyOptions, mut Bytes)` with `PrettyOptions { indent = 2,
-  max_output = 0 }` and string-escaping options.
+max_output = 0 }` and string-escaping options.
 - Untrusted key maps: `decode_secure_map` / `decode_secure_map_bytes` use `std.SecureMap` and
   `std.sys.Random` (or a supplied `SipKey`) to avoid unseeded map HashDoS; `Map`/`Set` are
   unseeded.
@@ -322,9 +322,9 @@ around:
   (default/contentless/external-content with limited tokenizer options), `VACUUM`/`VACUUM MAIN`,
   window functions, etc. (full matrix in the [README][pkg-bsqlite-readme]).
 - **Write/file constraints:** writes require UTF-8, schema format 4 or empty, usable page size
-  >= 480, and no auto-vacuum; unsupported schema objects are refused on write. Writers require
-  admission; mutable sidecars must have exactly one hard link; use a private directory. POSIX uses
-  nonblocking `fcntl` locks; WAL writers share via `-shm` with specific rules.
+  > = 480, and no auto-vacuum; unsupported schema objects are refused on write. Writers require
+  > admission; mutable sidecars must have exactly one hard link; use a private directory. POSIX uses
+  > nonblocking `fcntl` locks; WAL writers share via `-shm` with specific rules.
 - **WAL frame limit:** a WAL commit fails `Error.ResourceLimit` when committed frames in the current
   `-wal` generation plus the new commit exceed **262,144 frames** (about 1 GiB of 4 KiB page data,
   excluding headers). Uncheckpointed commits accumulate, so run checkpoints (for example
@@ -489,19 +489,19 @@ installed 0.0.23 release notes `~/.blood/toolchains/v0.0.23/share/migrations/UPG
 
 Measured release footprints on this Linux x86-64 host (Clang 21, installed `blood 0.0.23`):
 
-| Probe / build | Size | Dynamic dependencies |
-| --- | --- | --- |
-| Empty program `--dev` | 247 KB | libc only |
-| Empty program `--release` | 96 KB | libc only |
-| Empty program `--release --opt z --lto thin` | 50 KB | libc only |
-| Empty program `--release --emit staticlib` | 654 KB (`.a`) | — |
-| TLS compile probe `--release` | 96 KB | libc only |
-| FFI C probe `--release` | 96 KB | libc only |
-| Process + JSON + Fs probe `--release` | 489 KB | libc only |
-| MCP stdio server `--release` | 552 KB | libc only |
-| HTTP API server `--release` | 899 KB (build ~19 s) | libc only |
-| SQLite file service `--release` | 5.4 MB | libm, libc |
-| `x86_64-unknown-linux-musl` hello | link failed | missing musl CRT/static libc; install `musl-dev` or set `BLOOD_MUSL_SYSROOT` |
+| Probe / build                                | Size                 | Dynamic dependencies                                                         |
+| -------------------------------------------- | -------------------- | ---------------------------------------------------------------------------- |
+| Empty program `--dev`                        | 247 KB               | libc only                                                                    |
+| Empty program `--release`                    | 96 KB                | libc only                                                                    |
+| Empty program `--release --opt z --lto thin` | 50 KB                | libc only                                                                    |
+| Empty program `--release --emit staticlib`   | 654 KB (`.a`)        | —                                                                            |
+| TLS compile probe `--release`                | 96 KB                | libc only                                                                    |
+| FFI C probe `--release`                      | 96 KB                | libc only                                                                    |
+| Process + JSON + Fs probe `--release`        | 489 KB               | libc only                                                                    |
+| MCP stdio server `--release`                 | 552 KB               | libc only                                                                    |
+| HTTP API server `--release`                  | 899 KB (build ~19 s) | libc only                                                                    |
+| SQLite file service `--release`              | 5.4 MB               | libm, libc                                                                   |
+| `x86_64-unknown-linux-musl` hello            | link failed          | missing musl CRT/static libc; install `musl-dev` or set `BLOOD_MUSL_SYSROOT` |
 
 Default Linux builds are dynamically linked against glibc; plan a matching glibc runtime or build
 musl/static artifacts with the required musl toolchain. Small services are compact; SQLite's pure
@@ -511,18 +511,18 @@ appropriately and account for the toolchain pin.
 
 ## Vessel component implications
 
-| Vessel component | Can be pure Blood? | Recommended approach and blockers |
-| --- | --- | --- |
-| `apps/api` | **Yes** | Use `pkg/http` (`@derive(http.Api)` route service or manual `http.App`), `std.json`, `std.tasks`, `pkg/sql` + `sql.sqlite` (or an external DB service), and `pkg/metrics`. Use `http.serve_on_signals`/container address binding and a supervisor. Terminate TLS externally; avoid Blood TLS in production. No FFI. |
-| `apps/mcp` | **Yes** | Use `pkg/mcp` + `mcp.stdio` + `std.json`/typed `@std.Json` args; wire tools/resources/prompts to package functions. Choose protocol version strategy for clients (handshake `2025-11-25`/`2025-06-18` vs modern `2026-07-28`) and account for 2026-07-28 out-of-scope features, 4 MiB default message limit, stdout framing, broken-pipe handling, and stderr-only diagnostics. No FFI. |
-| `apps/cli` | **Yes** | Use `std.sys` Process/Fs/Env/Stdio, `std.json`, and pure Blood packages (`pkg/syntax`, `pkg/regex`, etc.). Prefer `std.sys.Fs.list` unless gitignore-aware `pkg/walk`/watching is worth the explicit `allow_ffi` grant; avoid `pkg/pty` unless terminal features are needed (C source/FFI). Build per-platform release binaries; TLS/crypto client calls carry the production caveat. |
-| `apps/worker` | **Mostly yes** | Pure Blood orchestration with `std.tasks` (`PoolTasks`/scoped tasks/cancellation), `pkg/schedule` retries/cron/jitter, `std.sys.Process` for external tools, `std.sys.Fs`, `std.json`, and SQLite. Sidecar/FFI only for HTML parsing and embeddings; Tree-sitter grammar tables must be prebuilt; watch/walk/pty require allow-FFI if used. Run under a process supervisor because traps exit the process. |
-| `packages/core` | **Yes** | Pure Blood domain types/logic with no capabilities or FFI; use `@derive(std.Json)` and `@derive(sql.Row)` where contracts need them. Keep interfaces stable across compiler upgrades. |
-| `packages/store` | **Yes (SQLite)** | Use `pkg/sql` + `sql.sqlite` + `pkg/bsqlite`; verify schema/SQL against bsqlite's supported matrix, avoid unsupported features (recursive CTEs, EXPLAIN/ANALYZE, ATTACH, jsonb, etc.), plan indexing/FTS5 needs, checkpoint WAL before the 262,144-frame cap, and respect private-directory/hard-link/locking rules. If PostgreSQL is ever needed, `pkg/pg` is pure Blood but its TLS/SCRAM crypto is unaudited; prefer external DB/trusted network for production until audited. |
-| `packages/ingest` | **Mostly yes** | Pure Blood orchestration/Fs/tasks/HTTP/JSON; use available `pkg/md`, `pkg/pdf`, `pkg/xml`, `pkg/toml`, `pkg/yaml`, `pkg/regex`, `pkg/syntax` where applicable. **Blocker:** HTML parsing is not provided by `pkg/html`; define a parser adapter and implement it with an FFI C HTML parser or a sidecar service. Directory walking can use `Fs.list`; `pkg/walk` adds `allow_ffi` for one Darwin symbol. |
-| `packages/resolver` | **Yes** | Pure Blood JSON/TOML/YAML/semver packages and local Git reader (`pkg/git` in catalog) plus `std.sys.Process` for external tools; HTTP fetching uses `pkg/http` and inherits its TLS/crypto caveat. No FFI required. |
-| `packages/search` | **Yes for ranking/storage; no for embeddings** | Pure Blood retrieval/ranking, SQLite storage, `pkg/blas` reference math, `pkg/kmeans` clustering, `pkg/bitmap`/`pkg/sketch`/`pkg/trie` as needed. **Blocker:** embedding generation needs an external embedding service or FFI inference runtime; `pkg/gguf` only reads headers/tensors, and `pkg/blas/cblas` is an optional FFI acceleration path requiring OpenBLAS/Accelerate and `allow_ffi`. Define a provider interface in Blood and keep ML in a sidecar initially. |
-| `packages/codemod` | **Yes with grammar build step** | Pure Blood transformation engine using `pkg/tree_sitter` incremental parsing, `pkg/syntax` lexer, and `pkg/regex`. **Blockers:** pre-extract each grammar to `.bstb` v2 (no runtime grammar compilation); only the JS external scanner is bundled, so other external-scanner grammars need a sidecar/FFI or alternate parser; minimum-cost error recovery is absent; HTML codemods need an HTML parser or suitable tree-sitter grammar. |
+| Vessel component    | Can be pure Blood?                             | Recommended approach and blockers                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/api`          | **Yes**                                        | Use `pkg/http` (`@derive(http.Api)` route service or manual `http.App`), `std.json`, `std.tasks`, `pkg/sql` + `sql.sqlite` (or an external DB service), and `pkg/metrics`. Use `http.serve_on_signals`/container address binding and a supervisor. Terminate TLS externally; avoid Blood TLS in production. No FFI.                                                                                                                                                               |
+| `apps/mcp`          | **Yes**                                        | Use `pkg/mcp` + `mcp.stdio` + `std.json`/typed `@std.Json` args; wire tools/resources/prompts to package functions. Choose protocol version strategy for clients (handshake `2025-11-25`/`2025-06-18` vs modern `2026-07-28`) and account for 2026-07-28 out-of-scope features, 4 MiB default message limit, stdout framing, broken-pipe handling, and stderr-only diagnostics. No FFI.                                                                                           |
+| `apps/cli`          | **Yes**                                        | Use `std.sys` Process/Fs/Env/Stdio, `std.json`, and pure Blood packages (`pkg/syntax`, `pkg/regex`, etc.). Prefer `std.sys.Fs.list` unless gitignore-aware `pkg/walk`/watching is worth the explicit `allow_ffi` grant; avoid `pkg/pty` unless terminal features are needed (C source/FFI). Build per-platform release binaries; TLS/crypto client calls carry the production caveat.                                                                                             |
+| `apps/worker`       | **Mostly yes**                                 | Pure Blood orchestration with `std.tasks` (`PoolTasks`/scoped tasks/cancellation), `pkg/schedule` retries/cron/jitter, `std.sys.Process` for external tools, `std.sys.Fs`, `std.json`, and SQLite. Sidecar/FFI only for HTML parsing and embeddings; Tree-sitter grammar tables must be prebuilt; watch/walk/pty require allow-FFI if used. Run under a process supervisor because traps exit the process.                                                                        |
+| `packages/core`     | **Yes**                                        | Pure Blood domain types/logic with no capabilities or FFI; use `@derive(std.Json)` and `@derive(sql.Row)` where contracts need them. Keep interfaces stable across compiler upgrades.                                                                                                                                                                                                                                                                                             |
+| `packages/store`    | **Yes (SQLite)**                               | Use `pkg/sql` + `sql.sqlite` + `pkg/bsqlite`; verify schema/SQL against bsqlite's supported matrix, avoid unsupported features (recursive CTEs, EXPLAIN/ANALYZE, ATTACH, jsonb, etc.), plan indexing/FTS5 needs, checkpoint WAL before the 262,144-frame cap, and respect private-directory/hard-link/locking rules. If PostgreSQL is ever needed, `pkg/pg` is pure Blood but its TLS/SCRAM crypto is unaudited; prefer external DB/trusted network for production until audited. |
+| `packages/ingest`   | **Mostly yes**                                 | Pure Blood orchestration/Fs/tasks/HTTP/JSON; use available `pkg/md`, `pkg/pdf`, `pkg/xml`, `pkg/toml`, `pkg/yaml`, `pkg/regex`, `pkg/syntax` where applicable. **Blocker:** HTML parsing is not provided by `pkg/html`; define a parser adapter and implement it with an FFI C HTML parser or a sidecar service. Directory walking can use `Fs.list`; `pkg/walk` adds `allow_ffi` for one Darwin symbol.                                                                          |
+| `packages/resolver` | **Yes**                                        | Pure Blood JSON/TOML/YAML/semver packages and local Git reader (`pkg/git` in catalog) plus `std.sys.Process` for external tools; HTTP fetching uses `pkg/http` and inherits its TLS/crypto caveat. No FFI required.                                                                                                                                                                                                                                                               |
+| `packages/search`   | **Yes for ranking/storage; no for embeddings** | Pure Blood retrieval/ranking, SQLite storage, `pkg/blas` reference math, `pkg/kmeans` clustering, `pkg/bitmap`/`pkg/sketch`/`pkg/trie` as needed. **Blocker:** embedding generation needs an external embedding service or FFI inference runtime; `pkg/gguf` only reads headers/tensors, and `pkg/blas/cblas` is an optional FFI acceleration path requiring OpenBLAS/Accelerate and `allow_ffi`. Define a provider interface in Blood and keep ML in a sidecar initially.        |
+| `packages/codemod`  | **Yes with grammar build step**                | Pure Blood transformation engine using `pkg/tree_sitter` incremental parsing, `pkg/syntax` lexer, and `pkg/regex`. **Blockers:** pre-extract each grammar to `.bstb` v2 (no runtime grammar compilation); only the JS external scanner is bundled, so other external-scanner grammars need a sidecar/FFI or alternate parser; minimum-cost error recovery is absent; HTML codemods need an HTML parser or suitable tree-sitter grammar.                                           |
 
 ## Risks and mitigations
 
@@ -641,7 +641,7 @@ to Vessel. Each probe's package lock resolved Blood packages to commit
   `~/.blood/toolchains/v0.0.23/share/migrations/UPGRADE.md`
 - Installed compiler guides: `blood guide std`, `blood guide concurrency`, `blood guide ffi`,
   `blood guide packages`, `blood guide traps`; compiler version `blood 0.0.23 (#304e45c1,
-  store vintage #ce5d0f30)`
+store vintage #ce5d0f30)`
 - Project skill: [.agents/skills/blood/SKILL.md](../../.agents/skills/blood/SKILL.md)
 - Package documentation/manifests: [http README][pkg-http-readme], [http manifest][pkg-http-manifest],
   [tls README][pkg-tls-readme], [tls manifest][pkg-tls-manifest],

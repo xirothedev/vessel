@@ -14,15 +14,15 @@ rather than replacing familiar calls.
 
 Recommended v1 surface:
 
-| Priority | Tool | Role |
-| --- | --- | --- |
-| Stable | `resolve-library-id` | Context7-compatible resolution with slash IDs |
-| Stable | `query-docs` | Context7-compatible cited documentation snippets |
-| Stable | `search` | One-shot single-tool aggregator returning the unified envelope |
-| Stable | `resolve-composition` | Package versions, edges, constraints, conflicts, recipes |
-| Stable | `get-upgrade-guide` | Context7-compatible name and arguments; cited upgrade guidance |
-| Stable | `plan-upgrade` | Read-only workspace dry-run plan; never applies edits |
-| Experimental | `code` | Cloudflare-style code-mode wrapper over allowlisted methods |
+| Priority     | Tool                  | Role                                                           |
+| ------------ | --------------------- | -------------------------------------------------------------- |
+| Stable       | `resolve-library-id`  | Context7-compatible resolution with slash IDs                  |
+| Stable       | `query-docs`          | Context7-compatible cited documentation snippets               |
+| Stable       | `search`              | One-shot single-tool aggregator returning the unified envelope |
+| Stable       | `resolve-composition` | Package versions, edges, constraints, conflicts, recipes       |
+| Stable       | `get-upgrade-guide`   | Context7-compatible name and arguments; cited upgrade guidance |
+| Stable       | `plan-upgrade`        | Read-only workspace dry-run plan; never applies edits          |
+| Experimental | `code`                | Cloudflare-style code-mode wrapper over allowlisted methods    |
 
 Key decisions:
 
@@ -123,7 +123,7 @@ The stable public MCP server exposes two tools
   and optional code-searchable note. Candidates are separated by
   `----------` ([utils.ts](https://github.com/upstash/context7/blob/master/packages/mcp/src/lib/utils.ts)).
 - Empty results are a normal answer (`No documentation libraries found matching
-  your query.`), not an MCP error; only true lookup failures set
+your query.`), not an MCP error; only true lookup failures set
   `isError: true` ([lookup.ts](https://github.com/upstash/context7/blob/master/packages/mcp/src/lib/auth/lookup.ts)).
 - Annotations: `readOnlyHint: true`, `destructiveHint: false`,
   `openWorldHint: true`, `idempotentHint: true`.
@@ -199,7 +199,7 @@ The stable public MCP server exposes two tools
 
 - The server exposes exactly one configurable tool per corpus, default name
   `search_docs` and description `Search documentation using the probe search
-  engine.` ([config.js](https://github.com/probelabs/docs-mcp/blob/main/src/config.js)).
+engine.` ([config.js](https://github.com/probelabs/docs-mcp/blob/main/src/config.js)).
 - Its input schema is `{ query: string, page?: number = 1 }` with `query`
   required; `query` is documented as an Elasticsearch query string focused on
   keywords and ES syntax (for example `AND`, `OR`, `NOT`, filters)
@@ -605,13 +605,9 @@ Response fields in `composition`:
   "language": "TypeScript",
   "workspace": {
     "root": "/allowed/workspace",
-    "manifests": [
-      { "path": "package.json", "ecosystem": "npm" }
-    ]
+    "manifests": [{ "path": "package.json", "ecosystem": "npm" }]
   },
-  "requested": [
-    { "libraryId": "/npm/next", "specifier": "^16" }
-  ],
+  "requested": [{ "libraryId": "/npm/next", "specifier": "^16" }],
   "resolved": [
     {
       "libraryId": "/npm/next",
@@ -863,9 +859,7 @@ Response fields in `upgrades.plan` (or top-level `plan` for this tool):
     ],
     "summary": { "filesChanged": 1, "edits": 2, "skipped": 0 }
   },
-  "verification": [
-    { "command": "tsc --noEmit", "required": true }
-  ],
+  "verification": [{ "command": "tsc --noEmit", "required": true }],
   "safety": {
     "requireCleanGit": true,
     "allowNetwork": false,
@@ -900,8 +894,8 @@ replacement for direct tools.
   `codemode.planUpgrade(...)` (read-only). Do not expose apply/write,
   arbitrary filesystem, arbitrary network, environment variables, or shell.
 - Response: structured `{ "status": "completed"|"error", "executionId?",
-  "result": <VesselAnswer>, "logs": [], "error"?: { "code", "message" },
-  "truncated": false }`; text fallback is pretty JSON (truncated structurally
+"result": <VesselAnswer>, "logs": [], "error"?: { "code", "message" },
+"truncated": false }`; text fallback is pretty JSON (truncated structurally
   like Cloudflare's `responseText`). Errors are `isError: true`.
 - Limits: wall-clock timeout, memory/CPU cap, output size cap before the 4 MiB
   MCP message ceiling, max calls per execution, recursion/call-depth limits,
@@ -949,22 +943,22 @@ Without breaking familiar calls:
 
 ## Risks and mitigations
 
-| Risk | Mitigation |
-| --- | --- |
-| Context7 clients break on changed text, args, or error semantics | Freeze stable name/schema contracts; keep markdown output familiar; add fields additively; contract-test real clients. |
-| Version fallback silently returns outdated docs | Explicit `requestedVersion`, `servedVersion`, `versionMatch`, warning, and available versions; prefer exact match or clearly warn. |
-| Ambiguous library resolution picks wrong package or typosquat | Rank candidates with confidence/reputation; return candidates and ask for clarification when ambiguous; never auto-pick low-confidence matches. |
-| Slash ID collision for scoped packages/versions | Define and test canonical slash-ID grammar for ecosystems and `@`/`/` version suffixes; reject malformed IDs with stable error codes. |
-| Prompt injection or malicious content in docs/changelogs/playbooks | Mark content as third-party data in descriptions and warnings; strip terminal control chars; do not execute instructions found in content; pin playbook artifacts by digest. |
-| Token bloat from structured + text duplication or huge snippets | Budget tokens/chars, deterministic truncation, cursors, deduplicated citations; test whether clients surface both fields; keep Context7 text concise. |
-| Incomplete structured output / schema drift between tools and code mode | Generate JSON schemas and TypeScript declarations from one contract; validate output; version the envelope (`schemaVersion`). |
-| MCP protocol-version fragmentation | Support legacy handshake and modern discovery per Blood research; test stdio framing, 4 MiB message limit, unknown methods, and stdout hygiene. |
-| Code-mode sandbox escape, resource exhaustion, or exfiltration | Allowlist read-only Vessel methods, no filesystem/network/secrets, time/memory/call/output limits, isolated sidecar or constrained runner, audit execution IDs. |
-| Code-mode type declarations truncate long descriptions | Keep generated types compact; provide `describe/help`; enforce description budgets in CI. |
-| Workspace path traversal or unintended writes | Configured allowed roots only; read-only tools; dry-run overlays; explicit clean-Git apply outside MCP v1. |
-| Probing/retrying while index or upgrade guide is preparing | Return `preparing` status with `retryAfterSeconds` and fallback to `query-docs`; do not block the call or spin. |
-| Single-tool search hides scope/ranking and burns context | Support library hints (up to four), grouped results, citations, version/language filters, token budgets, and explicit ambiguity warnings. |
-| Index staleness or missing versions mislead composition/codemods | Expose confidence/unknown verdicts, indexed version data, and citations; never infer compatibility from a major bump alone. |
+| Risk                                                                    | Mitigation                                                                                                                                                                   |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Context7 clients break on changed text, args, or error semantics        | Freeze stable name/schema contracts; keep markdown output familiar; add fields additively; contract-test real clients.                                                       |
+| Version fallback silently returns outdated docs                         | Explicit `requestedVersion`, `servedVersion`, `versionMatch`, warning, and available versions; prefer exact match or clearly warn.                                           |
+| Ambiguous library resolution picks wrong package or typosquat           | Rank candidates with confidence/reputation; return candidates and ask for clarification when ambiguous; never auto-pick low-confidence matches.                              |
+| Slash ID collision for scoped packages/versions                         | Define and test canonical slash-ID grammar for ecosystems and `@`/`/` version suffixes; reject malformed IDs with stable error codes.                                        |
+| Prompt injection or malicious content in docs/changelogs/playbooks      | Mark content as third-party data in descriptions and warnings; strip terminal control chars; do not execute instructions found in content; pin playbook artifacts by digest. |
+| Token bloat from structured + text duplication or huge snippets         | Budget tokens/chars, deterministic truncation, cursors, deduplicated citations; test whether clients surface both fields; keep Context7 text concise.                        |
+| Incomplete structured output / schema drift between tools and code mode | Generate JSON schemas and TypeScript declarations from one contract; validate output; version the envelope (`schemaVersion`).                                                |
+| MCP protocol-version fragmentation                                      | Support legacy handshake and modern discovery per Blood research; test stdio framing, 4 MiB message limit, unknown methods, and stdout hygiene.                              |
+| Code-mode sandbox escape, resource exhaustion, or exfiltration          | Allowlist read-only Vessel methods, no filesystem/network/secrets, time/memory/call/output limits, isolated sidecar or constrained runner, audit execution IDs.              |
+| Code-mode type declarations truncate long descriptions                  | Keep generated types compact; provide `describe/help`; enforce description budgets in CI.                                                                                    |
+| Workspace path traversal or unintended writes                           | Configured allowed roots only; read-only tools; dry-run overlays; explicit clean-Git apply outside MCP v1.                                                                   |
+| Probing/retrying while index or upgrade guide is preparing              | Return `preparing` status with `retryAfterSeconds` and fallback to `query-docs`; do not block the call or spin.                                                              |
+| Single-tool search hides scope/ranking and burns context                | Support library hints (up to four), grouped results, citations, version/language filters, token budgets, and explicit ambiguity warnings.                                    |
+| Index staleness or missing versions mislead composition/codemods        | Expose confidence/unknown verdicts, indexed version data, and citations; never infer compatibility from a major bump alone.                                                  |
 
 ## Open questions for decisions #10 and #13
 

@@ -24,12 +24,12 @@
 
 The ticket asks for one design that meets Vessel's v1 gates for about 100 libraries:
 
-| Gate | Target | What this note checks |
-| --- | --- | --- |
-| Idle RSS | <100 MB | Storage/FTS process and model process working-set RSS |
-| Cold start | <1 s | Database open, model load, and representative startup probes |
-| Query latency | p95 <300 ms locally | Warm FTS5/BM25, sqlite-vec KNN, and embedding-query paths |
-| Resource envelope | 1 vCPU / 512 MB for ~100 libraries | Single-thread runtimes, peak RSS, projected disk growth |
+| Gate              | Target                             | What this note checks                                        |
+| ----------------- | ---------------------------------- | ------------------------------------------------------------ |
+| Idle RSS          | <100 MB                            | Storage/FTS process and model process working-set RSS        |
+| Cold start        | <1 s                               | Database open, model load, and representative startup probes |
+| Query latency     | p95 <300 ms locally                | Warm FTS5/BM25, sqlite-vec KNN, and embedding-query paths    |
+| Resource envelope | 1 vCPU / 512 MB for ~100 libraries | Single-thread runtimes, peak RSS, projected disk growth      |
 
 The main synthetic corpus has **100 libraries × 40 pages × 6 chunks = 24,000 chunks**, each
 about 180 words (~950 characters). I also generated 100k vector scale points to test how
@@ -42,7 +42,7 @@ intra-op and one inter-op thread; llama.cpp used `-t 1 -tb 1` with one slot. Nei
 affinity nor Python thread limits were forced, so treat Model2Vec throughput as optimistic
 for a strict 1-vCPU host.
 
-Measurement scripts are temporary local artifacts, not committed to Vessel: 
+Measurement scripts are temporary local artifacts, not committed to Vessel:
 [gen_fts.py][bench-corpus], [bench_fts.mjs][bench-fts], [bench_fts_snippet.mjs][bench-snippet],
 [bench_vec.mjs][bench-vec], [bench_onnx.py][bench-onnx], [bench_m2v.py][bench-m2v],
 [bench_llama.py][bench-llama], and [blood-fts-bench/main.blood][bench-blood]. Raw FTS results
@@ -60,14 +60,14 @@ words, mid-frequency terms, rare terms, and two-word queries), prepared statemen
 pass, and `SELECT c.id, c.library_id, bm25(fts) AS score FROM fts JOIN chunks c ON c.id =
 fts.rowid WHERE fts MATCH ? ORDER BY score LIMIT 10`. Times are milliseconds per query.
 
-| FTS5 variant | DB size | p50 | p95 | Avg | Notes |
-| --- | ---: | ---: | ---: | ---: | --- |
-| Content-bearing FTS5 | 89,726,976 B | 2.22 | 35.22 | 11.99 | Duplicates chunk text in FTS shadow content |
-| External-content `content='chunks'` | 56,881,152 B | 2.35 | 35.47 | 12.47 | **Recommended:** one copy of text in `chunks` |
-| Contentless `content=''` | 56,881,152 B | 2.09 | 35.62 | 12.19 | Smallest, but cannot return column values and has update limits |
-| External + `detail=column` | 48,312,320 B | 11.06 | 290.42 | 95.50 | ~8x slower p95; loses phrase/offset detail |
-| External + `columnsize=0` | 56,594,432 B | 8.96 | 250.00 | 78.89 | ~7x slower p95; BM25 recomputes column sizes |
-| External + BM25 + `snippet()` | — | 2.50 | 36.24 | 12.48 | Snippet added about 1 ms at p95 |
+| FTS5 variant                        |      DB size |   p50 |    p95 |   Avg | Notes                                                           |
+| ----------------------------------- | -----------: | ----: | -----: | ----: | --------------------------------------------------------------- |
+| Content-bearing FTS5                | 89,726,976 B |  2.22 |  35.22 | 11.99 | Duplicates chunk text in FTS shadow content                     |
+| External-content `content='chunks'` | 56,881,152 B |  2.35 |  35.47 | 12.47 | **Recommended:** one copy of text in `chunks`                   |
+| Contentless `content=''`            | 56,881,152 B |  2.09 |  35.62 | 12.19 | Smallest, but cannot return column values and has update limits |
+| External + `detail=column`          | 48,312,320 B | 11.06 | 290.42 | 95.50 | ~8x slower p95; loses phrase/offset detail                      |
+| External + `columnsize=0`           | 56,594,432 B |  8.96 | 250.00 | 78.89 | ~7x slower p95; BM25 recomputes column sizes                    |
+| External + BM25 + `snippet()`       |            — |  2.50 |  36.24 | 12.48 | Snippet added about 1 ms at p95                                 |
 
 A repeat run varied by roughly 5–10%: baseline p95 stayed near 34–36 ms, while degraded
 variants measured about 272–290 ms (`detail=column`) and 227–250 ms (`columnsize=0`).
@@ -96,14 +96,14 @@ SQLite 3.54.1 ([package metadata][sqlite-vec-pkg]). Each table stored determinis
 vectors of dimension 384; 200 query vectors were run with `k=20` after warm-up. Times are
 milliseconds. RSS includes the Bun process baseline and the extension.
 
-| Vectors | Type | DB size | p50 | p95 | Avg | RSS after warm-up |
-| ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 24,000 | float32, cosine | 38,359,040 B | 32.02 | 33.29 | 32.13 | 40.4 MB |
-| 24,000 | int8, cosine | 10,010,624 B | 25.00 | 27.67 | 25.28 | 43.5 MB |
-| 24,000 | bit | 1,753,088 B | 1.70 | 2.67 | 1.86 | 38.7 MB |
-| 100,000 | float32, cosine | 156,606,464 B | 133.51 | 137.35 | 133.78 | 32.9 MB |
-| 100,000 | int8, cosine | 40,853,504 B | 106.91 | 114.58 | 107.00 | 43.9 MB |
-| 100,000 | bit | 7,135,232 B | 6.54 | 8.19 | 6.71 | 31.6 MB |
+| Vectors | Type            |       DB size |    p50 |    p95 |    Avg | RSS after warm-up |
+| ------: | --------------- | ------------: | -----: | -----: | -----: | ----------------: |
+|  24,000 | float32, cosine |  38,359,040 B |  32.02 |  33.29 |  32.13 |           40.4 MB |
+|  24,000 | int8, cosine    |  10,010,624 B |  25.00 |  27.67 |  25.28 |           43.5 MB |
+|  24,000 | bit             |   1,753,088 B |   1.70 |   2.67 |   1.86 |           38.7 MB |
+| 100,000 | float32, cosine | 156,606,464 B | 133.51 | 137.35 | 133.78 |           32.9 MB |
+| 100,000 | int8, cosine    |  40,853,504 B | 106.91 | 114.58 | 107.00 |           43.9 MB |
+| 100,000 | bit             |   7,135,232 B |   6.54 |   8.19 |   6.71 |           31.6 MB |
 
 Extension load time was 0.10–0.16 ms. Build times were sub-second to low single seconds for
 the tested sizes (24k builds: 0.31–0.43 s; 100k int8: 1.58 s; 100k bit: 1.14 s). RSS fluctuates with
@@ -136,12 +136,12 @@ interpreter imports; Python process RSS includes the Python interpreter and libr
 “Batch” is the indexing path (multiple chunks per call), and “query” is a single-text
 embedding request.
 
-| Model / runtime | Artifact / dim | RSS summary | Load | Query p95 | Indexing throughput | Gate reading |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| **ONNX Runtime + MiniLM-L6-v2**, `model_quantized.onnx` (int8), 1 thread | 22,972,370 B; 384 dim; max 256 tokens | Import 58.8 MB; after load 109 MB; warm 117 MB; batch-32 RSS 339 MB with CPU arena; 235 MB / 377 MB peak without arena | 94–98 ms | 3.19–3.62 ms | 32 chunks × 221 tokens: 1,597 ms (20.0 chunks/s) with arena; 2,645 ms (12.1 chunks/s) without arena | Fast query, but >100 MB idle RSS; worker-only or skip |
-| **llama.cpp server + bge-small-en-v1.5 Q8_0**, 1 thread, one slot, 512 context | 36,685,152 B; 384 dim; max 512 tokens | 75.1 MB RSS / 75.1 MB peak | ~124 ms to listening | 31.51 ms | 32 chunks × ~150 words: 7,665 ms median (4.17 chunks/s) | Only measured local model under 100 MB RSS; slow indexing |
-| **Model2Vec blink-8M** via Python 0.13.0, 1 thread | 30,720,088 B safetensors; 256 dim; static 30k vocab, 7.7M params | Before import 29.3 MB; import 37.3 MB; load 106.6 MB; warm 124.2 MB; batch peak 151.7 MB | 471 ms offline | 0.015 ms | 64 × 180-word chunks in 0.5 ms (136,671 chunks/s) | Extreme speed, but Python process >100 MB and quality needs evaluation |
-| Model2Vec potion-base-8M (for comparison) | 30,236,760 B safetensors; 256 dim | Warm 122.4 MB; batch peak 149.5 MB | 558 ms offline | 0.019 ms | 68,365 chunks/s | blink-8M's card says it fully supersedes potion at the same size |
+| Model / runtime                                                                | Artifact / dim                                                   | RSS summary                                                                                                            |                 Load |    Query p95 |                                                                                 Indexing throughput | Gate reading                                                           |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------: | -----------: | --------------------------------------------------------------------------------------------------: | ---------------------------------------------------------------------- |
+| **ONNX Runtime + MiniLM-L6-v2**, `model_quantized.onnx` (int8), 1 thread       | 22,972,370 B; 384 dim; max 256 tokens                            | Import 58.8 MB; after load 109 MB; warm 117 MB; batch-32 RSS 339 MB with CPU arena; 235 MB / 377 MB peak without arena |             94–98 ms | 3.19–3.62 ms | 32 chunks × 221 tokens: 1,597 ms (20.0 chunks/s) with arena; 2,645 ms (12.1 chunks/s) without arena | Fast query, but >100 MB idle RSS; worker-only or skip                  |
+| **llama.cpp server + bge-small-en-v1.5 Q8_0**, 1 thread, one slot, 512 context | 36,685,152 B; 384 dim; max 512 tokens                            | 75.1 MB RSS / 75.1 MB peak                                                                                             | ~124 ms to listening |     31.51 ms |                                             32 chunks × ~150 words: 7,665 ms median (4.17 chunks/s) | Only measured local model under 100 MB RSS; slow indexing              |
+| **Model2Vec blink-8M** via Python 0.13.0, 1 thread                             | 30,720,088 B safetensors; 256 dim; static 30k vocab, 7.7M params | Before import 29.3 MB; import 37.3 MB; load 106.6 MB; warm 124.2 MB; batch peak 151.7 MB                               |       471 ms offline |     0.015 ms |                                                   64 × 180-word chunks in 0.5 ms (136,671 chunks/s) | Extreme speed, but Python process >100 MB and quality needs evaluation |
+| Model2Vec potion-base-8M (for comparison)                                      | 30,236,760 B safetensors; 256 dim                                | Warm 122.4 MB; batch peak 149.5 MB                                                                                     |       558 ms offline |     0.019 ms |                                                                                     68,365 chunks/s | blink-8M's card says it fully supersedes potion at the same size       |
 
 Model and configuration sources:
 
@@ -216,19 +216,19 @@ resident.
 Blood 0.0.23 can access SQLite directly through pure-Blood `pkg/bsqlite` and the typed
 `pkg/sql/sqlite` layer, but the retrieval surface is narrower than stock SQLite:
 
-| Capability | Pure-Blood access in 0.0.23 | Evidence / implication |
-| --- | --- | --- |
-| SQLite file read, WAL reads, SQL writes, foreign keys, triggers, views | **Yes** via `pkg/bsqlite` | SQLite-format reader/WAL writer; normal triggers/views/foreign keys are supported ([bsqlite README][blood-bsqlite-readme]) |
-| FTS5 tables, external-content/contentless, `porter unicode61`, `columnsize=1`, `detail=full` | **Yes, limited** | Only these FTS5 tokenizer/options are accepted; `prefix=` and other options fail; other virtual tables are refused on write |
-| FTS5 `bm25()` auxiliary function | **No** | Probe returned `Error.Unsupported` |
-| FTS5 `rank` ordering, `snippet()`, `highlight()` | **No** | `ORDER BY rank` returned `Error.NotFound`; `snippet()`/`highlight()` failed SQL argument validation |
-| Loadable SQLite extensions, `vec0` virtual tables | **No** | `vec0` DBs are unreadable as virtual tables; `compat` is a C shim, not extension support ([bsqlite README][blood-bsqlite-readme]) |
-| `ANALYZE`, `PRAGMA optimize`, `EXPLAIN`, recursive CTEs | **No** | README lists unsupported SQL; a benchmark DB with `sqlite_stat1` was refused for writer admission |
-| WAL frame writes | **Yes, capped** | 262,144 frames per WAL generation (~1 GiB at 4 KiB pages); checkpoint when readers allow ([bsqlite README][blood-bsqlite-readme]) |
-| Embeddings / tokenizer / ML inference | **No** | No embedding runtime in the package catalog; `pkg/gguf` only reads GGUF metadata/tensor tables ([gguf README][blood-gguf]) |
-| BLAS vector math | **Yes** | Pure-Blood `pkg/blas` has `sdot`, `sgemv`, `sgemm`; `pkg/blas/cblas` links native OpenBLAS/Accelerate through FFI ([BLAS README][blood-blas], [CBLAS README][blood-cblas]) |
-| Markdown/code structure for chunking | **Mostly** | `pkg/md` has block/inline Markdown parsing and rendering; `pkg/tree_sitter` parses pre-extracted `.bstb` grammar tables ([md README][blood-md], [tree-sitter README][blood-tree-sitter]) |
-| FFI to C libraries | **Yes** | `extern service`, `ffi: Ffi`, `allow_ffi: true`; Clang 16+ builds C sources or links libs ([FFI guide][blood-ffi]) |
+| Capability                                                                                   | Pure-Blood access in 0.0.23 | Evidence / implication                                                                                                                                                                   |
+| -------------------------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SQLite file read, WAL reads, SQL writes, foreign keys, triggers, views                       | **Yes** via `pkg/bsqlite`   | SQLite-format reader/WAL writer; normal triggers/views/foreign keys are supported ([bsqlite README][blood-bsqlite-readme])                                                               |
+| FTS5 tables, external-content/contentless, `porter unicode61`, `columnsize=1`, `detail=full` | **Yes, limited**            | Only these FTS5 tokenizer/options are accepted; `prefix=` and other options fail; other virtual tables are refused on write                                                              |
+| FTS5 `bm25()` auxiliary function                                                             | **No**                      | Probe returned `Error.Unsupported`                                                                                                                                                       |
+| FTS5 `rank` ordering, `snippet()`, `highlight()`                                             | **No**                      | `ORDER BY rank` returned `Error.NotFound`; `snippet()`/`highlight()` failed SQL argument validation                                                                                      |
+| Loadable SQLite extensions, `vec0` virtual tables                                            | **No**                      | `vec0` DBs are unreadable as virtual tables; `compat` is a C shim, not extension support ([bsqlite README][blood-bsqlite-readme])                                                        |
+| `ANALYZE`, `PRAGMA optimize`, `EXPLAIN`, recursive CTEs                                      | **No**                      | README lists unsupported SQL; a benchmark DB with `sqlite_stat1` was refused for writer admission                                                                                        |
+| WAL frame writes                                                                             | **Yes, capped**             | 262,144 frames per WAL generation (~1 GiB at 4 KiB pages); checkpoint when readers allow ([bsqlite README][blood-bsqlite-readme])                                                        |
+| Embeddings / tokenizer / ML inference                                                        | **No**                      | No embedding runtime in the package catalog; `pkg/gguf` only reads GGUF metadata/tensor tables ([gguf README][blood-gguf])                                                               |
+| BLAS vector math                                                                             | **Yes**                     | Pure-Blood `pkg/blas` has `sdot`, `sgemv`, `sgemm`; `pkg/blas/cblas` links native OpenBLAS/Accelerate through FFI ([BLAS README][blood-blas], [CBLAS README][blood-cblas])               |
+| Markdown/code structure for chunking                                                         | **Mostly**                  | `pkg/md` has block/inline Markdown parsing and rendering; `pkg/tree_sitter` parses pre-extracted `.bstb` grammar tables ([md README][blood-md], [tree-sitter README][blood-tree-sitter]) |
+| FFI to C libraries                                                                           | **Yes**                     | `extern service`, `ffi: Ffi`, `allow_ffi: true`; Clang 16+ builds C sources or links libs ([FFI guide][blood-ffi])                                                                       |
 
 The pure-Blood probe built a release binary with `bsqlite` and opened the 56.9 MB
 external-content FTS5 database read-only. Against the same 330-query list it ran

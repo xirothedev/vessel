@@ -34,13 +34,13 @@ notes that Vessel must not clone or refactor either repository
 
 ## Source-type taxonomy
 
-| Source type | Locator examples | Discovery inputs | Version signal | Release date signal | Vessel v1 role |
-| --- | --- | --- | --- | --- | --- |
-| Package registry | npm package name, PyPI project, crates.io crate, Go module path | Registry metadata endpoint; package manifest | Selected registry version; dist-tag or newest version | Registry publish timestamp | Canonical identity and version/date source |
-| Documentation site | Base docs URL, versioned docs URL, `llms.txt` URL | `robots.txt`, sitemap, `llms.txt`, Firecrawl `/v2/map`, scoped links | Requested version, URL path, docs version selector | Usually null; use registry or Git. `lastmod` is content update time, not release date | Human docs content via Firecrawl |
-| Git repository | Git URL plus tag, branch, or commit SHA | GitHub archive, shallow clone, Git host API | Ref tag, manifest version, release tag | Release `published_at` or tag/commit time | Docs, changelogs, manifests, OpenAPI files |
-| OpenAPI specification | Spec URL, uploaded file, repo file | `llms.txt` links, docs links, repo file names, common well-known paths | `info.version` candidate | Not reliable in the spec; use source context | Deterministic API reference index |
-| Local directory or archive | Filesystem path or uploaded archive | File walk with ignore rules and extension allowlist | Manifest or frontmatter; optional ref metadata | File metadata or manifest date, marked low trust | Trusted local and self-hosted ingestion only |
+| Source type                | Locator examples                                                | Discovery inputs                                                       | Version signal                                        | Release date signal                                                                   | Vessel v1 role                               |
+| -------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------- |
+| Package registry           | npm package name, PyPI project, crates.io crate, Go module path | Registry metadata endpoint; package manifest                           | Selected registry version; dist-tag or newest version | Registry publish timestamp                                                            | Canonical identity and version/date source   |
+| Documentation site         | Base docs URL, versioned docs URL, `llms.txt` URL               | `robots.txt`, sitemap, `llms.txt`, Firecrawl `/v2/map`, scoped links   | Requested version, URL path, docs version selector    | Usually null; use registry or Git. `lastmod` is content update time, not release date | Human docs content via Firecrawl             |
+| Git repository             | Git URL plus tag, branch, or commit SHA                         | GitHub archive, shallow clone, Git host API                            | Ref tag, manifest version, release tag                | Release `published_at` or tag/commit time                                             | Docs, changelogs, manifests, OpenAPI files   |
+| OpenAPI specification      | Spec URL, uploaded file, repo file                              | `llms.txt` links, docs links, repo file names, common well-known paths | `info.version` candidate                              | Not reliable in the spec; use source context                                          | Deterministic API reference index            |
+| Local directory or archive | Filesystem path or uploaded archive                             | File walk with ignore rules and extension allowlist                    | Manifest or frontmatter; optional ref metadata        | File metadata or manifest date, marked low trust                                      | Trusted local and self-hosted ingestion only |
 
 ### Documentation site discovery
 
@@ -99,12 +99,12 @@ documentation links into the docs-site or Git adapters.
 
 Observed on 2026-12-26:
 
-| Registry | Endpoint | Fields observed |
-| --- | --- | --- |
-| npm | `https://registry.npmjs.org/is-number` | `dist-tags.latest`, `versions`, `time.created`, per-version `time[version]` |
-| PyPI | `https://pypi.org/pypi/requests/json` | `info.version`, `info.requires_python`, `info.project_urls`, `releases[version][].upload_time_iso_8601` |
-| crates.io | `https://crates.io/api/v1/crates/serde` | `crate.newest_version`, `crate.updated_at`, `versions[].num`, `versions[].created_at` |
-| Go proxy | `https://proxy.golang.org/golang.org/x/text/@latest` | `Version`, `Time`, `Origin.VCS`, `Origin.URL`, `Origin.Hash`, `Origin.Ref` |
+| Registry  | Endpoint                                             | Fields observed                                                                                         |
+| --------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| npm       | `https://registry.npmjs.org/is-number`               | `dist-tags.latest`, `versions`, `time.created`, per-version `time[version]`                             |
+| PyPI      | `https://pypi.org/pypi/requests/json`                | `info.version`, `info.requires_python`, `info.project_urls`, `releases[version][].upload_time_iso_8601` |
+| crates.io | `https://crates.io/api/v1/crates/serde`              | `crate.newest_version`, `crate.updated_at`, `versions[].num`, `versions[].created_at`                   |
+| Go proxy  | `https://proxy.golang.org/golang.org/x/text/@latest` | `Version`, `Time`, `Origin.VCS`, `Origin.URL`, `Origin.Hash`, `Origin.Ref`                              |
 
 References: npm registry metadata documentation
 ([npm/registry](https://github.com/npm/registry/blob/main/docs/responses/package-metadata.md)),
@@ -165,7 +165,7 @@ Live checks on 2026-12-26 confirmed:
 - `POST /v2/map` returns synchronously with `links`, plus an `id` field. The
   `id` is not a pollable map job: `GET /v2/map/:id` returns `404`.
 - Scraping a public docs page returned `{ success, data: { markdown, links,
-  metadata } }`; metadata included `title`, `statusCode`, `sourceURL`,
+metadata } }`; metadata included `title`, `statusCode`, `sourceURL`,
   `contentType`, `language`, `scrapeId`, and `proxyUsed`.
 - A request for the `json` format returned `LLM_NOT_CONFIGURED`: the local stack
   has empty `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `MODEL_NAME`, and
@@ -276,24 +276,24 @@ Do not use Firecrawl's greedy defaults (`limit: 10_000`, broad domain scope,
 subdomains, unlimited depth) for library ingestion. Start with a small profile
 and require an explicit escalation.
 
-| Parameter | Vessel default profile | Rationale |
-| --- | --- | --- |
-| `limit` | 100 pages per version; hard cap 500 with explicit override | Bounds cost and crawl time; avoids the 10,000 default |
-| `maxDiscoveryDepth` | 2 | Keeps discovery near the docs root and version tree |
-| `sitemap` | `include` for crawl; use `only` for initial map discovery | Prefer sitemap discovery, then fill gaps only when needed |
-| `includePaths` | Anchored docs/version prefix, for example `^/docs/v2(/|$)` | Excludes blog, pricing, login, marketing pages |
-| `excludePaths` | Targeted auth, search, admin, and unrelated sections | Keep patterns small and reviewable |
-| `ignoreQueryParameters` | `true` | Prevents duplicate variants of the same page |
-| `deduplicateSimilarURLs` | `true` | Keeps Firecrawl URL permutation dedupe |
-| `allowSubdomains` / `includeSubdomains` | `false` | Avoid accidental subdomain expansion |
-| `allowExternalLinks` | `false` | Prevent one-hop external crawling |
-| `crawlEntireDomain` | `false` | Stay under the documentation root |
-| `delay` | 1 second | Politeness; forces concurrency 1 per Firecrawl docs |
-| `maxConcurrency` | 1 (or omit when delay is set) | Keeps resource use predictable |
-| `scrapeOptions.formats` | `["markdown", "links"]` | Enough for normalization; no LLM format |
-| `scrapeOptions.onlyMainContent` | `true` | Removes navigation and chrome |
-| `scrapeOptions.timeout` | 20,000-30,000 ms | Avoid stuck pages without waiting forever |
-| `ignoreRobotsTxt` | `false` | Respect site policy and robots rules |
+| Parameter                               | Vessel default profile                                     | Rationale                                                 |
+| --------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------- |
+| `limit`                                 | 100 pages per version; hard cap 500 with explicit override | Bounds cost and crawl time; avoids the 10,000 default     |
+| `maxDiscoveryDepth`                     | 2                                                          | Keeps discovery near the docs root and version tree       |
+| `sitemap`                               | `include` for crawl; use `only` for initial map discovery  | Prefer sitemap discovery, then fill gaps only when needed |
+| `includePaths`                          | Anchored docs/version prefix, for example `^/docs/v2(/     | $)`                                                       | Excludes blog, pricing, login, marketing pages |
+| `excludePaths`                          | Targeted auth, search, admin, and unrelated sections       | Keep patterns small and reviewable                        |
+| `ignoreQueryParameters`                 | `true`                                                     | Prevents duplicate variants of the same page              |
+| `deduplicateSimilarURLs`                | `true`                                                     | Keeps Firecrawl URL permutation dedupe                    |
+| `allowSubdomains` / `includeSubdomains` | `false`                                                    | Avoid accidental subdomain expansion                      |
+| `allowExternalLinks`                    | `false`                                                    | Prevent one-hop external crawling                         |
+| `crawlEntireDomain`                     | `false`                                                    | Stay under the documentation root                         |
+| `delay`                                 | 1 second                                                   | Politeness; forces concurrency 1 per Firecrawl docs       |
+| `maxConcurrency`                        | 1 (or omit when delay is set)                              | Keeps resource use predictable                            |
+| `scrapeOptions.formats`                 | `["markdown", "links"]`                                    | Enough for normalization; no LLM format                   |
+| `scrapeOptions.onlyMainContent`         | `true`                                                     | Removes navigation and chrome                             |
+| `scrapeOptions.timeout`                 | 20,000-30,000 ms                                           | Avoid stuck pages without waiting forever                 |
+| `ignoreRobotsTxt`                       | `false`                                                    | Respect site policy and robots rules                      |
 
 Recommended workflow per documentation source:
 
