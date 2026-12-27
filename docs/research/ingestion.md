@@ -3,7 +3,9 @@
 - Ticket: [#3](https://github.com/xirothedev/vessel/issues/3)
 - Date: 2026-12-26
 - Scope: Vessel v1 ingestion (`packages/ingest`)
-- Status: research complete; recommendation
+- Status: research complete; recommendation; key points superseded by later ADRs
+
+> Supersession note (2026-12-27): Later decisions take precedence over parts of this research. ADR-0003 makes MCP v1 read-only; ADR-0005 extends the coalescing key with tenant scope, replaces fixed caps with resource-budget scheduling, makes explicit cancellation terminal `cancelled` (committed pages remain a partial snapshot with a reason), and reserves terminal `partial` for early-stop/profile rules or partial failures.
 
 ## Executive recommendation
 
@@ -308,26 +310,29 @@ Recommended workflow per documentation source:
 5. Poll crawl status and persist completed pages incrementally. Enforce a wall
    clock budget (for example 5 minutes per version) and cancel with
    `DELETE /v2/crawl/:id` when the page budget, time budget, or early-stop rule
-   fires. Mark the result `partial` with a reason.
+   fires. Mark the result `partial` with a reason; explicit operator
+   cancellation ends terminal `cancelled` with committed pages retained as a
+   partial snapshot per ADR-0005.
 
 Early-stop rules:
 
 - page budget reached, or every selected URL has been processed;
-- wall-clock budget reached or queue wait exceeds the budget;
+- active crawl wall-clock budget reached (queue wait is bounded by admission controls; see ADR-0005);
 - a consecutive-failure rate crosses the configured threshold (for example 50%
   failed pages);
 - content saturation: after a minimum sample, the rolling ratio of new content
   hashes to fetched pages falls below a threshold; this often means a redirect,
   version alias, or repeated docs template;
 - repeated redirects to an already-ingested canonical URL;
-- operator cancellation or profile cap.
+- profile cap or early-stop rule (terminal `partial`); explicit operator cancellation is handled as terminal `cancelled` per ADR-0005.
 
 ## Deduplication and idempotency
 
 Deduplicate in layers, before chunking and embedding:
 
 1. **Job-level coalescing**: one active ingestion job per
-   `(library_id, source_locator, version_or_ref, profile)`. Reuse an active job
+   `(tenant_scope, library_id, source_locator, version_or_ref, profile)`
+   (tenant scope added by ADR-0005). Reuse an active job
    instead of starting a second one. The local Grounded docs proxy already does
    this for auto-index jobs
    (`/home/xiro/workspace/hub/infra/homelab/stacks/docs-mcp-server/ARCHITECTURE.md`).
@@ -570,9 +575,10 @@ but its defaults show the failure modes Vessel must avoid
 - **Registry, Git, OpenAPI, and local adapters** run in process or in the worker
   without Firecrawl. Enforce URL/host allowlists and SSRF checks for remote
   adapters, just as the self-hosted Firecrawl engine does for its targets.
-- **Worker** owns queueing, fairness, job coalescing, concurrency caps, polling,
-  cancellation, retry, and statuses. API and MCP surfaces request jobs and read
-  records; they do not run unbounded fetches in the request path.
+- **Worker** owns queueing, fairness, job coalescing, resource-budget scheduling,
+  polling, cancellation, retry, and statuses. API, CLI, web, and admin surfaces
+  create/read jobs; MCP v1 is read-only per ADR-0003 and returns `preparing`
+  when indexed data is not ready. No request path runs unbounded fetches.
 - **Store** persists normalized records, raw Markdown/spec snapshots within size
   caps, hashes, provenance, and retry metadata. Search and embeddings consume
   only deduplicated normalized chunks.

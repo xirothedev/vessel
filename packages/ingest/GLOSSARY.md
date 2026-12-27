@@ -6,6 +6,7 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Resource-budget scheduler**: A work-conserving scheduler that derives concurrency from configured CPU, memory, I/O, connection, and storage limits to maximize throughput.
 - **Coalescing key**: The tuple of tenant scope, library, canonical source locator, version/ref, and profile used to reuse an active ingestion job.
 - **Crawl profile**: A named bounded configuration for source discovery and crawling, such as quick, default, or operator-approved deep.
-- **Partial ingestion**: A terminal job outcome where some work succeeded and some was skipped or failed, with a recorded reason and usable committed results.
-- **Embedding pending queue**: A durable retry queue that retains chunks or batches when embedding/model services are unavailable and replays them when service returns.
-- **Source adapter**: A boundary that discovers/fetches one source type and normalizes it without exposing backend-specific crawler fields to the domain.
+- **Partial ingestion**: A terminal job outcome where some work succeeded and some was skipped or failed due to an early-stop/profile rule or partial failure, with a recorded reason and usable committed results.
+- **Cancelled ingestion**: A terminal job outcome reached by explicit cancellation after cooperative cleanup; already committed pages may remain in a partial snapshot/result carrying a cancellation reason.
+- **Embedding pending queue**: A durable retry queue in the storage adapter that retains chunks or batches whose embedding failed and replays them when the embedding service returns.
+- **Source adapter**: A boundary that discovers/fetches one source type and normalizes it so source-specific fetch and crawler details do not leak into domain records.

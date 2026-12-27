@@ -88,23 +88,15 @@ external crawler service.
 
 ## Coalescing, dedupe, and cancellation
 
-- Coalescing/idempotency key: `(tenant_scope, library_id,
-  canonical_source_locator, version_or_ref, profile)`. An active job for the
-  same key is reused and returns the same job ID with `coalesced: true`.
-- An explicit `force`/refresh may supersede an older job: queued jobs are
-  marked `superseded`; running jobs are cancelled cooperatively and marked
-  `superseded`. Previously committed snapshots remain usable until a new
-  snapshot commits.
+- Coalescing/idempotency key: `(tenant_scope, library_id, canonical_source_locator, version_or_ref, profile)`. An active job for the same key is reused and returns the same job ID with `coalesced: true`.
+- An explicit `force`/refresh may supersede an older job: queued jobs are marked `superseded`; running jobs are cancelled cooperatively and end terminal `superseded` after cleanup. Previously committed snapshots remain usable until a new snapshot commits.
 - Dedupe layers: job coalescing; URL canonicalization; normalized content
   hashes; cross-source provenance aliases (keeping the highest-quality
   representation); cross-version content is never silently merged (store both
   versions and link `content_equivalent_to`); OpenAPI normalized-spec hashes
   plus `(method, path, operationId)` fingerprints.
-- Cancelling a queued job is immediate. Cancelling a running job is cooperative:
-  stop retries, cancel an active Firecrawl crawl via `DELETE /v2/crawl/:id` when
-  applicable, and record terminal `cancelled`. Already committed pages remain a
-  `partial` result with a reason; unchanged content hashes can be reused on a
-  later run.
+- Cancelling a queued job is immediate and ends terminal `cancelled`. Cancelling a running job is cooperative: stop retries, cancel an active Firecrawl crawl via `DELETE /v2/crawl/:id` when applicable, and end terminal `cancelled` after cleanup.
+- Cancelled running jobs retain already committed pages in a partial snapshot/result carrying a cancellation reason; unchanged content hashes can be reused on a later run. Explicit cancellation never ends in terminal `partial`; terminal `partial` is reserved for jobs stopped by an early-stop/profile rule or that finish with some failed work.
 
 ## Crawl profiles and early-stop rules
 
@@ -119,29 +111,25 @@ Named crawl profiles are versioned configuration:
 - Custom overrides are allowed within the 500-page hard cap unless an audited
   operator override applies.
 
-Firecrawl profiles keep conservative defaults: no subdomains/external links,
-`crawlEntireDomain: false`, ignored query parameters, similar-URL dedupe,
-1-second delay, 20-30 second scrape timeout, `markdown + links`,
-`onlyMainContent: true`, and respect robots rules. Early-stop rules: page cap,
-default 5-minute wall-clock budget per version, 50% consecutive failure rate,
-content-saturation ratio after a minimum sample, repeated redirects, or
-operator cancellation. Stopping early records `partial` with a reason.
+Firecrawl profiles keep conservative defaults: no subdomains/external links, `crawlEntireDomain: false`, `includePaths` anchored to the docs/version prefix, targeted `excludePaths` (auth, search, admin, blog, pricing, login, and marketing pages), `ignoreQueryParameters: true` so query-parameter variants/permutations are neither generated nor followed, similar-URL dedupe, `markdown + links`, `onlyMainContent: true`, and respect robots rules. Per-crawl `maxConcurrency: 1` applies with a 1-second delay, 20-30 second scrape timeout, and default 5-minute active crawl wall-clock budget per version (queue wait excluded and governed by admission controls). Early-stop rules: page/profile cap with remaining candidates, 50% consecutive failure rate, content-saturation ratio after a minimum sample, and repeated redirects. Stopping early due to an early-stop/profile rule records terminal `partial` with a reason; completing the planned source set records `completed`. Operator cancellation follows the cancellation rule above and ends terminal `cancelled`.
 
 ## Job state machine, status, and credits
 
 - Active states: `queued`, `running`.
-- Terminal states: `completed`, `partial`, `failed`, `cancelled`,
-  `superseded`.
-- Transitions are explicit: `queued -> running -> completed|partial|failed|
-  cancelled|superseded`; queued jobs may transition directly to
-  `cancelled`/`superseded`. No ambiguous pending/accepted-wait/deadline states;
-  details are carried in structured error/partial reasons.
+- Terminal states: `completed`, `partial`, `failed`, `cancelled`, `superseded`.
+- Transitions are explicit:
+  - `queued -> running`;
+  - `queued -> cancelled` or `queued -> superseded`;
+  - `running -> completed | partial | failed | cancelled | superseded`;
+  - `running -> queued` on transient failure or expired lease while attempts remain (increments attempt and sets backoff);
+  - `running -> failed` when attempts are exhausted, including lease expiry.
+- Terminal states are immutable. Operator `retry` of a `failed` or `partial` job creates a new job (new ID, `retry_of` reference, fresh attempt budget) rather than resurrecting the terminal job.
+- No ambiguous pending/accepted-wait/deadline states; details are carried in structured error/partial reasons.
 - Status responses include job ID, state, stage, progress (discovered, fetched,
   succeeded, and failed pages; chunks; bytes), attempt, timestamps, retryable
   flag, sanitized error code/message, partial reason, coalesced flag, and
   optional snapshot reference.
-- MCP maps `queued`/`running` jobs without indexed data to `preparing` with
-  `retryAfterSeconds`.
+- MCP maps `queued`/`running` jobs with no usable indexed data to `preparing` with `retryAfterSeconds`; existing active snapshots remain queryable while a refresh job runs.
 - Credits follow ADR-0002: only successful committed units are charged;
   failed/cancelled/superseded unfinished work is free; partial jobs charge only
   successfully committed units. Per-unit constants remain benchmarked and
@@ -158,9 +146,7 @@ operator cancellation. Stopping early records `partial` with a reason.
 - `drain` rejects new submissions with `queue_draining`, stops leasing queued
   jobs, lets running jobs finish, and then idles the worker; queued jobs remain
   persisted for the next start.
-- `cancel` cancels one job; `bulk-cancel` cancels queued and cooperatively
-  cancels running jobs matching a filter (tenant/library/source/state) and
-  returns counts; `retry` creates a new attempt for failed/partial jobs.
+- `cancel` cancels one job; `bulk-cancel` cancels queued and cooperatively cancels running jobs matching a filter (tenant/library/source/state) and returns counts; `retry` creates a new job (new ID, `retry_of` reference, fresh attempt budget) for a failed/partial job.
 - Hard-cap/deep-profile overrides and bulk operations require operator
   authorization and audit records.
 
@@ -174,14 +160,8 @@ operator cancellation. Stopping early records `partial` with a reason.
   adapter/queue infrastructure (`embedding_pending` state) with content hash,
   chunk ID, model revision, attempts, and last error. They are not dropped or
   permanently failed.
-- Immediate retries use exponential backoff + jitter (up to 3 rapid attempts by
-  default), then items remain in the deferred retry queue with a capped/longer
-  backoff for periodic reattempts until the provider recovers, the item
-  succeeds, or an operator cancels it.
-- A per-provider/deployment circuit breaker opens after 5 consecutive failures,
-  cools down for 60 seconds by default, and probes half-open; while open, the
-  durable queue retains pending work. Metrics/logs expose queue depth, retry
-  counts, and circuit state.
+- Immediate retries use exponential backoff + jitter (configured deployment default: up to 3 rapid attempts), then items remain in the deferred retry queue with a capped/longer backoff for periodic reattempts until the provider recovers, the item succeeds, or an operator cancels it.
+- A per-provider/deployment circuit breaker opens after 5 consecutive failures, cools down for 60 seconds (configured deployment default), and probes half-open; while open, the durable queue retains pending work. Metrics/logs expose queue depth, retry counts, and circuit state.
 - When the embedding/model service returns, the worker automatically drains
   the retry queue. Enqueue/drain is idempotent by content hash + model revision;
   duplicate pending entries coalesce; batch progress is checkpointed and
@@ -209,16 +189,8 @@ operator cancellation. Stopping early records `partial` with a reason.
 
 ## Consequences and follow-ups
 
-- Contract and integration tests cover Postgres and custom SQLite adapters:
-  claim/lease/heartbeat/expiry, retry, coalescing, priority/fair-share,
-  pause/drain/resume, cancel/bulk-cancel, crash recovery, configured
-  resource-budget utilization, crawl early-stop, job states, and durable
-  embedding-queue recovery.
-- Concrete schema/migrations/snapshot/chunk/retrieval details belong to
-  [#12](https://github.com/xirothedev/vessel/issues/12); composition/codemod
-  content belongs to [#13](https://github.com/xirothedev/vessel/issues/13);
-  deployment/resource-limit profiles, process shape, and optional sidecars
-  belong to [#14](https://github.com/xirothedev/vessel/issues/14).
+- Contract and integration tests cover Postgres and custom SQLite adapters: claim/lease/heartbeat/expiry, transient-failure/lease requeue and attempt exhaustion, operator retry as a new job, coalescing, priority/fair-share, pause/drain/resume, cancel/bulk-cancel and superseded cancellation outcomes, crash recovery, configured resource-budget utilization, crawl early-stop and cancellation state, job states, and durable embedding-queue recovery.
+- Concrete schema/migrations/snapshot/chunk/retrieval details and search-stack benchmarks belong to [#12](https://github.com/xirothedev/vessel/issues/12); composition/codemod content belongs to [#13](https://github.com/xirothedev/vessel/issues/13); deployment/resource-limit profiles, worker process shape, optional sidecar configuration, and the hosted resource budget belong to [#14](https://github.com/xirothedev/vessel/issues/14).
 - Fixed low concurrency/queue caps were rejected in favor of resource-budget
   scheduling that uses deployed capacity up to its limits; an external
   Redis/RabbitMQ queue was rejected for the core v1 queue to keep self-host
