@@ -39,3 +39,15 @@ bun run build
 - `bun run test` — run test tasks
 - `bun run format` — format files with Bun
 - `blood check`, `blood test`, `blood lint` — Blood workspace commands
+
+## License
+
+Vessel is source-available under the [Business Source License 1.1](./LICENSE).
+The Additional Use Grant allows free production use for individual personal,
+noncommercial projects and for contributing to Vessel. All company, business,
+and organizational production use requires a paid annual per-organization
+commercial license; see [LICENSE-COMMERCIAL.md](./LICENSE-COMMERCIAL.md) for the
+summary. A 30-day evaluation is free. Each version converts to
+GPL-2.0-or-later on the fourth anniversary of its first publicly available
+distribution. Contributions require an individual or corporate [CLA](./CLA.md),
+and telemetry is described in [PRIVACY.md](./PRIVACY.md).

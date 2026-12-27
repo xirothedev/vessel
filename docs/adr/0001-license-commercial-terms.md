@@ -1,0 +1,19 @@
+# License, commercial terms, and telemetry for Vessel v1
+
+Vessel v1 uses Business Source License 1.1 with a narrow Additional Use Grant
+allowing free production use for individual personal noncommercial projects and
+for contributing to Vessel. All organizational production use—including
+nonprofits, schools, government bodies, sole proprietors, and paid client
+work—requires a paid 12-month per-organization commercial license covering
+internal production use and self-hosting. Hosted or resale use requires a
+separate agreement. Contributions require an individual or corporate CLA with
+relicensing and patent rights, and each version converts to GPL-2.0-or-later on
+the fourth anniversary of its first publicly available distribution.
+
+This was chosen over PolyForm Noncommercial (free nonprofits/education/government,
+no eventual open-source conversion), FSL/FCL (internal company use is free, and
+they do not charge all organizations), and AGPL-3.0 (compliant companies can
+self-host for free). Telemetry is default-on, anonymous, and opt-out, and
+excludes documentation content, queries, URLs, file paths, secrets, and
+personal information. Automated billing, license-key issuance, and audit tooling
+are deferred to v1.1.
