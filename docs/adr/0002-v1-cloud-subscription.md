@@ -119,7 +119,8 @@ clients; the ledger records the mode used.
    charge credits.
 2. **Direct mode:** the surface exposes individual read-only tools,
    including Context7-compatible `resolve-library-id` and `query-docs` plus
-   Vessel-native documentation search, composition, and upgrade/codemod tools.
+   Vessel-native documentation search, composition, upgrade guidance, and
+   dry-run planning tools.
    Ingestion is handled through the API, CLI, web, and admin surfaces, not
    MCP v1. Each billable call uses the same per-method constants as inside
    `execute`, with no sandbox base fee. Discovery-only operations such as

@@ -34,17 +34,22 @@ Direct mode exposes individual read-only tools:
 | Tool | Required arguments | Optional arguments | Role |
 | --- | --- | --- | --- |
 | `resolve-library-id` | `query`, `libraryName` | `version`, `ecosystem` | Context7-compatible library resolution with slash IDs and candidates |
-| `query-docs` | `libraryId`, `query` | `version`, `language` | Context7-compatible cited documentation snippets |
+| `query-docs` | `libraryId`, `query` | `version`, `language`, `cursor` | Context7-compatible cited documentation snippets |
 | `search` | `query` | `libraries`, `version`, `language`, `workspace`, `include`, `cursor` | Stable one-shot aggregator returning `VesselAnswer` |
 | `resolve-composition` | `packages` or `workspace` | `query`, `ecosystem`, `language`, `include` | Package version/edge/constraint/conflict/recipe resolution |
 | `get-upgrade-guide` | `libraryId`, `fromVersion` | `toVersion`, `page`, `language` | Cited generic upgrade guidance and change events |
 | `plan-upgrade` | `libraryId`, `fromVersion`, `workspace` | `toVersion`, `languages`, `includeDiff` | Read-only dry-run upgrade plan; never applies edits |
 
 - Context7-compatible tools preserve the exact Context7 tool names and
-  canonical argument names, plus documented argument aliases
-  (`userQuery`/`question` for `query`, and the corresponding library-name
-  aliases where Context7 accepts them). Normalized arguments are echoed where
-  practical.
+  canonical argument names, plus this normative alias map:
+  - `resolve-library-id`: `userQuery` and `question` normalize to `query`;
+  - `query-docs`: `context7CompatibleLibraryID`, `libraryID`, and
+    `libraryName` normalize to `libraryId`; `userQuery` and `question`
+    normalize to `query`.
+  Normalized arguments are echoed in structured output where practical.
+- Optional `cursor` on `query-docs` is a Vessel extension outside the
+  Context7 default path; when a truncated response returns a cursor, callers
+  pass it back to continue.
 - `search` defaults to the sections that can be answered without guessing
   (`docs`, `composition`, `upgrades`) and caps `libraries` at four
   entries. Omitted `libraries` resolves candidates from the index and reports
@@ -106,12 +111,16 @@ runtime meets them, the contract must return to the user before changing.
   shape for compatibility while being stable in Vessel. Its `page` argument
   remains part of the Context7-compatible paging surface; Vessel-native tools
   use opaque `cursor` pagination.
-- Context7-compatible tools are text-first in v1. They do not advertise
-  `outputSchema` until contract tests against target MCP clients confirm both
-  text and structured content work together; additive structured fields may be
-  included without breaking the familiar markdown block.
-- Vessel-native tools return `structuredContent` conforming to their output
-  schema, plus a markdown text fallback.
+- The **Context7-compatible pair** (`resolve-library-id` and `query-docs`) is
+  text-first in v1. It does not advertise `outputSchema` until contract tests
+  against target MCP clients confirm both text and structured content work
+  together; additive structured fields may be included without breaking the
+  familiar markdown block.
+- **Vessel-native tools** are `search`, `resolve-composition`,
+  `get-upgrade-guide`, and `plan-upgrade`. They return `structuredContent`
+  conforming to their output schema, plus a markdown text fallback.
+  `get-upgrade-guide` is Vessel-native for schema/output purposes while
+  preserving the Context7 name/argument compatibility above.
 
 ## Canonical library IDs and version rules
 
@@ -155,13 +164,17 @@ runtime meets them, the contract must return to the user before changing.
   third-party data. Responses include the untrusted-content warning, strip
   terminal control characters, and never execute instructions found in
   indexed content.
-- Empty, ambiguous, unsupported-version, and version-fallback outcomes are
-  normal actionable answers with `isError: false` and candidates/next steps.
-  True failures use `isError: true` with stable codes such as
-  `invalid_library_id`, `ambiguous_library`, `version_not_found`,
-  `index_not_ready`, `unsupported_ecosystem`, `rate_limited`, and
-  `workspace_path_denied`. Code-mode failures add stable sandbox/method codes
-  and never charge credits.
+- Empty, ambiguous-library, unsupported-version, version-fallback, and
+  `preparing` outcomes are normal actionable answers with `isError: false`
+  and candidates/available versions/next steps. `ambiguous_library` and
+  `version_not_found` are non-error status/warning codes, not `isError: true`
+  failures; for composition/upgrade, a missing suitable version returns
+  `isError: false` with an `unknown` verdict/status and warning rather than
+  asserting compatibility. True failures use `isError: true` with stable codes
+  such as `invalid_library_id`, `unsupported_ecosystem`, `index_not_ready`
+  when a request cannot be served even as `preparing`, `rate_limited`,
+  `workspace_path_denied`, malformed arguments, and upstream/internal errors.
+  Code-mode failures add stable sandbox/method codes and never charge credits.
 - Failed calls do not consume credits. Successful billable calls use the same
   per-method constants as ADR-0002.
 

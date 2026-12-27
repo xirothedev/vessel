@@ -10,7 +10,7 @@ Vessel is a fast, resource-light documentation, package-composition, and codemod
 | `apps/admin`         | Admin web application                 |
 | `apps/api`           | Blood HTTP API backend                |
 | `apps/cli`           | Blood CLI                             |
-| `apps/mcp`           | Blood MCP server with code mode tools |
+| `apps/mcp`           | Blood MCP server with direct and code mode tools |
 | `apps/worker`        | Blood indexing and codemod worker     |
 | `packages/core`      | Blood domain types and pure logic     |
 | `packages/store`     | Blood persistence layer               |
