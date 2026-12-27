@@ -63,3 +63,6 @@ storage backend strategy (Postgres for hosted cloud, custom bsqlite-based
 SQLite for self-host/local, pluggable adapters, and search-stack evaluation) is
 recorded in
 [docs/adr/0004-storage-backend-strategy.md](./docs/adr/0004-storage-backend-strategy.md).
+The v1 ingestion pipeline, resource-budget scheduling, queue semantics, and
+operator controls are recorded in
+[docs/adr/0005-ingestion-pipeline-queue.md](./docs/adr/0005-ingestion-pipeline-queue.md).
