@@ -10,10 +10,12 @@ plan and credit entitlements rather than self-host license keys.
 
 ## Hosted topology and onboarding
 
-- One shared hosted service and one shared SQLite database hold the shared
-  public tables and tenant-scoped private rows. Private rows carry a tenant/
-  organization identifier, and every private query, index, job, cache entry,
-  and credential lookup enforces tenant authorization.
+- One shared hosted service and one shared Postgres database hold the shared
+  public tables and tenant-scoped private rows; Postgres is required for hosted
+  cloud, while self-host/local defaults to a custom SQLite backend built from
+  bsqlite ([ADR-0004](0004-storage-backend-strategy.md)). Private rows carry a
+  tenant/organization identifier, and every private query, index, job, cache
+  entry, and credential lookup enforces tenant authorization.
 - Private data includes private packages, internal documentation, private
   OpenAPI specs, private sources, aliases, job history, and credential metadata.
   Raw secrets are not stored in tenant private rows.
@@ -33,8 +35,9 @@ plan and credit entitlements rather than self-host license keys.
   copies until their normal 30-day expiry.
 - v1 service is best-effort with no contractual SLA or service credits. The
   internal target is 99% monthly availability, in a single region, with 48-hour
-  maintenance notice and next-business-day email support. The baseline budget
-  remains 1 vCPU / 512 MB.
+  maintenance notice and next-business-day email support. The 1 vCPU / 512 MB
+  gate applies to self-host/local SQLite mode; hosted Postgres has a separate
+  resource budget set in #14 (ADR-0004).
 - The anonymous, opt-out telemetry policy from ADR-0001 applies. Operator access
   uses named accounts with audited break-glass access; customer content is
   viewed only after approval or under a documented incident runbook.
@@ -154,6 +157,10 @@ this ADR records the two-mode requirement and the billing model.
 - Dedicated single-tenant hosted instances were replaced by the shared public
   index plus tenant-scoped private rows to fit the resource and operational
   envelope.
+- A SQLite-only hosted cloud was replaced by Postgres for high concurrency and
+  very large data volumes; SQLite remains the default self-host/local backend
+  through a customized bsqlite adapter, with Postgres optional for self-host
+  deployments (ADR-0004).
 - Stripe was rejected for a Vietnam-registered entity because Stripe is not
   available there; Paddle and VNPay were rejected for v1 because they lack the
   built-in SolidInvoice integration and add custom gateway scope.

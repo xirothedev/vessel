@@ -58,4 +58,8 @@ billing, credit model, and MCP modes are recorded in
 [docs/adr/0002-v1-cloud-subscription.md](./docs/adr/0002-v1-cloud-subscription.md).
 The v1 MCP transport, tool contract, Context7 compatibility, and code-mode
 limits are recorded in
-[docs/adr/0003-mcp-contract.md](./docs/adr/0003-mcp-contract.md).
+[docs/adr/0003-mcp-contract.md](./docs/adr/0003-mcp-contract.md). The v1
+storage backend strategy (Postgres for hosted cloud, custom bsqlite-based
+SQLite for self-host/local, pluggable adapters, and search-stack evaluation) is
+recorded in
+[docs/adr/0004-storage-backend-strategy.md](./docs/adr/0004-storage-backend-strategy.md).
