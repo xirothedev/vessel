@@ -10,3 +10,6 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Cancelled ingestion**: A terminal job outcome reached by explicit cancellation after cooperative cleanup; already committed pages may remain in a partial snapshot/result carrying a cancellation reason.
 - **Embedding pending queue**: A durable retry queue in the storage adapter that retains chunks or batches whose embedding failed and replays them when the embedding service returns.
 - **Source adapter**: A boundary that discovers/fetches one source type and normalizes it so source-specific fetch and crawler details do not leak into domain records.
+- **Deterministic extractor**: The authoritative extraction path that derives versions, release dates, sections, OpenAPI structure, and release-change evidence from reproducible metadata and content.
+- **Extraction provider**: A replaceable adapter that converts raw source content into normalized Markdown and candidate structured metadata, with provider/model/schema versions and provenance.
+- **AI extraction candidate**: A schema-validated, confidence-tagged fallback field produced by an optional extraction provider that never overrides deterministic authoritative fields.

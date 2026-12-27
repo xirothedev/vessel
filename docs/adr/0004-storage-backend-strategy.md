@@ -28,10 +28,12 @@ the measured baseline for the lightweight SQLite mode.
   ingestion, resolution, query, pagination, tenancy, backup, and failure
   scenarios on each adapter.
 - The database backend is selected by deployment configuration, not per
-  request or per tenant. Hosted cloud **must** use Postgres. Self-host/local
-  defaults to custom bsqlite-based SQLite and may be configured to use
-  Postgres when scale or operational preference requires it. Cloud does not
-  use SQLite as its primary backend.
+  request or per tenant. Hosted cloud **must** use Postgres for v1, which
+  remains the stable hosted transactional backend; if future evidence requires
+  another backend, migration happens through this adapter boundary rather than
+  domain rewrites. Self-host/local defaults to custom bsqlite-based SQLite and
+  may be configured to use Postgres when scale or operational preference
+  requires it. Cloud does not use SQLite as its primary backend.
 
 ## Supported backends
 

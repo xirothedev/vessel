@@ -66,3 +66,7 @@ recorded in
 The v1 ingestion pipeline, resource-budget scheduling, queue semantics, and
 operator controls are recorded in
 [docs/adr/0005-ingestion-pipeline-queue.md](./docs/adr/0005-ingestion-pipeline-queue.md).
+The v1 storage schema, snapshot/chunking rules, retrieval/ranking, extraction
+providers, cache/search adapters, migrations, and backup/restore design are
+recorded in
+[docs/adr/0006-storage-schema-retrieval-ranking.md](./docs/adr/0006-storage-schema-retrieval-ranking.md).
