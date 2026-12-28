@@ -1,0 +1,77 @@
+namespace store
+
+/// Migration 0002: immutable snapshots, documents, chunks and OpenAPI records (ADR-0006).
+pub fn content_tables() -> Vec<Table> {
+    [
+        table("snapshots", 2, true, [
+            fk("library_id", "libraries"), fk("version_id", "library_versions"), txt("source_set_key"),
+            int("schema_version"), int("extractor_version"), int("chunker_version"), txt("completeness"),
+            otxt("reason"), otxt("warnings"), oint("job_id"), int("document_count"), int("chunk_count"),
+            ts("committed_at"),
+        ]).with_index(["library_id", "version_id"]).frozen(),
+        table("snapshot_documents", 2, true, [
+            fk("snapshot_id", "snapshots"), fk("document_id", "documents"), int("ordinal"),
+        ]).with_unique(["snapshot_id", "document_id"]).with_index(["document_id"]).frozen(),
+        table("active_snapshots", 2, true, [
+            fk("library_id", "libraries"), fk("version_id", "library_versions"), fk("snapshot_id", "snapshots"),
+            ts("activated_at"), otxt("activated_by"),
+        ]).with_unique(["library_id", "version_id"]),
+        table("documents", 2, true, [
+            txt("doc_key"), ofk("source_id", "sources"), txt("url_or_path"), otxt("title"), otxt("description"),
+            otxt("language"), otxt("page_kind"), otxt("section_path"), otxt("headings"), otxt("raw_hash"),
+            txt("content_hash"), txt("content"), ots("fetched_at"), otxt("last_modified"), otxt("extractor"),
+            int("extractor_version"), otxt("warnings"), oint("confidence_bp"),
+        ]).with_unique(["doc_key"]).with_index(["content_hash"]).frozen(),
+        table("chunks", 2, true, [
+            fk("document_id", "documents"), int("ordinal"), otxt("heading_path"), otxt("section_path"),
+            txt("text"), int("token_count"), txt("content_hash"), int("char_start"), int("char_end"),
+            otxt("language"), otxt("page_kind"), int("chunker_version"), otxt("metadata_json"),
+        ]).with_unique(["document_id", "ordinal"]).with_index(["content_hash"]).frozen(),
+        table("content_equivalent_to", 2, true, [
+            fk("document_id", "documents"), fk("equivalent_document_id", "documents"), otxt("reason"),
+            ts("created_at"),
+        ]).with_unique(["document_id", "equivalent_document_id"]).frozen(),
+        table("openapi_specs", 2, true, [
+            ofk("source_id", "sources"), ofk("document_id", "documents"), txt("spec_hash"),
+            otxt("openapi_version"), otxt("info_json"), otxt("servers_json"), otxt("tags_json"),
+            otxt("security_schemes_json"), otxt("external_docs_json"), otxt("unresolved_refs"),
+            otxt("warnings"), otxt("raw_ref"),
+        ]).with_unique(["spec_hash"]).frozen(),
+        table("openapi_operations", 2, true, [
+            fk("spec_id", "openapi_specs"), txt("method"), txt("path"), otxt("operation_id"), otxt("summary"),
+            otxt("description"), otxt("tags"), flag("deprecated"), otxt("parameters_json"),
+            otxt("request_media_types"), otxt("request_schema_refs"), otxt("responses_json"),
+            otxt("security_json"), txt("fingerprint"), ofk("chunk_id", "chunks"),
+        ]).with_unique(["spec_id", "fingerprint"]).frozen(),
+    ]
+}
+
+/// Migration 0003: ingestion queue and embeddings (ADR-0005, ADR-0006).
+pub fn job_tables() -> Vec<Table> {
+    [
+        table("embedding_models", 3, false, [
+            txt("provider"), txt("model"), txt("revision"), int("dimension"), otxt("normalization"),
+            otxt("tokenizer_revision"), otxt("metadata_json"),
+        ]).with_unique(["provider", "model", "revision"]),
+        table("embeddings", 3, true, [
+            fk("chunk_id", "chunks"), fk("model_id", "embedding_models"), bin("vector"), txt("content_hash"),
+            ts("created_at"),
+        ]).with_unique(["chunk_id", "model_id"]),
+        table("ingestion_jobs", 3, true, [
+            txt("coalescing_key"), txt("kind"), int("priority"), txt("control_state"), txt("state"),
+            otxt("stage"), int("progress_done"), int("progress_total"), int("attempt"), int("attempt_budget"),
+            flag("retryable"), otxt("error"), otxt("partial_reason"), otxt("cancel_reason"), otxt("lease_owner"),
+            ots("lease_expires_at"), ots("heartbeat_at"), ofk("snapshot_id", "snapshots"),
+            ofk("library_id", "libraries"), ofk("source_id", "sources"), otxt("requested_by"),
+            ts("created_at"), ts("updated_at"),
+        ]).with_index(["coalescing_key"]).with_index(["state", "priority"]),
+        table("ingestion_job_attempts", 3, true, [
+            fk("job_id", "ingestion_jobs"), int("attempt"), otxt("worker"), otxt("outcome"), otxt("error"),
+            ts("started_at"), ots("finished_at"),
+        ]).with_unique(["job_id", "attempt"]),
+        table("embedding_pending", 3, true, [
+            txt("content_hash"), txt("model_revision"), fk("chunk_id", "chunks"), int("attempts"),
+            otxt("last_error"), ots("next_retry"), otxt("batch_checkpoint"), ts("created_at"),
+        ]).with_unique(["content_hash", "model_revision"]),
+    ]
+}

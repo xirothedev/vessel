@@ -1,0 +1,53 @@
+namespace store
+
+/// Migration bookkeeping. Created by the adapter's bootstrap (migration 0) before any numbered migration.
+pub fn schema_migrations_table() -> Table {
+    let tb = table("schema_migrations", 0, false, [int("version"), txt("name"), txt("checksum"), ts("applied_at")])
+    tb.has_id = false
+    tb.immutable = true
+    tb.with_unique(["version"])
+}
+
+/// Migration 0001: tenancy and the canonical catalog (ADR-0006).
+pub fn core_tables() -> Vec<Table> {
+    [
+        table("tenants", 1, false, [
+            txt("tenant_key"), otxt("display_name"), txt("status"), otxt("plan"), otxt("config_json"),
+            otxt("settings_ref"), ts("created_at"), ts("updated_at"),
+        ]).with_unique(["tenant_key"]),
+        table("libraries", 1, true, [
+            txt("canonical_id"), txt("ecosystem"), txt("package_name"), otxt("display_name"),
+            otxt("metadata_json"), ofk("latest_version_id", "library_versions"), ts("created_at"),
+        ]).with_unique(["canonical_id"]).with_index(["ecosystem", "package_name"]),
+        table("library_aliases", 1, true, [
+            txt("alias"), txt("alias_kind"), fk("library_id", "libraries"), otxt("source"), otxt("provenance"),
+            oint("confidence_bp"), flag("active"), oint("revision"), ts("created_at"), ots("retired_at"),
+        ]).with_unique(["alias"]).with_index(["library_id"]),
+        table("library_alias_revisions", 1, true, [
+            fk("alias_id", "library_aliases"), txt("alias"), int("revision"), txt("action"),
+            ofk("prev_library_id", "libraries"), otxt("prev_kind"), oint("prev_active"), otxt("prev_source"),
+            otxt("prev_provenance"), oint("prev_confidence_bp"),
+            ofk("next_library_id", "libraries"), otxt("next_kind"), oint("next_active"), otxt("next_source"),
+            otxt("next_provenance"), oint("next_confidence_bp"),
+            txt("actor"), otxt("reason"), oint("audit_event_id"), ts("created_at"),
+        ]).with_unique(["alias", "revision"]).frozen(),
+        table("package_relations", 1, true, [
+            fk("source_library_id", "libraries"), ofk("source_version_id", "library_versions"),
+            ofk("target_library_id", "libraries"), txt("target_package"), txt("target_ecosystem"),
+            txt("relation_kind"), otxt("specifier"), otxt("resolved_version"), otxt("provenance"),
+            otxt("citation"), otxt("metadata_json"), ts("created_at"),
+        ]).with_index(["target_library_id"]).with_index(["target_ecosystem", "target_package"]).with_index(["source_library_id"]),
+        table("sources", 1, true, [
+            ofk("library_id", "libraries"), txt("kind"), txt("raw_locator"), txt("canonical_locator"),
+            otxt("crawl_profile"), otxt("metadata_json"), otxt("validators_json"), otxt("provenance"),
+            otxt("repo_locator"), otxt("indexed_refs"), otxt("resolved_commit"), otxt("snapshot_provenance"),
+            ts("created_at"),
+        ]).with_unique(["kind", "canonical_locator"]).with_index(["library_id"]),
+        table("library_versions", 1, true, [
+            fk("library_id", "libraries"), txt("raw_version"), txt("normalized_version"), otxt("version_source"),
+            flag("is_latest"), flag("is_prerelease"), otxt("release_date"), otxt("release_date_precision"),
+            otxt("release_date_source"), otxt("resolved_commit"), otxt("registry_ref"), otxt("git_ref"),
+            otxt("docs_url"), oint("extraction_confidence_bp"), ts("created_at"),
+        ]).with_unique(["library_id", "normalized_version"]),
+    ]
+}

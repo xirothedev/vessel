@@ -1,0 +1,135 @@
+namespace store
+
+/// Stable identity of a document's extracted content within a scope: equal keys are reused
+/// copy-on-write by later snapshots instead of being stored again.
+pub fn doc_key(d: DocInput) -> str {
+    ingest.content_hash("v${core.EXTRACTOR_VERSION}\n${d.url_or_path}\n${d.page_kind}\n${d.language}\n${d.title}\n${d.content}")
+}
+
+priv fn sq_insert_document(mut db: bsqlite.Database, scope: core.TenantScope, d: DocInput, key: str) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    let p = scope_params(scope)
+    let vals = [vt(key), vt(d.url_or_path), vt(d.title), vt(d.language), vt(d.page_kind), vt(ingest.content_hash(d.content)), vt(d.content), vu(core.EXTRACTOR_VERSION)]
+    for v in vals { p.push(v.clone()) }
+    sq_insert(mut db, "INSERT INTO documents (tenant_id, visibility, scope_key, doc_key, url_or_path, title, language, page_kind, content_hash, content, extractor_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+}
+
+/// Insert a new document's chunks, skipping exact duplicates already stored for this snapshot.
+priv fn sq_insert_chunks(mut db: bsqlite.Database, scope: core.TenantScope, doc_id: i64, d: DocInput, mut seen: Set<str>) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let n: u64 = 0
+    for ch in d.chunks {
+        if !seen.insert(ch.hash.clone()) { continue }
+        let p = scope_params(scope)
+        let vals = [
+            vi(doc_id), vu(ch.ordinal), vt(std.text.join(ch.heading_path, " > ")), vt(ch.section_path), vt(ch.text),
+            vu(ch.tokens), vt(ch.hash), vu(ch.start), vu(ch.end), vt(d.language), vt(d.page_kind), vu(core.CHUNKER_VERSION),
+        ]
+        for v in vals { p.push(v.clone()) }
+        let _ = sq_run(mut db, "INSERT INTO chunks (tenant_id, visibility, scope_key, document_id, ordinal, heading_path, section_path, text, token_count, content_hash, char_start, char_end, language, page_kind, chunker_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)", p)?
+        n += 1
+    }
+    n
+}
+
+priv fn sq_count(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let rs = sq_query(mut db, sql, params)?
+    cell_i64(rs, 0, 0).to_u64()
+}
+
+/// Commit an immutable snapshot in one transaction. Documents already stored in this scope with the
+/// same content key are linked, not copied; their chunks are reused with them.
+pub fn sq_commit_snapshot(cfg: SqliteConfig, scope: core.TenantScope, input: SnapshotInput, fault: Fault) -> SnapshotReceipt needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_guard_ref(mut db, scope, "libraries", input.library_id)?
+    sq_guard_ref(mut db, scope, "library_versions", input.version_id)?
+    let vrs = sq_query(mut db, "SELECT library_id FROM library_versions WHERE id = ?1", [vi(input.version_id)])?
+    if cell_i64(vrs, 0, 0) != input.library_id { fail StoreError.Conflict { detail: "version does not belong to library" } }
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let receipt = SnapshotReceipt { snapshot_id: 0, documents_new: 0, documents_reused: 0, chunks_new: 0, chunks_reused: 0 }
+    let members: Vec<i64> = []
+    let seen: Set<str> = Set.new()
+    for d in input.documents {
+        let key = doc_key(d)
+        let rs = sq_query(mut db, "SELECT id FROM documents WHERE scope_key = ?1 AND doc_key = ?2", [vt(scope.key()), vt(key)])?
+        let doc_id = if rs.len() > 0 {
+            let id = cell_i64(rs, 0, 0)
+            if !members.contains(id) {
+                receipt.documents_reused += 1
+                receipt.chunks_reused += sq_count(mut db, "SELECT count(*) FROM chunks WHERE document_id = ?1", [vi(id)])?
+            }
+            id
+        } else {
+            let id = sq_insert_document(mut db, scope, d, key)?
+            receipt.documents_new += 1
+            receipt.chunks_new += sq_insert_chunks(mut db, scope, id, d, mut seen)?
+            id
+        }
+        if !members.contains(doc_id) { members.push(doc_id) }
+    }
+    if fault == Fault.MidCommit { fail StoreError.Injected { point: "mid_commit" } }
+    let p = scope_params(scope)
+    let vals = [
+        vi(input.library_id), vi(input.version_id), vt(input.source_set_key), vu(LATEST_MIGRATION), vu(core.EXTRACTOR_VERSION),
+        vu(core.CHUNKER_VERSION), vt(input.completeness.text()), vt(input.reason), vu(members.len()),
+        vu(receipt.chunks_new + receipt.chunks_reused),
+    ]
+    for v in vals { p.push(v.clone()) }
+    let snap = sq_insert(mut db, "INSERT INTO snapshots (tenant_id, visibility, scope_key, library_id, version_id, source_set_key, schema_version, extractor_version, chunker_version, completeness, reason, document_count, chunk_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)", p)?
+    for k in 0..members.len() {
+        let mp = scope_params(scope)
+        for v in [vi(snap), vi(members[k]), vu(k)] { mp.push(v.clone()) }
+        let _ = sq_run(mut db, "INSERT INTO snapshot_documents (tenant_id, visibility, scope_key, snapshot_id, document_id, ordinal) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", mp)?
+    }
+    sq_exec(mut db, "COMMIT")?
+    receipt.snapshot_id = snap
+    receipt
+}
+
+/// Swap the single active pointer for (scope, library, version) in one transaction. A failure at
+/// any point (including an injected one) rolls back, leaving the previous pointer in place.
+pub fn sq_activate_snapshot(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64, operator: bool, fault: Fault) -> Activation needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT scope_key, library_id, version_id, completeness FROM snapshots WHERE id = ?1", [vi(snapshot_id)])?
+    if rs.len() == 0 { fail StoreError.NotFound { what: "snapshot $snapshot_id" } }
+    guard_owner(scope, cell_str(rs, 0, 0), "snapshot $snapshot_id")?
+    let lib = cell_i64(rs, 0, 1)
+    let ver = cell_i64(rs, 0, 2)
+    let key: Vec<bsqlite.OwnedVal> = [vt(scope.key()), vi(lib), vi(ver)]
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let cur = sq_query(mut db, "SELECT snapshot_id FROM active_snapshots WHERE scope_key = ?1 AND library_id = ?2 AND version_id = ?3", key)?
+    let previous: Option<i64> = if cur.len() > 0 { .Some(cell_i64(cur, 0, 0)) } else { .None }
+    if cell_str(rs, 0, 3) == "partial" && previous.is_some() && !operator {
+        sq_exec(mut db, "ROLLBACK")?
+        return Activation.Candidate
+    }
+    let _ = sq_run(mut db, "DELETE FROM active_snapshots WHERE scope_key = ?1 AND library_id = ?2 AND version_id = ?3", key)?
+    if fault == Fault.MidActivation { fail StoreError.Injected { point: "mid_activation" } }
+    let p = scope_params(scope)
+    for v in [vi(lib), vi(ver), vi(snapshot_id), vt(if operator { "operator" } else { "auto" })] { p.push(v.clone()) }
+    let _ = sq_run(mut db, "INSERT INTO active_snapshots (tenant_id, visibility, scope_key, library_id, version_id, snapshot_id, activated_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", p)?
+    sq_exec(mut db, "COMMIT")?
+    Activation.Activated { previous }
+}
+
+/// The pointer a query reads: the scope's own pointer, else the public one.
+pub fn sq_active_snapshot(cfg: SqliteConfig, scope: core.TenantScope, library_id: i64, version_id: i64) -> Option<i64> needs { std.sys.Fs } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let keys = readable_params(scope)
+    let p: Vec<bsqlite.OwnedVal> = [vi(library_id), vi(version_id)]
+    for k in keys { p.push(k.clone()) }
+    let rs = sq_query(mut db, "SELECT snapshot_id FROM active_snapshots WHERE library_id = ?1 AND version_id = ?2 AND scope_key IN (${placeholders(3, keys.len())}) ORDER BY scope_key = 'public' LIMIT 1", p)?
+    if rs.len() == 0 { .None } else { .Some(cell_i64(rs, 0, 0)) }
+}
+
+pub fn sq_snapshot_chunks(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<ChunkRow> needs { std.sys.Fs } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    sq_guard_ref(mut db, scope, "snapshots", snapshot_id)?
+    let rs = sq_query(mut db, "SELECT c.id, c.document_id, c.ordinal, c.heading_path, c.text, c.content_hash FROM snapshot_documents sd JOIN chunks c ON c.document_id = sd.document_id WHERE sd.snapshot_id = ?1 ORDER BY sd.ordinal, c.ordinal", [vi(snapshot_id)])?
+    [ChunkRow {
+        id: cell_i64(rs, k, 0), document_id: cell_i64(rs, k, 1), ordinal: cell_i64(rs, k, 2).to_u64(),
+        heading_path: cell_str(rs, k, 3), text: cell_str(rs, k, 4), content_hash: cell_str(rs, k, 5),
+    } for k in 0..rs.len()]
+}

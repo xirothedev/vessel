@@ -1,0 +1,148 @@
+namespace store
+
+/// What a backend supports. Domain code reads this instead of branching on the backend name.
+@derive(Eq)
+pub struct Capabilities {
+    pub backend: str
+    pub schema_version: u64
+    /// Lexical ranking primitive, such as `fts5_bm25` or `ts_rank_cd`.
+    pub lexical: str
+    /// Native row-level security (defense in depth on top of application authorization).
+    pub row_level_security: bool
+    /// Database-enforced immutability of committed rows (triggers or policies).
+    pub immutable_triggers: bool
+    pub concurrent_writers: bool
+}
+
+pub struct LibraryInput {
+    pub canonical_id: str
+    pub ecosystem: str
+    pub package_name: str
+    pub display_name: str
+}
+
+@derive(Eq)
+pub struct LibraryRow {
+    pub id: i64
+    pub canonical_id: str
+    pub ecosystem: str
+    pub package_name: str
+    pub display_name: str
+    pub scope_key: str
+}
+
+pub struct SourceInput {
+    pub library_id: Option<i64>
+    /// `registry`, `docs_site`, `git`, `openapi` or `local_dir`.
+    pub kind: str
+    pub raw_locator: str
+    pub canonical_locator: str
+}
+
+pub struct VersionInput {
+    pub library_id: i64
+    pub raw_version: str
+    pub is_prerelease: bool
+    /// Deterministic release date (registry/Git metadata only), with its precision and source.
+    pub release_date: Option<str>
+    pub release_date_precision: Option<str>
+    pub release_date_source: Option<str>
+    pub resolved_commit: Option<str>
+}
+
+pub struct RelationInput {
+    pub source_library_id: i64
+    pub source_version_id: Option<i64>
+    pub target_library_id: Option<i64>
+    pub target_package: str
+    pub target_ecosystem: str
+    /// `dependency`, `peer`, `optional`, `dev`, `conflict` or `compatibility`.
+    pub relation_kind: str
+    pub specifier: str
+    pub provenance: str
+}
+
+/// A requested alias change. `state` names the canonical library ID for Create/Update.
+pub struct AliasChange {
+    pub alias: str
+    pub op: resolver.RevisionOp
+    pub state: Option<resolver.AliasState>
+    pub actor: str
+    pub reason: str
+}
+
+@derive(Copy, Eq)
+pub enum Completeness {
+    Completed
+    Partial
+}
+
+pub fn Completeness.text(c: Completeness) -> str {
+    match c {
+        Completeness.Completed => "completed"
+        Completeness.Partial => "partial"
+    }
+}
+
+/// One extracted document and its deterministic chunks (from `ingest.chunk_markdown` and friends).
+pub struct DocInput {
+    pub url_or_path: str
+    pub title: str
+    pub language: str
+    pub page_kind: str
+    pub content: str
+    pub chunks: Vec<ingest.Chunk>
+}
+
+pub struct SnapshotInput {
+    pub library_id: i64
+    pub version_id: i64
+    pub source_set_key: str
+    pub completeness: Completeness
+    pub reason: str
+    pub documents: Vec<DocInput>
+}
+
+/// Result of an immutable snapshot commit, with copy-on-write reuse counts.
+@derive(Copy, Eq)
+pub struct SnapshotReceipt {
+    pub snapshot_id: i64
+    pub documents_new: u64
+    pub documents_reused: u64
+    pub chunks_new: u64
+    pub chunks_reused: u64
+}
+
+@derive(Copy, Eq)
+pub enum Activation {
+    /// The pointer now names the snapshot; `previous` is the snapshot it replaced.
+    Activated { previous: Option<i64> }
+    /// A partial snapshot stays a candidate because a snapshot is already active.
+    Candidate
+}
+
+@derive(Eq)
+pub struct ChunkRow {
+    pub id: i64
+    pub document_id: i64
+    pub ordinal: u64
+    pub heading_path: str
+    pub text: str
+    pub content_hash: str
+}
+
+/// Fault points the contract suite arms to prove atomicity. Production code never arms them.
+@derive(Copy, Eq)
+pub enum Fault {
+    None
+    /// Fail after the old active pointer is removed and before the new one is written.
+    MidActivation
+    /// Fail after documents are written and before snapshot membership commits.
+    MidCommit
+}
+
+@derive(Copy, Eq)
+pub enum Mutation {
+    Update
+    Delete
+}

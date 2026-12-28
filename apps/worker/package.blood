@@ -5,7 +5,7 @@ Package {
     entry: "vessel_worker.main"
     deps: [
         Dep { name: "core" }
-        Dep { name: "store" }
+        Dep { name: "store", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
         Dep { name: "ingest" }
     ]
 }

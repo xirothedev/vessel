@@ -11,3 +11,9 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Active snapshot**: The single snapshot pointer a query reads for a tenant scope, library, and version.
 - **Schema migration**: A forward-only, numbered schema change owned by one database adapter and recorded in the adapter's schema metadata.
 - **Storage contract**: The backend-neutral interface covering canonical records (tenants, libraries, aliases, relationships, sources, versions, documents, chunks, OpenAPI records, and jobs), snapshot activation, retrieval query pushdown, transactions, migrations, job/queue primitives, health checks, and backup/restore hooks.
+- **Scope key**: The non-null text form of a row's tenant scope (`public`, `t:<tenant>`, or `local`) that prefixes every unique key and index of tenant-owned data.
+- **Logical schema registry**: The backend-neutral list of tables, columns, keys, and immutability flags from which each adapter derives its own DDL.
+- **Migration checksum**: The content hash recorded for each applied migration; a mismatch means a released migration was edited.
+- **Copy-on-write reuse**: Linking an already stored document and its chunks into a new snapshot instead of storing the same content again.
+- **Fault point**: A named place in an adapter operation where the contract suite injects a failure to prove the operation is atomic.
+- **FTS ranking seam**: The narrow read-only bridge the custom SQLite backend uses to evaluate BM25 ranking, which its base library does not provide.

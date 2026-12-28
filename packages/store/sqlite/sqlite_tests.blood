@@ -1,0 +1,49 @@
+namespace store
+
+test "sqlite adapter passes the storage contract suite" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-store")?
+        defer dir.close()?
+        let cfg = SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { Store.Sqlite(move cfg) } { run_contract()? }
+    }
+}
+
+test "sqlite reader handles are query-only and validate the schema" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-ro")?
+        defer dir.close()?
+        let path = std.path.join(dir.path(), "vessel.db")
+        let rw = SqliteConfig { path: path.clone(), read_only: false }
+        provide { Store.Sqlite(move rw) } {
+            let _ = Store.migrate(Store.migrations())?
+            let _ = Store.put_library(core.TenantScope.Public, lib_input("/vercel/next.js", "next"))?
+        }
+        let ro = SqliteConfig { path: path.clone(), read_only: true }
+        provide { Store.Sqlite(move ro) } {
+            assert Store.find_library(core.TenantScope.Public, "/vercel/next.js")?.is_some()
+            assert (try Store.put_library(core.TenantScope.Public, lib_input("/x/y", "y"))) is .Err(StoreError.ReadOnly)
+            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.ReadOnly)
+        }
+    }
+}
+
+test "sqlite rejects a database written by a newer binary" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-new")?
+        defer dir.close()?
+        let path = std.path.join(dir.path(), "vessel.db")
+        let cfg = SqliteConfig { path: path.clone(), read_only: false }
+        provide { Store.Sqlite(move cfg) } { let _ = Store.migrate(Store.migrations())? }
+        {
+            let db = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("INSERT INTO schema_migrations (version, name, checksum) VALUES (6, 'future', 'x')")?
+        }
+        let again = SqliteConfig { path: path.clone(), read_only: false }
+        provide { Store.Sqlite(move again) } {
+            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 6, supported: 5 })
+            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 6, supported: 5 })
+        }
+    }
+}

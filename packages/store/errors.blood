@@ -1,0 +1,49 @@
+namespace store
+
+/// Failures every storage adapter reports through the contract. Codes are stable.
+@derive(Eq, Show)
+pub enum StoreError {
+    /// The database records a migration newer than this binary supports.
+    SchemaTooNew { found: u64, supported: u64 }
+    /// An applied migration's checksum differs from the binary's: a released migration was edited.
+    ChecksumMismatch { version: u64 }
+    /// Applied migrations are not a contiguous prefix of the known list.
+    MigrationGap { expected: u64, found: u64 }
+    /// The database has not been migrated to the version the operation needs.
+    NotMigrated { needed: u64, found: u64 }
+    /// The caller's scope may not write (or see) the row.
+    TenantViolation { detail: str }
+    /// A committed immutable row was asked to change.
+    Immutable { table: str }
+    NotFound { what: str }
+    Conflict { detail: str }
+    /// The handle is read-only (query_only).
+    ReadOnly
+    /// A fault injected by the contract suite fired.
+    Injected { point: str }
+    /// Backend failure with a sanitized message (never secrets or row contents).
+    Backend { detail: str }
+}
+
+pub fn StoreError.code(e: StoreError) -> str {
+    match e {
+        StoreError.SchemaTooNew { .. } => "schema_too_new"
+        StoreError.ChecksumMismatch { .. } => "migration_checksum_mismatch"
+        StoreError.MigrationGap { .. } => "migration_gap"
+        StoreError.NotMigrated { .. } => "not_migrated"
+        StoreError.TenantViolation { .. } => "tenant_violation"
+        StoreError.Immutable { .. } => "immutable"
+        StoreError.NotFound { .. } => "not_found"
+        StoreError.Conflict { .. } => "conflict"
+        StoreError.ReadOnly => "read_only"
+        StoreError.Injected { .. } => "injected_fault"
+        StoreError.Backend { .. } => "backend"
+    }
+}
+
+test "store error codes are stable" {
+    assert StoreError.SchemaTooNew { found: 9, supported: 5 }.code() == "schema_too_new"
+    assert StoreError.ChecksumMismatch { version: 1 }.code() == "migration_checksum_mismatch"
+    assert StoreError.TenantViolation { detail: "x" }.code() == "tenant_violation"
+    assert StoreError.ReadOnly.code() == "read_only"
+}

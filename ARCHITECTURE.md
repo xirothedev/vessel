@@ -209,6 +209,16 @@ flowchart LR
 - Release entries, change events, compatibility constraints, composition recipes, and plan records extend the ADR-0006 schema and remain tenant/visibility scoped. Plan files live in the workspace/artifact store with metadata and digest in the database.
 - Vessel does not store apply runs, verification results, or rollback state because Vessel does not apply plans.
 
+### Storage contract and adapters (implementation)
+
+- `packages/store` exposes the backend-neutral `Store` service (`adapter/contract.blood`); domain code asks for `needs { Store }` and each backend supplies a layer. `Store.Sqlite` (custom bsqlite-based SQLite) is implemented; `Store.Pg` follows behind the same contract and runs the same contract suite (`testing/contract*.blood`, `run_contract()`).
+- The logical schema is a data registry (`schema/*.blood`) of every ADR-0006/0007 table. Adapters derive their DDL from it. Tenant-owned tables carry `tenant_id`, `visibility`, and a non-null `scope_key` (`public`, `t:<tenant>`, `local`); every unique key and index is prefixed by `scope_key`, and a CHECK keeps public rows tenant-less. Single-owner local mode writes under the seeded `local` tenant.
+- Migrations are numbered, append-only, and forward-only (`migrate/migration.blood`): each runs in one transaction and is recorded with a BLAKE3 checksum in `schema_migrations`. Startup validation rejects a newer database (`schema_too_new`), an edited released migration (`migration_checksum_mismatch`), and history gaps; every data operation checks the recorded version. A pre-migration backup copy is taken when an already-migrated database is upgraded.
+- Application authorization runs on every call: `Public` reads and writes public rows only, `Tenant` reads public plus its own private rows and writes only its own, and references to rows outside the caller's visibility fail as not found. Postgres RLS will add defense in depth.
+- Committed snapshots, snapshot membership, documents, chunks, alias revisions, audit events, OpenAPI and code-index rows are immutable: the contract has no update/delete path and SQLite triggers abort raw UPDATE/DELETE. Snapshot commit reuses documents (and their chunks) by content key within a scope (copy-on-write) and deduplicates exact chunk content within a snapshot. `active_snapshots` holds one pointer per scope/library/version, swapped in one transaction; readers use their own pointer, else the public one.
+- Alias changes append a `library_alias_revisions` row and update the alias's current-state row in the same transaction; resolution (`resolve_library`) applies the fixed ADR-0006 precedence over store-backed rows.
+- SQLite connections are opened per operation (writer or query-only reader) and closed at its end, so no read transaction outlives a call. bsqlite matches FTS5 tables but does not implement `bm25()`/`snippet()`, `VACUUM INTO`, or the `trigram` tokenizer. A narrow read-only FFI seam (`sqlite/ffi/vessel_fts.c`, system libsqlite3, `SQLITE_OPEN_READONLY` + `query_only`) evaluates ranked FTS5 SELECTs only; bsqlite owns every write.
+
 ## Capability flows
 
 ### Documentation lookup and search

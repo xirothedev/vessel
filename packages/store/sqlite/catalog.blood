@@ -1,0 +1,123 @@
+namespace store
+
+/// `tenant_id, visibility, scope_key` parameters for a row written under `scope`.
+pub fn scope_params(scope: core.TenantScope) -> Vec<bsqlite.OwnedVal> {
+    let sr = scope_row(scope)
+    [vot(sr.tenant_id), vt(sr.visibility), vt(sr.scope_key)]
+}
+
+/// Tenant scopes write only while their tenant row exists and is active.
+pub fn sq_require_tenant(mut db: bsqlite.Database, scope: core.TenantScope) needs { std.sys.Fs } fails { StoreError } {
+    let key = match scope {
+        core.TenantScope.Public => return
+        core.TenantScope.Tenant { id } => id.clone()
+        core.TenantScope.LocalOwner => "local"
+    }
+    let rs = sq_query(mut db, "SELECT status FROM tenants WHERE tenant_key = ?1", [vt(key)])?
+    if rs.len() == 0 || cell_str(rs, 0, 0) != "active" {
+        fail StoreError.TenantViolation { detail: "tenant '$key' is unknown or inactive" }
+    }
+}
+
+/// Writer handle for a data operation: schema at this binary's version, tenant active.
+pub fn sq_open_write(cfg: SqliteConfig, scope: core.TenantScope) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_writer(cfg)?
+    errdefer bsqlite.Database.close(move db)
+    sq_require_schema(mut db)?
+    sq_require_tenant(mut db, scope)?
+    db
+}
+
+/// Query-only handle for a read operation.
+pub fn sq_open_read(cfg: SqliteConfig) -> bsqlite.Database needs { std.sys.Fs } fails { StoreError } {
+    let db = sq_reader(cfg)?
+    errdefer bsqlite.Database.close(move db)
+    sq_require_schema(mut db)?
+    db
+}
+
+/// Owning scope key of row `id` in `table` (an internal table name, never caller input).
+pub fn sq_owner(mut db: bsqlite.Database, table: str, id: i64) -> Option<str> needs { std.sys.Fs } fails { StoreError } {
+    let rs = sq_query(mut db, "SELECT scope_key FROM $table WHERE id = ?1", [vi(id)])?
+    if rs.len() == 0 { .None } else { .Some(cell_str(rs, 0, 0)) }
+}
+
+/// Fail unless row `id` of `table` exists and is visible to `scope`.
+pub fn sq_guard_ref(mut db: bsqlite.Database, scope: core.TenantScope, table: str, id: i64) needs { std.sys.Fs } fails { StoreError } {
+    let .Some(owner) = sq_owner(mut db, table, id)? else { fail StoreError.NotFound { what: "$table $id" } }
+    guard_reference(scope, owner, "$table $id")?
+}
+
+pub fn sq_put_tenant(cfg: SqliteConfig, scope: core.TenantScope, key: str, name: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if scope != core.TenantScope.Public { fail StoreError.TenantViolation { detail: "only operator scope creates tenants" } }
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    let _ = sq_run(mut db, "INSERT INTO tenants (tenant_key, display_name, status) VALUES (?1, ?2, 'active')", [vt(key), vt(name)])?
+}
+
+pub fn canonical_or_fail(id: str) -> str fails { StoreError } {
+    let parsed = try { core.parse_canonical_id(id)? } catch { _ => fail StoreError.Conflict { detail: "invalid canonical id" } }
+    parsed.format()
+}
+
+pub fn sq_put_library(cfg: SqliteConfig, scope: core.TenantScope, input: LibraryInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let canonical = canonical_or_fail(input.canonical_id)?
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    let p = scope_params(scope)
+    for v in [vt(canonical), vt(input.ecosystem), vt(input.package_name), vt(input.display_name)] { p.push(v.clone()) }
+    sq_insert(mut db, "INSERT INTO libraries (tenant_id, visibility, scope_key, canonical_id, ecosystem, package_name, display_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", p)?
+}
+
+pub fn sq_find_library(cfg: SqliteConfig, scope: core.TenantScope, canonical_id: str) -> Option<LibraryRow> needs { std.sys.Fs } fails { StoreError } {
+    let canonical = canonical_or_fail(canonical_id)?
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let keys = readable_params(scope)
+    let p: Vec<bsqlite.OwnedVal> = [vt(canonical)]
+    for k in keys { p.push(k.clone()) }
+    let sql = "SELECT id, canonical_id, ecosystem, package_name, display_name, scope_key FROM libraries WHERE canonical_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY scope_key = 'public', id LIMIT 1"
+    let rs = sq_query(mut db, sql, p)?
+    if rs.len() == 0 { return .None }
+    .Some(LibraryRow {
+        id: cell_i64(rs, 0, 0), canonical_id: cell_str(rs, 0, 1), ecosystem: cell_str(rs, 0, 2),
+        package_name: cell_str(rs, 0, 3), display_name: cell_str(rs, 0, 4), scope_key: cell_str(rs, 0, 5),
+    })
+}
+
+pub fn sq_put_source(cfg: SqliteConfig, scope: core.TenantScope, input: SourceInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    if input.library_id is .Some(lib) { sq_guard_ref(mut db, scope, "libraries", lib)? }
+    let p = scope_params(scope)
+    for v in [voi(input.library_id), vt(input.kind), vt(input.raw_locator), vt(input.canonical_locator)] { p.push(v.clone()) }
+    sq_insert(mut db, "INSERT INTO sources (tenant_id, visibility, scope_key, library_id, kind, raw_locator, canonical_locator) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", p)?
+}
+
+pub fn sq_put_version(cfg: SqliteConfig, scope: core.TenantScope, input: VersionInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_guard_ref(mut db, scope, "libraries", input.library_id)?
+    let p = scope_params(scope)
+    let vals = [
+        vi(input.library_id), vt(input.raw_version), vt(core.normalize_version(input.raw_version)), vb(input.is_prerelease),
+        vot(input.release_date), vot(input.release_date_precision), vot(input.release_date_source), vot(input.resolved_commit),
+    ]
+    for v in vals { p.push(v.clone()) }
+    sq_insert(mut db, "INSERT INTO library_versions (tenant_id, visibility, scope_key, library_id, raw_version, normalized_version, is_prerelease, release_date, release_date_precision, release_date_source, resolved_commit) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+}
+
+pub fn sq_put_relation(cfg: SqliteConfig, scope: core.TenantScope, input: RelationInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_guard_ref(mut db, scope, "libraries", input.source_library_id)?
+    if input.source_version_id is .Some(v) { sq_guard_ref(mut db, scope, "library_versions", v)? }
+    if input.target_library_id is .Some(t) { sq_guard_ref(mut db, scope, "libraries", t)? }
+    let p = scope_params(scope)
+    let vals = [
+        vi(input.source_library_id), voi(input.source_version_id), voi(input.target_library_id), vt(input.target_package),
+        vt(input.target_ecosystem), vt(input.relation_kind), vt(input.specifier), vt(input.provenance),
+    ]
+    for v in vals { p.push(v.clone()) }
+    sq_insert(mut db, "INSERT INTO package_relations (tenant_id, visibility, scope_key, source_library_id, source_version_id, target_library_id, target_package, target_ecosystem, relation_kind, specifier, provenance) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+}

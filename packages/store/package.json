@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "dependencies": {
-    "@vessel/core": "workspace:*"
+    "@vessel/core": "workspace:*",
+    "@vessel/ingest": "workspace:*",
+    "@vessel/resolver": "workspace:*"
   }
 }

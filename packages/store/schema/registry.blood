@@ -1,0 +1,81 @@
+namespace store
+
+/// Highest migration this binary knows. Opening a database recorded at a higher version fails.
+pub const LATEST_MIGRATION: u64 = 5
+
+/// Stable names of the numbered migrations, index `n - 1` for migration `n`.
+pub fn migration_names() -> Vec<str> {
+    ["core_canonical", "snapshots_documents_chunks", "jobs_queue_embeddings", "release_composition_plan_credentials_audit", "code_index"]
+}
+
+/// Every logical table, in creation order. `schema_migrations` comes first (migration 0).
+pub fn all_tables() -> Vec<Table> {
+    let out: Vec<Table> = [schema_migrations_table()]
+    for group in [core_tables(), content_tables(), job_tables(), plan_tables(), code_tables()] {
+        for tb in group { out.push(tb.clone()) }
+    }
+    out
+}
+
+/// Tables created by migration `n`.
+pub fn migration_tables(n: u64) -> Vec<Table> {
+    [tb.clone() for tb in all_tables() if tb.migration == n]
+}
+
+pub fn table_named(name: str) -> Option<Table> {
+    for tb in all_tables() {
+        if tb.name == name { return .Some(tb.clone()) }
+    }
+    .None
+}
+
+/// Names of tables whose committed rows are immutable.
+pub fn immutable_tables() -> Vec<str> {
+    [tb.name.clone() for tb in all_tables() if tb.immutable]
+}
+
+test "registry covers every logical table exactly once" {
+    let names: Vec<str> = [tb.name.clone() for tb in all_tables()]
+    let expected: Vec<str> = [
+        "schema_migrations", "tenants", "libraries", "library_aliases", "library_alias_revisions",
+        "package_relations", "sources", "library_versions", "snapshots", "snapshot_documents",
+        "active_snapshots", "documents", "chunks", "content_equivalent_to", "openapi_specs",
+        "openapi_operations", "embedding_models", "embeddings", "ingestion_jobs", "ingestion_job_attempts",
+        "embedding_pending", "release_entries", "change_events", "compatibility_constraints",
+        "composition_recipes", "composition_recipe_steps", "upgrade_plans", "plan_files", "analysis_runs",
+        "credentials", "audit_events", "code_indexes", "code_files", "code_symbols", "code_references",
+    ]
+    assert names == expected
+    let seen: Set<str> = Set.new()
+    for n in names { assert seen.insert(n.clone()) }
+    for n in 1..=LATEST_MIGRATION { assert migration_tables(n).len() > 0 }
+    assert migration_names().len() == LATEST_MIGRATION
+}
+
+test "plan-only schema has no apply, verification or rollback tables" {
+    for tb in all_tables() {
+        assert !tb.name.contains("apply") && !tb.name.contains("verification") && !tb.name.contains("rollback")
+    }
+}
+
+test "credentials store hashes and metadata, never raw secrets" {
+    let .Some(cred) = table_named("credentials") else { fail StoreError.NotFound { what: "credentials" } }
+    assert cred.column_named("secret_hash").is_some()
+    for col in cred.all_columns() {
+        assert col.name != "secret" && col.name != "token" && !col.name.contains("api_key")
+    }
+}
+
+test "tenant-owned tables prefix every key with the scope" {
+    for tb in all_tables() {
+        if tb.tenant_owned {
+            assert tb.column_named("tenant_id").is_some() && tb.column_named("scope_key").is_some()
+            for key in tb.unique { assert tb.scoped(key)[0] == "scope_key" }
+        }
+    }
+    let .Some(snap) = table_named("snapshots") else { fail StoreError.NotFound { what: "snapshots" } }
+    assert snap.immutable
+    let .Some(active) = table_named("active_snapshots") else { fail StoreError.NotFound { what: "active_snapshots" } }
+    assert !active.immutable
+    assert immutable_tables().contains("library_alias_revisions")
+}

@@ -1,0 +1,102 @@
+namespace store
+
+/// A broken storage-contract expectation, named by case.
+@derive(Eq, Show)
+pub struct ContractFailure {
+    pub case: str
+}
+
+pub fn expect(ok: bool, case: str) fails { ContractFailure } {
+    if !ok { fail ContractFailure { case: case.clone() } }
+}
+
+/// Fail unless `r` failed with an error whose stable code is `code`.
+pub fn expect_code<T>(r: Result<T, StoreError>, code: str, case: str) fails { ContractFailure } {
+    match r {
+        .Ok(_) => fail ContractFailure { case: "$case: succeeded, expected $code" }
+        .Err(e) => if e.code() != code { fail ContractFailure { case: "$case: got ${e.code()}, expected $code" } }
+    }
+}
+
+pub fn tenant(id: str) -> core.TenantScope { core.TenantScope.Tenant { id: id.clone() } }
+
+pub fn lib_input(canonical: str, name: str) -> LibraryInput {
+    LibraryInput { canonical_id: canonical.clone(), ecosystem: "npm", package_name: name.clone(), display_name: name.clone() }
+}
+
+pub fn version_input(library_id: i64, v: str) -> VersionInput {
+    VersionInput {
+        library_id, raw_version: v.clone(), is_prerelease: false, release_date: .Some("2024-04-25"),
+        release_date_precision: .Some("day"), release_date_source: .Some("registry"), resolved_commit: .None,
+    }
+}
+
+/// The backend-agnostic contract and parity suite. Every adapter runs it against a fresh, empty
+/// database: `provide { Store.Sqlite(cfg) } { run_contract()? }`. Cases build on each other in order.
+pub fn run_contract() needs { Store } fails { StoreError, ContractFailure } {
+    expect(Store.health() || Store.applied()?.len() == 0, "health")?
+    contract_migrations()?
+    contract_tenancy()?
+    contract_snapshots()?
+    contract_aliases()?
+    contract_immutability()?
+    expect(Store.health(), "health after suite")?
+}
+
+/// Forward-only migrations, schema-version validation and their failure paths.
+pub fn contract_migrations() needs { Store } fails { StoreError, ContractFailure } {
+    expect(Store.applied()?.len() == 0, "fresh database has no migrations")?
+    let known = Store.migrations()
+    expect(known.len() == LATEST_MIGRATION, "adapter ships every migration")?
+    let first = Store.migrate(known.slice(0, 2))?
+    expect(first.applied == 2 && first.backup.is_empty(), "partial migrate, no backup of an empty schema")?
+    expect_code(try Store.put_library(core.TenantScope.Public, lib_input("/early/lib", "early")), "not_migrated", "data before full migration")?
+    let rest = Store.migrate(known)?
+    expect(rest.applied == LATEST_MIGRATION - 2, "remaining migrations apply")?
+    expect(!rest.backup.is_empty(), "pre-migration backup taken")?
+    expect(Store.migrate(known)?.applied == 0, "migrating twice is idempotent")?
+    expect_code(try Store.migrate(known.slice(0, 3)), "schema_too_new", "binary older than database")?
+    let tampered = known.clone()
+    tampered[0].statements.push("SELECT 1")
+    expect_code(try Store.migrate(tampered), "migration_checksum_mismatch", "edited released migration")?
+    let applied = Store.applied()?
+    expect(applied.len() == LATEST_MIGRATION, "history records every migration")?
+    for k in 0..applied.len() {
+        expect(applied[k].version == k + 1 && applied[k].checksum == known[k].checksum(), "recorded checksum matches")?
+    }
+}
+
+/// Tenant scoping: authorization on every write, private rows invisible across tenants, unique keys
+/// per scope, and the single-owner local scope.
+pub fn contract_tenancy() needs { Store } fails { StoreError, ContractFailure } {
+    let pub_scope = core.TenantScope.Public
+    let a = tenant("a")
+    let b = tenant("b")
+    expect_code(try Store.put_tenant(a, "x", "X"), "tenant_violation", "tenant cannot create tenants")?
+    Store.put_tenant(pub_scope, "a", "Tenant A")?
+    Store.put_tenant(pub_scope, "b", "Tenant B")?
+    expect_code(try Store.put_library(tenant("zz"), lib_input("/zz/lib", "zz")), "tenant_violation", "unknown tenant cannot write")?
+    let react = Store.put_library(pub_scope, lib_input("/facebook/React", "react"))?
+    let internal = Store.put_library(a, lib_input("/acme/internal", "internal"))?
+    let _ = Store.put_library(core.TenantScope.LocalOwner, lib_input("/me/local", "local"))?
+    expect_code(try Store.put_library(pub_scope, lib_input("/facebook/react", "react")), "conflict", "public canonical id unique")?
+    let shadow = Store.put_library(a, lib_input("/facebook/react", "react-fork"))?
+    expect(shadow != react, "unique keys include tenant scope")?
+    let .Some(seen_a) = Store.find_library(a, "/facebook/react")? else { fail ContractFailure { case: "tenant sees its row" } }
+    expect(seen_a.id == shadow && seen_a.scope_key == "t:a", "own private row wins")?
+    let .Some(seen_b) = Store.find_library(b, "/facebook/react")? else { fail ContractFailure { case: "tenant sees public" } }
+    expect(seen_b.id == react && seen_b.canonical_id == "/facebook/react", "public row visible, id normalized")?
+    expect(Store.find_library(b, "/acme/internal")?.is_none(), "cross-tenant read hidden")?
+    expect(Store.find_library(pub_scope, "/acme/internal")?.is_none(), "public scope never sees private rows")?
+    expect(Store.find_library(pub_scope, "/me/local")?.is_none(), "local owner rows are private")?
+    expect(Store.find_library(core.TenantScope.LocalOwner, "/me/local")?.is_some(), "local owner sees own rows")?
+    expect_code(try Store.put_version(b, version_input(internal, "1.0.0")), "not_found", "cross-tenant write rejected")?
+    let src = Store.put_source(pub_scope, SourceInput { library_id: .Some(react), kind: "registry", raw_locator: "npm:react", canonical_locator: "npm/react" })?
+    expect(src > 0, "source stored")?
+    let rel = RelationInput {
+        source_library_id: internal, source_version_id: .None, target_library_id: .Some(react), target_package: "react",
+        target_ecosystem: "npm", relation_kind: "dependency", specifier: "^18.0.0", provenance: "package.json",
+    }
+    expect(Store.put_relation(a, rel)? > 0, "private edge to public target")?
+    expect_code(try Store.put_relation(b, rel), "not_found", "edge from another tenant's library rejected")?
+}

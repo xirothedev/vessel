@@ -1,0 +1,113 @@
+namespace store
+
+/// The backend-neutral storage contract (ADR-0004, ADR-0006). Domain code asks for `needs { Store }`;
+/// each backend supplies a layer (`Store.Sqlite`, later `Store.Pg`). Every data operation takes the
+/// caller's `core.TenantScope`: `Public` reads and writes shared public rows only, `Tenant` reads
+/// public rows plus its own private rows and writes only its own, and `LocalOwner` is the single-owner
+/// default scope of self-host/local mode. Committed snapshots, documents, chunks, alias revisions and
+/// code-index rows are immutable: no operation updates or deletes them.
+pub service Store {
+    fn capabilities() -> Capabilities;
+    fn health() -> bool;
+
+    /// The adapter's numbered migrations, in order.
+    fn migrations() -> Vec<Migration>;
+    /// Rows of `schema_migrations`, ordered by version (empty for a new database).
+    fn applied() -> Vec<AppliedMigration> fails { StoreError };
+    /// Validate history against `known` and apply what is pending, each migration in one transaction
+    /// recorded with its checksum. Takes a pre-migration backup when the database already holds a
+    /// migrated schema and something is pending.
+    fn migrate(known: Vec<Migration>) -> MigrateReport fails { StoreError };
+
+    /// Arm a fault point (contract suite only).
+    fn inject(fault: Fault);
+
+    /// Create a tenant. Only operator (`Public`) scope may.
+    fn put_tenant(scope: core.TenantScope, tenant_key: str, display_name: str) fails { StoreError };
+    fn put_library(scope: core.TenantScope, input: LibraryInput) -> i64 fails { StoreError };
+    /// A library visible to `scope` by canonical ID; own private rows win over public ones.
+    fn find_library(scope: core.TenantScope, canonical_id: str) -> Option<LibraryRow> fails { StoreError };
+    fn put_source(scope: core.TenantScope, input: SourceInput) -> i64 fails { StoreError };
+    fn put_version(scope: core.TenantScope, input: VersionInput) -> i64 fails { StoreError };
+    fn put_relation(scope: core.TenantScope, input: RelationInput) -> i64 fails { StoreError };
+
+    /// Append one alias revision and update the alias's current state in the same transaction.
+    fn append_alias_revision(scope: core.TenantScope, change: AliasChange) -> resolver.AliasRevision fails { StoreError };
+    /// Revision history of an alias in the caller's own scope, oldest first.
+    fn alias_history(scope: core.TenantScope, alias: str) -> Vec<resolver.AliasRevision> fails { StoreError };
+    /// Alias rows visible to `scope` (public plus own), with canonical library IDs.
+    fn alias_rows(scope: core.TenantScope) -> Vec<resolver.AliasEntry> fails { StoreError };
+
+    /// Commit an immutable snapshot, reusing documents/chunks by content (copy-on-write).
+    fn commit_snapshot(scope: core.TenantScope, input: SnapshotInput) -> SnapshotReceipt fails { StoreError };
+    /// Swap the active pointer in one transaction. A completed snapshot activates; a partial one
+    /// activates only when none is active unless `operator` confirms it.
+    fn activate_snapshot(scope: core.TenantScope, snapshot_id: i64, operator: bool) -> Activation fails { StoreError };
+    fn active_snapshot(scope: core.TenantScope, library_id: i64, version_id: i64) -> Option<i64> fails { StoreError };
+    fn snapshot_chunks(scope: core.TenantScope, snapshot_id: i64) -> Vec<ChunkRow> fails { StoreError };
+
+    /// Row count of a logical table across all scopes (diagnostics and contract checks).
+    fn count_rows(table: str) -> u64 fails { StoreError };
+    /// Attempt an UPDATE or DELETE on `table` directly in the database, bypassing this contract.
+    /// Returns true when the database accepted it. The suite uses it to prove database-level
+    /// immutability (triggers, policies) on committed rows.
+    fn bypass_mutation_accepted(table: str, mutation: Mutation) -> bool;
+}
+
+/// Scope columns written on a row created under `scope`. Single-owner mode uses tenant `local`.
+@derive(Eq)
+pub struct ScopeRow {
+    pub tenant_id: Option<str>
+    pub visibility: str
+    pub scope_key: str
+}
+
+pub fn scope_row(scope: core.TenantScope) -> ScopeRow {
+    match scope {
+        core.TenantScope.Public => ScopeRow { tenant_id: .None, visibility: "public", scope_key: "public" }
+        core.TenantScope.Tenant { id } => ScopeRow { tenant_id: .Some(id.clone()), visibility: "private", scope_key: "t:$id" }
+        core.TenantScope.LocalOwner => ScopeRow { tenant_id: .Some("local"), visibility: "private", scope_key: "local" }
+    }
+}
+
+/// Scope keys a reader may see: always `public`, plus its own private key.
+pub fn readable_keys(scope: core.TenantScope) -> Vec<str> {
+    let own = scope.key()
+    if own == "public" { ["public"] } else { ["public", own] }
+}
+
+pub fn can_see(scope: core.TenantScope, owner_key: str) -> bool {
+    readable_keys(scope).contains(owner_key.clone())
+}
+
+/// Application authorization for writes that touch an existing row: only its own scope may.
+pub fn guard_owner(scope: core.TenantScope, owner_key: str, what: str) fails { StoreError } {
+    if !can_see(scope, owner_key) { fail StoreError.NotFound { what: what.clone() } }
+    if scope.key() != owner_key {
+        fail StoreError.TenantViolation { detail: "scope '${scope.key()}' may not modify $what owned by '$owner_key'" }
+    }
+}
+
+/// A row created under `scope` may reference a row it can see (its own or public).
+pub fn guard_reference(scope: core.TenantScope, owner_key: str, what: str) fails { StoreError } {
+    if !can_see(scope, owner_key) { fail StoreError.NotFound { what: what.clone() } }
+}
+
+test "scope rows follow the public/private tenancy rules" {
+    let a = core.TenantScope.Tenant { id: "a" }
+    assert scope_row(core.TenantScope.Public) == ScopeRow { tenant_id: .None, visibility: "public", scope_key: "public" }
+    assert scope_row(a).tenant_id == .Some("a") && scope_row(a).scope_key == "t:a"
+    assert scope_row(core.TenantScope.LocalOwner).scope_key == "local"
+    assert readable_keys(core.TenantScope.Public).len() == 1
+}
+
+test "guards reject cross-tenant reads and writes" {
+    let a = core.TenantScope.Tenant { id: "a" }
+    let b = core.TenantScope.Tenant { id: "b" }
+    guard_owner(a, "t:a", "snapshot")?
+    guard_reference(a, "public", "library")?
+    assert (try guard_reference(b, "t:a", "library")) is .Err(StoreError.NotFound { .. })
+    assert (try guard_owner(b, "t:a", "snapshot")) is .Err(StoreError.NotFound { .. })
+    assert (try guard_owner(a, "public", "snapshot")) is .Err(StoreError.TenantViolation { .. })
+    assert (try guard_owner(core.TenantScope.Public, "t:a", "snapshot")) is .Err(StoreError.NotFound { .. })
+}

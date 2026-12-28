@@ -1,0 +1,125 @@
+namespace store
+
+pub fn doc(path: str, title: str, body: str) -> DocInput {
+    DocInput {
+        url_or_path: path.clone(), title: title.clone(), language: "en", page_kind: "guide",
+        content: body.clone(), chunks: ingest.chunk_markdown(body),
+    }
+}
+
+pub fn snapshot_input(library_id: i64, version_id: i64, c: Completeness, docs: Vec<DocInput>) -> SnapshotInput {
+    SnapshotInput { library_id, version_id, source_set_key: "docs", completeness: c, reason: "", documents: docs.clone() }
+}
+
+priv fn lib_id(scope: core.TenantScope, canonical: str) -> i64 needs { Store } fails { StoreError, ContractFailure } {
+    let .Some(lib) = Store.find_library(scope, canonical)? else { fail ContractFailure { case: "library $canonical" } }
+    lib.id
+}
+
+priv fn active_is(scope: core.TenantScope, lib: i64, ver: i64, want: i64) -> bool needs { Store } fails { StoreError } {
+    Store.active_snapshot(scope, lib, ver)? == .Some(want)
+}
+
+/// Immutable snapshots, copy-on-write reuse, the atomic active pointer and the partial rule.
+pub fn contract_snapshots() needs { Store } fails { StoreError, ContractFailure } {
+    let ps = core.TenantScope.Public
+    let a = tenant("a")
+    let b = tenant("b")
+    let react = lib_id(ps, "/facebook/react")?
+    let v18 = Store.put_version(ps, version_input(react, "v18.3.1"))?
+    let hooks = doc("hooks.md", "Hooks", "# Hooks\n\nuseEffect runs after render.\n\n## Cleanup\n\nReturn a cleanup function.\n")
+    let intro = doc("intro.md", "Intro", "# Intro\n\nReact builds user interfaces.\n")
+    let s1 = Store.commit_snapshot(ps, snapshot_input(react, v18, Completeness.Completed, [hooks.clone(), intro.clone()]))?
+    expect(s1.documents_new == 2 && s1.documents_reused == 0 && s1.chunks_new == 3, "first snapshot stores everything")?
+    expect(Store.activate_snapshot(ps, s1.snapshot_id, false)? == Activation.Activated { previous: .None }, "completed activates")?
+    let intro2 = doc("intro.md", "Intro", "# Intro\n\nReact builds user interfaces with components.\n")
+    let s2 = Store.commit_snapshot(ps, snapshot_input(react, v18, Completeness.Completed, [hooks.clone(), intro2]))?
+    expect(s2.documents_reused == 1 && s2.documents_new == 1 && s2.chunks_reused == 2 && s2.chunks_new == 1, "copy-on-write reuse counts")?
+    expect(Store.count_rows("documents")? == 3 && Store.count_rows("chunks")? == 4, "unchanged content not duplicated")?
+    expect(Store.activate_snapshot(ps, s2.snapshot_id, false)? == Activation.Activated { previous: .Some(s1.snapshot_id) }, "pointer swaps")?
+    let rows = Store.snapshot_chunks(ps, s2.snapshot_id)?
+    expect(rows.len() == 3 && rows[0].heading_path == "Hooks" && rows[2].text.contains("components"), "snapshot membership in order")?
+    expect(Store.snapshot_chunks(ps, s1.snapshot_id)?.len() == 3, "superseded snapshot unchanged")?
+
+    Store.inject(Fault.MidActivation)
+    expect_code(try Store.activate_snapshot(ps, s1.snapshot_id, false), "injected_fault", "activation fault fires")?
+    Store.inject(Fault.None)
+    expect(active_is(ps, react, v18, s2.snapshot_id)?, "failed activation keeps the old pointer")?
+    expect(Store.count_rows("active_snapshots")? == 1, "never zero or two pointers")?
+
+    let snaps = Store.count_rows("snapshots")?
+    let docs = Store.count_rows("documents")?
+    Store.inject(Fault.MidCommit)
+    expect_code(try Store.commit_snapshot(ps, snapshot_input(react, v18, Completeness.Completed, [doc("new.md", "New", "# New\n\nText.\n")])), "injected_fault", "commit fault fires")?
+    Store.inject(Fault.None)
+    expect(Store.count_rows("snapshots")? == snaps && Store.count_rows("documents")? == docs, "failed commit leaves nothing behind")?
+
+    let s3 = Store.commit_snapshot(ps, snapshot_input(react, v18, Completeness.Partial, [hooks.clone()]))?
+    expect(s3.documents_reused == 1 && s3.documents_new == 0, "partial snapshot reuses documents")?
+    expect(Store.activate_snapshot(ps, s3.snapshot_id, false)? == Activation.Candidate, "partial stays candidate when one is active")?
+    expect(active_is(ps, react, v18, s2.snapshot_id)?, "candidate does not move the pointer")?
+    expect(Store.activate_snapshot(ps, s3.snapshot_id, true)? == Activation.Activated { previous: .Some(s2.snapshot_id) }, "operator activates partial")?
+    let v17 = Store.put_version(ps, version_input(react, "17.0.2"))?
+    let s4 = Store.commit_snapshot(ps, snapshot_input(react, v17, Completeness.Partial, [intro.clone()]))?
+    expect(Store.activate_snapshot(ps, s4.snapshot_id, false)? == Activation.Activated { previous: .None }, "partial activates when none active")?
+
+    expect_code(try Store.activate_snapshot(b, s2.snapshot_id, false), "tenant_violation", "tenant cannot move public pointer")?
+    expect_code(try Store.activate_snapshot(a, 999999, false), "not_found", "unknown snapshot")?
+    let sa = Store.commit_snapshot(a, snapshot_input(react, v18, Completeness.Completed, [hooks.clone()]))?
+    expect(sa.documents_new == 1, "documents are not shared across scopes")?
+    let _ = Store.activate_snapshot(a, sa.snapshot_id, false)?
+    expect(active_is(a, react, v18, sa.snapshot_id)?, "tenant reads its own pointer")?
+    expect(active_is(b, react, v18, s3.snapshot_id)?, "other tenants read the public pointer")?
+    expect(active_is(ps, react, v18, s3.snapshot_id)?, "public pointer untouched by tenant")?
+    expect_code(try Store.snapshot_chunks(b, sa.snapshot_id), "not_found", "cross-tenant snapshot read hidden")?
+}
+
+/// Alias uniqueness per scope, append-only revision history and fixed resolution precedence.
+pub fn contract_aliases() needs { Store } fails { StoreError, ContractFailure } {
+    let ps = core.TenantScope.Public
+    let a = tenant("a")
+    let b = tenant("b")
+    let st = resolver.AliasState { library_id: "/facebook/react", kind: resolver.AliasKind.PackageName, active: true }
+    let create = AliasChange { alias: "React", op: resolver.RevisionOp.Create, state: .Some(st), actor: "operator", reason: "" }
+    let r1 = Store.append_alias_revision(ps, create)?
+    expect(r1.revision == 1 && r1.alias == "react", "first revision")?
+    expect_code(try Store.append_alias_revision(ps, create), "conflict", "alias unique within a scope")?
+    let internal = resolver.AliasState { library_id: "/acme/internal", kind: resolver.AliasKind.Alias, active: true }
+    let mine = AliasChange { alias: "react", op: resolver.RevisionOp.Create, state: .Some(internal), actor: "a-admin", reason: "" }
+    expect(Store.append_alias_revision(a, mine)?.revision == 1, "same alias in another scope")?
+    expect_code(try Store.append_alias_revision(b, mine), "not_found", "alias cannot target another tenant's library")?
+    let alias = AliasChange { alias: "reactjs", op: resolver.RevisionOp.Create, state: .Some(resolver.AliasState { library_id: "/facebook/react", kind: resolver.AliasKind.Alias, active: true }), actor: "operator", reason: "" }
+    let _ = Store.append_alias_revision(ps, alias)?
+    let disable = AliasChange { alias: "reactjs", op: resolver.RevisionOp.Disable, state: .None, actor: "operator", reason: "retired" }
+    let r2 = Store.append_alias_revision(ps, disable)?
+    expect(r2.revision == 2 && r2.next is .Some(n) && !n.active, "disable revision")?
+    let del = AliasChange { alias: "reactjs", op: resolver.RevisionOp.Delete, state: .None, actor: "operator", reason: "cleanup" }
+    let _ = Store.append_alias_revision(ps, del)?
+    let again = AliasChange { alias: "reactjs", op: resolver.RevisionOp.Create, state: .Some(resolver.AliasState { library_id: "/facebook/react", kind: resolver.AliasKind.Alias, active: true }), actor: "operator", reason: "restored" }
+    let _ = Store.append_alias_revision(ps, again)?
+    let history = Store.alias_history(ps, "reactjs")?
+    expect(history.len() == 4 && resolver.validate_history(history), "history is contiguous and chained")?
+    expect(history[2].op == resolver.RevisionOp.Delete && history[2].next.is_none(), "delete recorded")?
+    expect(Store.alias_history(b, "react")?.len() == 0, "histories are scoped")?
+    let rows_b = Store.alias_rows(b)?
+    for r in rows_b { expect(r.library_id != "/acme/internal", "alias rows hide other tenants")? }
+    let by_id = resolve_library(ps, "/Facebook/React")?
+    expect(by_id is resolver.Resolution.Resolved { via, .. } && via == "canonical", "canonical id first")?
+    let by_name = resolve_library(b, "react")?
+    expect(by_name is resolver.Resolution.Resolved { library_id, via } && library_id == "/facebook/react" && via == "package_name", "exact package name")?
+    let fuzzy = resolve_library(ps, "reac")?
+    expect(fuzzy is resolver.Resolution.Candidates(_), "fuzzy never auto-resolves")?
+}
+
+/// Committed rows reject UPDATE and DELETE in the database itself, not only through the contract.
+pub fn contract_immutability() needs { Store } fails { StoreError, ContractFailure } {
+    if !Store.capabilities().immutable_triggers { return }
+    let frozen: Vec<str> = ["snapshots", "snapshot_documents", "documents", "chunks", "library_alias_revisions", "schema_migrations"]
+    for tb in frozen {
+        expect(Store.count_rows(tb)? > 0, "fixture rows in $tb")?
+        expect(!Store.bypass_mutation_accepted(tb, Mutation.Update), "UPDATE rejected on $tb")?
+        expect(!Store.bypass_mutation_accepted(tb, Mutation.Delete), "DELETE rejected on $tb")?
+    }
+    expect(Store.bypass_mutation_accepted("active_snapshots", Mutation.Update), "active pointer stays mutable")?
+    for tb in immutable_tables() { expect(table_named(tb).is_some(), "registry lists $tb")? }
+}

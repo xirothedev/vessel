@@ -1,0 +1,103 @@
+namespace store
+
+/// Custom SQLite adapter configuration. `read_only` opens query-only reader handles: every write
+/// fails with `ReadOnly`. Connections are opened lazily per operation and closed when it ends, so no
+/// read transaction outlives a call and WAL checkpoints are never held back.
+pub struct SqliteConfig {
+    pub path: str
+    pub read_only: bool
+}
+
+pub fn backend_error(e: bsqlite.Error) -> StoreError {
+    match e {
+        bsqlite.Error.Constraint => StoreError.Conflict { detail: "constraint violated" }
+        bsqlite.Error.Busy => StoreError.Backend { detail: "database is busy" }
+        _ => StoreError.Backend { detail: bsqlite.error_text(e) }
+    }
+}
+
+/// Writer handle with foreign keys on and the SQL clock set to now (UTC).
+pub fn sq_writer(cfg: SqliteConfig) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if cfg.read_only { fail StoreError.ReadOnly }
+    let db = try { bsqlite.Database.open_rw_trusted(cfg.path)? } catch { e => fail backend_error(e) }
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    db
+}
+
+/// Query-only reader handle (bsqlite readers cannot write).
+pub fn sq_reader(cfg: SqliteConfig) -> bsqlite.Database needs { std.sys.Fs } fails { StoreError } {
+    let db = try { bsqlite.Database.open(cfg.path)? } catch { e => fail backend_error(e) }
+    db
+}
+
+pub fn sq_exec(mut db: bsqlite.Database, sql: str) needs { std.sys.Fs } fails { StoreError } {
+    let _ = try { db.exec(sql)? } catch { e => fail backend_error(e) }
+}
+
+/// Run one parameterized write; returns the number of changed rows.
+pub fn sq_run(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    try { db.exec_params(sql, params.view_of())? } catch { e => fail backend_error(e) }
+}
+
+/// Insert a row and return its new `id`.
+pub fn sq_insert(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    let _ = sq_run(mut db, sql, params)?
+    db.last_insert_rowid()
+}
+
+pub fn sq_query(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet needs { std.sys.Fs } fails { StoreError } {
+    try { db.query_params(sql, params.view_of())? } catch { e => fail backend_error(e) }
+}
+
+pub fn vt(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+pub fn vi(n: i64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(n) }
+pub fn vu(n: u64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(n.to_i64()) }
+pub fn vb(x: bool) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(if x { 1 } else { 0 }) }
+
+pub fn vot(s: Option<str>) -> bsqlite.OwnedVal {
+    match s {
+        .Some(v) => bsqlite.OwnedVal.text(v)
+        .None => bsqlite.OwnedVal.Null
+    }
+}
+
+pub fn voi(n: Option<i64>) -> bsqlite.OwnedVal {
+    match n {
+        .Some(v) => bsqlite.OwnedVal.Int(v)
+        .None => bsqlite.OwnedVal.Null
+    }
+}
+
+/// Integer cell; NULL and non-integers read as 0.
+pub fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    let .Some(v) = rs.cell(row, col) else { return 0 }
+    v.as_i64() ?? 0
+}
+
+/// Integer cell or `None` for NULL.
+pub fn cell_opt_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
+    let .Some(v) = rs.cell(row, col) else { return .None }
+    v.as_i64()
+}
+
+/// Text cell; NULL reads as "".
+pub fn cell_str(rs: bsqlite.RowSet, row: u64, col: u64) -> str {
+    let .Some(v) = rs.cell(row, col) else { return "" }
+    v.as_str() ?? ""
+}
+
+pub fn cell_opt_str(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    let .Some(v) = rs.cell(row, col) else { return .None }
+    v.as_str()
+}
+
+/// `IN (...)` placeholder list of `n` parameters starting at `?first`.
+pub fn placeholders(first: u64, n: u64) -> str {
+    let parts: Vec<str> = ["?${first + k}" for k in 0..n]
+    std.text.join(parts, ", ")
+}
+
+/// Parameters for the scope keys `scope` may read.
+pub fn readable_params(scope: core.TenantScope) -> Vec<bsqlite.OwnedVal> {
+    [vt(k) for k in readable_keys(scope)]
+}

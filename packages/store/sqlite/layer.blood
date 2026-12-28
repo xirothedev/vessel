@@ -1,0 +1,97 @@
+namespace store
+
+pub fn fault_code(f: Fault) -> u64 {
+    match f {
+        Fault.None => 0
+        Fault.MidActivation => 1
+        Fault.MidCommit => 2
+    }
+}
+
+pub fn fault_of(n: u64) -> Fault {
+    if n == 1 { Fault.MidActivation } else if n == 2 { Fault.MidCommit } else { Fault.None }
+}
+
+pub fn sqlite_capabilities() -> Capabilities {
+    Capabilities {
+        backend: "sqlite", schema_version: LATEST_MIGRATION, lexical: "fts5_bm25",
+        row_level_security: false, immutable_triggers: true, concurrent_writers: false,
+    }
+}
+
+priv fn known_table(table: str) -> Table fails { StoreError } {
+    let .Some(tb) = table_named(table) else { fail StoreError.NotFound { what: "table $table" } }
+    tb
+}
+
+pub fn sq_count_rows(cfg: SqliteConfig, table: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let tb = known_table(table)?
+    let db = sq_reader(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT count(*) FROM ${tb.name}", [])?
+    cell_i64(rs, 0, 0).to_u64()
+}
+
+/// Try a raw mutation inside a transaction that is always rolled back.
+pub fn sq_bypass_mutation(cfg: SqliteConfig, table: str, m: Mutation) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let tb = known_table(table)?
+    let col = if tb.has_id { "id" } else { "version" }
+    let sql = match m {
+        Mutation.Update => "UPDATE ${tb.name} SET $col = $col"
+        Mutation.Delete => "DELETE FROM ${tb.name}"
+    }
+    let db = sq_writer(cfg)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let accepted = (try db.exec(sql)).is_ok()
+    sq_exec(mut db, "ROLLBACK")?
+    accepted
+}
+
+pub fn sq_health(cfg: SqliteConfig) -> bool needs { std.sys.Fs } {
+    let r = try {
+        let db = sq_reader(cfg)?
+        defer bsqlite.Database.close(move db)
+        let rs = sq_query(mut db, "PRAGMA integrity_check", [])?
+        cell_str(rs, 0, 0) == "ok"
+    }
+    match r {
+        .Ok(ok) => ok
+        .Err(_) => false
+    }
+}
+
+/// The custom SQLite storage backend (self-host/local default).
+pub layer Store.Sqlite(move cfg: SqliteConfig): Store needs { std.sys.Fs, std.sys.Clock } {
+    let fault: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+
+    fn capabilities() -> Capabilities { sqlite_capabilities() }
+    fn health() -> bool { sq_health(cfg) }
+    fn migrations() -> Vec<Migration> { sqlite_migrations() }
+    fn applied() -> Vec<AppliedMigration> fails { StoreError } { sq_applied(cfg)? }
+    fn migrate(known: Vec<Migration>) -> MigrateReport fails { StoreError } { sq_migrate(cfg, known)? }
+    fn inject(f: Fault) { fault.store(fault_code(f), .SeqCst) }
+
+    fn put_tenant(scope: core.TenantScope, tenant_key: str, display_name: str) fails { StoreError } { sq_put_tenant(cfg, scope, tenant_key, display_name)? }
+    fn put_library(scope: core.TenantScope, input: LibraryInput) -> i64 fails { StoreError } { sq_put_library(cfg, scope, input)? }
+    fn find_library(scope: core.TenantScope, canonical_id: str) -> Option<LibraryRow> fails { StoreError } { sq_find_library(cfg, scope, canonical_id)? }
+    fn put_source(scope: core.TenantScope, input: SourceInput) -> i64 fails { StoreError } { sq_put_source(cfg, scope, input)? }
+    fn put_version(scope: core.TenantScope, input: VersionInput) -> i64 fails { StoreError } { sq_put_version(cfg, scope, input)? }
+    fn put_relation(scope: core.TenantScope, input: RelationInput) -> i64 fails { StoreError } { sq_put_relation(cfg, scope, input)? }
+
+    fn append_alias_revision(scope: core.TenantScope, change: AliasChange) -> resolver.AliasRevision fails { StoreError } { sq_append_alias_revision(cfg, scope, change)? }
+    fn alias_history(scope: core.TenantScope, alias: str) -> Vec<resolver.AliasRevision> fails { StoreError } { sq_alias_history(cfg, scope, alias)? }
+    fn alias_rows(scope: core.TenantScope) -> Vec<resolver.AliasEntry> fails { StoreError } { sq_alias_rows(cfg, scope)? }
+
+    fn commit_snapshot(scope: core.TenantScope, input: SnapshotInput) -> SnapshotReceipt fails { StoreError } {
+        sq_commit_snapshot(cfg, scope, input, fault_of(fault.load(.SeqCst)))?
+    }
+    fn activate_snapshot(scope: core.TenantScope, snapshot_id: i64, operator: bool) -> Activation fails { StoreError } {
+        sq_activate_snapshot(cfg, scope, snapshot_id, operator, fault_of(fault.load(.SeqCst)))?
+    }
+    fn active_snapshot(scope: core.TenantScope, library_id: i64, version_id: i64) -> Option<i64> fails { StoreError } { sq_active_snapshot(cfg, scope, library_id, version_id)? }
+    fn snapshot_chunks(scope: core.TenantScope, snapshot_id: i64) -> Vec<ChunkRow> fails { StoreError } { sq_snapshot_chunks(cfg, scope, snapshot_id)? }
+
+    fn count_rows(table: str) -> u64 fails { StoreError } { sq_count_rows(cfg, table)? }
+    fn bypass_mutation_accepted(table: str, mutation: Mutation) -> bool { sq_bypass_mutation(cfg, table, mutation) ?? false }
+}
