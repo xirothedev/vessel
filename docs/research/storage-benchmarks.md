@@ -6,15 +6,15 @@ estimated. No gate was loosened and no ranking constant was changed because of t
 
 ## Verdict
 
-| Gate (ADR-0004 / ADR-0008, SQLite self-host core, ~100 libraries) | Limit | Measured | Result |
-| --- | --- | --- | --- |
-| Idle RSS | < 100 MB | 12.3 MB (`VmRSS` after open + first query) | PASS |
-| Peak RSS under the full query set | within 512 MB | 14.5 MB (`VmHWM`; 14.4 MB by `/usr/bin/time`) | PASS |
-| Cold start (process start to first answer) | < 1 s | 30-50 ms wall for the whole process; 18-37 ms from `main` to first answer | PASS |
-| p95 query latency, uncached | < 300 ms | 12.5 ms (730 queries, 27,002 chunks) | PASS |
-| p95 query latency beside a committing worker | < 300 ms | 31.7 ms (max 201 ms) | PASS |
-| 1 vCPU / 512 MB | completes inside it | `taskset -c 0` plus a 512 MiB `MemoryMax` cgroup, no OOM, no throttling failures | PASS |
-| Recall of planted facts in the top 10 | no gate; report | 121 / 121, MRR 1.0 on SQLite and on Postgres | n/a |
+| Gate (ADR-0004 / ADR-0008, SQLite self-host core, ~100 libraries) | Limit               | Measured                                                                         | Result |
+| ----------------------------------------------------------------- | ------------------- | -------------------------------------------------------------------------------- | ------ |
+| Idle RSS                                                          | < 100 MB            | 12.3 MB (`VmRSS` after open + first query)                                       | PASS   |
+| Peak RSS under the full query set                                 | within 512 MB       | 14.5 MB (`VmHWM`; 14.4 MB by `/usr/bin/time`)                                    | PASS   |
+| Cold start (process start to first answer)                        | < 1 s               | 30-50 ms wall for the whole process; 18-37 ms from `main` to first answer        | PASS   |
+| p95 query latency, uncached                                       | < 300 ms            | 12.5 ms (730 queries, 27,002 chunks)                                             | PASS   |
+| p95 query latency beside a committing worker                      | < 300 ms            | 31.7 ms (max 201 ms)                                                             | PASS   |
+| 1 vCPU / 512 MB                                                   | completes inside it | `taskset -c 0` plus a 512 MiB `MemoryMax` cgroup, no OOM, no throttling failures | PASS   |
+| Recall of planted facts in the top 10                             | no gate; report     | 121 / 121, MRR 1.0 on SQLite and on Postgres                                     | n/a    |
 
 No ADR gate failed, so no warning was raised. Caveats that bound what these numbers prove are in
 "Limits of this evidence".
@@ -56,18 +56,18 @@ No ADR gate failed, so no warning was raised. Caveats that bound what these numb
 
 ## SQLite (custom bsqlite adapter plus read-only FTS5 seam)
 
-| Metric | 100 libraries (27,002 chunks) | Scale probe, 400 libraries (108,002 chunks) |
-| --- | --- | --- |
-| Database size (WAL checkpointed) | 67 MB (67,356 kB) | 261 MB (267,184 kB) |
-| Ingest throughput | 1,341 chunks/s, 20.1 s | 1,169 chunks/s, 92.3 s |
-| Ingest peak RSS | 21.4 MB | 31.7 MB |
-| Idle RSS after first answer | 12.3 MB | 12.7 MB |
-| Cold first answer (in-process) | 17-37 ms | 25 ms |
-| Query p50 / p95 / p99 | 8.4 / 12.5 / 47.8 ms | 12.6 / 16.9 / 578.9 ms |
-| Query max | 50.0 ms | 703.1 ms |
-| Query peak RSS | 14.4 MB | 14.4 MB |
-| Warm cached p95 | 3.9 ms | 4.4 ms |
-| Recall@10 of planted facts | 121 / 121, MRR 1.0 | 121 / 121, MRR 1.0 |
+| Metric                           | 100 libraries (27,002 chunks) | Scale probe, 400 libraries (108,002 chunks) |
+| -------------------------------- | ----------------------------- | ------------------------------------------- |
+| Database size (WAL checkpointed) | 67 MB (67,356 kB)             | 261 MB (267,184 kB)                         |
+| Ingest throughput                | 1,341 chunks/s, 20.1 s        | 1,169 chunks/s, 92.3 s                      |
+| Ingest peak RSS                  | 21.4 MB                       | 31.7 MB                                     |
+| Idle RSS after first answer      | 12.3 MB                       | 12.7 MB                                     |
+| Cold first answer (in-process)   | 17-37 ms                      | 25 ms                                       |
+| Query p50 / p95 / p99            | 8.4 / 12.5 / 47.8 ms          | 12.6 / 16.9 / 578.9 ms                      |
+| Query max                        | 50.0 ms                       | 703.1 ms                                    |
+| Query peak RSS                   | 14.4 MB                       | 14.4 MB                                     |
+| Warm cached p95                  | 3.9 ms                        | 4.4 ms                                      |
+| Recall@10 of planted facts       | 121 / 121, MRR 1.0            | 121 / 121, MRR 1.0                          |
 
 The two slow tails (p99 and max) belong to the ambiguous common-word queries (`the`, `handle release`):
 their per-kind p95 is the largest sample of three queries x rounds, 50 ms at 100 libraries and 703 ms at
@@ -81,22 +81,22 @@ ambiguous 50.0.
 
 Cold start, five runs (`wall_s` of the whole process, in-process first answer, idle RSS):
 
-| Run | Wall | Main to first answer | Idle RSS |
-| --- | --- | --- | --- |
-| 1 | 0.05 s | 37.2 ms | 12.4 MB |
-| 2 | 0.03 s | 19.0 ms | 12.3 MB |
-| 3 | 0.03 s | 18.2 ms | 12.5 MB |
-| 4 | 0.03 s | 18.3 ms | 12.3 MB |
-| 5 | 0.03 s | 18.6 ms | 12.3 MB |
+| Run | Wall   | Main to first answer | Idle RSS |
+| --- | ------ | -------------------- | -------- |
+| 1   | 0.05 s | 37.2 ms              | 12.4 MB  |
+| 2   | 0.03 s | 19.0 ms              | 12.3 MB  |
+| 3   | 0.03 s | 18.2 ms              | 12.5 MB  |
+| 4   | 0.03 s | 18.3 ms              | 12.3 MB  |
+| 5   | 0.03 s | 18.6 ms              | 12.3 MB  |
 
 ### Concurrent reads with worker writes (one CPU)
 
-| Metric | Readers alone | Readers beside the worker |
-| --- | --- | --- |
-| p50 / p95 / p99 | 8.4 / 12.5 / 47.8 ms | 19.2 / 31.7 / 116.4 ms |
-| max | 50.0 ms | 201.0 ms |
-| Recall@10 | 121 / 121 | 121 / 121 |
-| Query peak RSS | 14.4 MB | 14.5 MB |
+| Metric          | Readers alone        | Readers beside the worker |
+| --------------- | -------------------- | ------------------------- |
+| p50 / p95 / p99 | 8.4 / 12.5 / 47.8 ms | 19.2 / 31.7 / 116.4 ms    |
+| max             | 50.0 ms              | 201.0 ms                  |
+| Recall@10       | 121 / 121            | 121 / 121                 |
+| Query peak RSS  | 14.4 MB              | 14.5 MB                   |
 
 The worker committed 42 snapshots in 25 s (p50 595 ms, p95 742 ms per commit and activation, one
 document rewritten, about 97 percent of chunks reused) while sharing the one CPU. No reader saw a partial
@@ -109,15 +109,15 @@ opening handles and running statements, then reports `database is busy`.
 
 ## Postgres 17 (`Store.Pg`, one connection per operation, no pool)
 
-| Metric | 100 libraries (27,002 chunks) |
-| --- | --- |
-| Database size | 105 MB |
-| Ingest throughput | 1,134 chunks/s, 23.8 s |
-| Client RSS (ingest peak / idle / query peak) | 8.2 / 7.0 / 7.6 MB |
-| Cold first answer | 179-182 ms (a new connection, SCRAM login, migration check) |
-| Query p50 / p95 / p99 | 164.6 / 188.7 / 211.6 ms (max 241.7 ms) |
-| Warm cached p95 | 20.2 ms |
-| Recall@10 of planted facts | 121 / 121, MRR 1.0 |
+| Metric                                       | 100 libraries (27,002 chunks)                               |
+| -------------------------------------------- | ----------------------------------------------------------- |
+| Database size                                | 105 MB                                                      |
+| Ingest throughput                            | 1,134 chunks/s, 23.8 s                                      |
+| Client RSS (ingest peak / idle / query peak) | 8.2 / 7.0 / 7.6 MB                                          |
+| Cold first answer                            | 179-182 ms (a new connection, SCRAM login, migration check) |
+| Query p50 / p95 / p99                        | 164.6 / 188.7 / 211.6 ms (max 241.7 ms)                     |
+| Warm cached p95                              | 20.2 ms                                                     |
+| Recall@10 of planted facts                   | 121 / 121, MRR 1.0                                          |
 
 Per-kind p95 (ms): identifier 194.1, prose 190.4, section 191.8, version 62.3, library filter 39.3,
 wrong version 38.9, multilingual 202.1, tenant 178.4, tenant isolation 169.3, empty 22.4, ambiguous
@@ -132,11 +132,11 @@ design (`bm25()` against `ts_rank_cd`; see `storage-parity-matrix.md`).
 
 ## Search stack selection
 
-| Backend | Lexical stack shipped | Measured basis |
-| --- | --- | --- |
-| Custom SQLite | FTS5 + `bm25()` (`porter unicode61`) through the read-only seam | p95 12.5 ms at 27k chunks, 16.9 ms at 108k; 121/121 recall |
-| Postgres | generated weighted `tsvector` + GIN, `pg_trgm` for identifiers and paths | p95 188.7 ms (connection cost dominates); 121/121 recall |
-| Optional vectors | RRF (k = 60) over the lexical pool, BM25 fallback | tested for correctness; latency not benchmarked here |
+| Backend          | Lexical stack shipped                                                    | Measured basis                                             |
+| ---------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| Custom SQLite    | FTS5 + `bm25()` (`porter unicode61`) through the read-only seam          | p95 12.5 ms at 27k chunks, 16.9 ms at 108k; 121/121 recall |
+| Postgres         | generated weighted `tsvector` + GIN, `pg_trgm` for identifiers and paths | p95 188.7 ms (connection cost dominates); 121/121 recall   |
+| Optional vectors | RRF (k = 60) over the lexical pool, BM25 fallback                        | tested for correctness; latency not benchmarked here       |
 
 No alternative search engine is in the tree. Packages and apps contain no external-search adapter, no
 extra tokenizer and no `sqlite-vec`/`pgvector` dependency (`grep` for Tantivy, Meilisearch, Typesense,
