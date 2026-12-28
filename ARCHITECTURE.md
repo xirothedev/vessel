@@ -94,14 +94,14 @@ A regular hosted read user therefore does not use or need admin job controls, bu
 
 ```mermaid
 flowchart TB
-  subgraph Surfaces["Surfaces"]
-    Web["User Web"]
-    Admin["Admin Web"]
-    API["HTTP API"]
-    CLI["CLI"]
-    MCP["MCP direct mode"]
+  subgraph Surfaces["Surfaces / process roles"]
+    Web["User Web<br/>(Next.js standalone)"]
+    Admin["Admin Web<br/>(Next.js standalone)"]
+    API["API process<br/>HTTP API, admin API, /mcp, health/metrics"]
+    CLI["CLI<br/>(native binary)"]
+    MCP["MCP stdio<br/>(local, on-demand)"]
     Code["MCP code mode"]
-    Worker["Ingestion worker"]
+    Worker["Worker process<br/>(no public HTTP listener)"]
   end
 
   subgraph Domain["Vessel domain core (Blood)"]
@@ -124,6 +124,7 @@ flowchart TB
     ExtExtract["Optional Cloudflare AI extraction"]
     Embed["Optional embedding provider"]
     Model["BYOK model provider adapter<br/>(user-side analysis host only)"]
+    Sandbox["Code-mode sandbox sidecar<br/>isolated JS runtime, allowlisted RPC"]
   end
 
   Dataset[("Canonical DB<br/>docs, snapshots, indexes, jobs, plans")]
@@ -132,7 +133,8 @@ flowchart TB
   Admin --> API
   API --> Domain
   MCP --> API
-  Code --> MCP
+  Code --> Sandbox
+  Sandbox -. allowlisted read-only RPC .-> API
   CLI --> Domain
   Worker --> Ingest
 
@@ -332,10 +334,10 @@ sequenceDiagram
 - **Self-host server:** Docker-first release bundle with pinned OCI images for `api`, `worker`, `web`, and `admin`, Compose files, `install.sh`, `update.sh`, and read-only startup config `vessel.json`; changing config requires restart. Optional Firecrawl/embedding sidecars use official upstream Docker images via profiles; Vessel does not rebuild them. Background auto-update is enabled by default in config, installs signed releases when idle, and supports manual `vessel update`/`update.sh`.
 - **Self-host / local data:** custom SQLite by default, optional Postgres, local MCP over stdio, single default tenant scope with parity columns, no external search/cache daemon required, optional local or remote adapters configured by the operator, and user-side BYOK plan analysis.
 - **User CLI/MCP install:** verified one-line curl bootstrap installs the native CLI + local stdio MCP, then `vessel setup` detects/selects agents and configures them through versioned official-method adapters (Claude Code, Codex, OpenCode, Cursor, VS Code/Copilot, Antigravity CLI), preferring official CLI/package managers and safely merging fallback config files. Background auto-update is enabled by default; manual `vessel update` remains explicit.
-- **Processes, network, and sandbox:** separate `api`/`worker`/`web`/`admin`/CLI processes; API serves HTTP/admin API, `/mcp`, `/healthz`, `/readyz`, and protected `/metrics`; worker has no public HTTP; web/admin are stateless Next.js clients. Vessel binds loopback/private interfaces and TLS terminates externally; Blood TLS is not used in production. Code-mode JavaScript runs in an isolated QuickJS-class sandbox sidecar with allowlisted read-only RPC and hard limits, behind its experimental gate.
+- **Processes, network, and sandbox:** separate `api`/`worker`/`web`/`admin`/CLI processes; API serves HTTP/admin API, `/mcp` (hosted and optional self-host remote MCP; local client default is stdio), `/healthz`, `/readyz`, and protected `/metrics`; worker has no public HTTP listener and exposes optional health/metrics only on a loopback/private port; web/admin are stateless Next.js clients. Vessel binds loopback/private interfaces and TLS terminates externally; Blood's unaudited TLS/crypto is not used for public production serving and does not terminate production Postgres TLS. Code-mode JavaScript runs in an isolated QuickJS-class sandbox sidecar measured against its own self-host gate (not counted in the core gate), with allowlisted read-only RPC and hard limits, behind its experimental gate.
 - **Configuration and secrets:** one versioned non-secret `vessel.json` read at startup, env `VESSEL_*` overrides, and secrets from env/mounted secret files/secrets manager; secrets never enter DB, config, plans, logs, metrics, or telemetry; server never accepts BYOK keys. Operator CLI commands include `vessel init`, `migrate`, `backup`, `restore`, and `doctor` with non-interactive `--json` output.
-- **Operator/admin workflows:** separate operator credentials from tenant credentials; admin API + CLI `--json` first with admin web as client. Workflows cover source/library management, resolver alias overrides with provenance/confidence, queue/job controls with required reason for overrides, diagnostics, and append-only operator audit events. Auth adapter/scopes keep v1.1 SSO/teamspaces additive.
-- **Resource profiles:** self-host/local SQLite core targets `<100 MB` idle RSS, `<1 s` cold start, p95 `<300 ms`, and `1 vCPU / 512 MB` for about 100 libraries (excluding Docker/Next.js/sidecars); self-host Postgres baseline is 2 vCPU / 2 GB configurable; hosted baseline is 4 vCPU / 4 GB app tier (2 API/MCP × 1 vCPU/1 GB, 1 worker × 1 vCPU/1 GB, web/admin × 0.5 vCPU/512 MB) plus Postgres 2 vCPU / 4 GB / 100 GB, with API pool cap 10/replica and worker 5, and scale-out from measured load.
+- **Operator/admin workflows:** separate operator/admin credentials from tenant credentials in shared deployments, while the self-host local single owner is the implicit operator and hosted bootstrap admin credentials come from configured secrets; admin API + CLI `--json` first with admin web as client. Workflows cover source/library management, resolver alias overrides with provenance/confidence, queue/job controls with required reason for overrides, diagnostics, and append-only operator audit events. Auth adapter/scopes keep v1.1 SSO/teamspaces additive.
+- **Resource profiles:** self-host/local SQLite core targets `<100 MB` idle RSS, `<1 s` cold start, p95 `<300 ms`, and `1 vCPU / 512 MB` for about 100 libraries (excluding Docker/Next.js/sidecars); self-host Postgres baseline is 2 vCPU / 2 GB configurable; hosted baseline is 4 vCPU / 4 GB app tier (2 API/MCP × 1 vCPU/1 GB, 1 worker × 1 vCPU/1 GB, web/admin × 0.5 vCPU/512 MB) plus Postgres 2 vCPU / 4 GB / 100 GB, with API pool cap 10/replica and worker pool cap 5 total, and scale-out from measured load.
 - **Storage adapters:** Postgres and custom SQLite behind one store contract with migrations, snapshots, query pushdown, job claim/lease primitives, parity tests, backup/restore hooks, and optional search/cache/embedding adapters. Migrations are forward-only, lock-protected, backup-before-migrate; restore requires quiescing services and integrity verification.
 - **Commercial/licensing:** source-available under BUSL-1.1 with an additional use grant, commercial license for organizational production self-host use, no license-key gate in v1, CLA, conversion to GPL-2.0-or-later after four years, and opt-out anonymous telemetry per ADR-0001/PRIVACY.md. Cloud subscription/tenancy/billing terms are in ADR-0002.
 

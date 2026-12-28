@@ -10,12 +10,14 @@ behavior and the two-mode requirement come from
 
 ## Transport and protocol
 
-- Vessel supports two MCP transports: **stdio** for local/self-hosted use and
-  **Streamable HTTP** for hosted remote MCP. Deprecated HTTP+SSE is not
-  implemented in v1.
-- Hosted Streamable HTTP is served behind an external TLS terminator and
-  authenticates each request with a tenant-scoped MCP bearer credential. Local
-  stdio uses the configured local/self-host credential.
+- Vessel supports two MCP transports: **stdio** is the default for local and
+  self-hosted client use, and **Streamable HTTP** serves hosted remote MCP and
+  optional remote MCP on self-host server deployments. Deprecated HTTP+SSE is
+  not implemented in v1.
+- Streamable HTTP is served behind an external TLS terminator and authenticates
+  each request with a tenant-scoped or operator-scoped MCP bearer credential.
+  Local stdio uses the configured local/self-host credential; self-host remote
+  MCP remains optional and governed by the same read-only limits.
 - The Blood MCP server uses `pkg/mcp` and supports the modern
   `2026-07-28` discovery flow plus legacy `initialize` handshakes for
   `2025-11-25` and `2025-06-18`.
@@ -93,11 +95,10 @@ errors do not charge credits. The sandbox denies filesystem, network,
 environment, import/module loading, shell/process access, mutations, and
 apply/write methods. Hard wall-clock, CPU, memory, method-call-count, and output
 limits are versioned constants fixed after benchmarking; concrete values are
-recorded with the benchmarked constants. The sandbox runtime and deployment
-boundary are fixed in [ADR-0008](0008-deployment-topology-operator-workflows.md)
-and must meet the
-`<100 MB` idle RSS, `<1 s` cold-start, and 1 vCPU / 512 MB gates; if no
-runtime meets them, the contract must return to the user before changing.
+recorded with the benchmarked constants. The sandbox runtime, deployment
+boundary, rollout gate, and fallback are owned by
+[ADR-0008](0008-deployment-topology-operator-workflows.md); this contract
+requires the sandbox isolation and denial rules fixed above.
 
 ## Context7 compatibility
 

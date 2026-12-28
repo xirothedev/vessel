@@ -29,6 +29,6 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Plan preview**: A read-only deterministic planning response assembled from
   indexed evidence and allowed workspace facts. It neither writes a plan file
   nor calls a model, and it is not the persisted BYOK-generated upgrade plan.
-- **Code-mode sandbox**: An isolated sidecar/process that executes allowlisted
-  read-only code-mode method calls in a QuickJS-class JavaScript runtime with no
-  filesystem, network, environment, shell, module-loading, or mutation access.
+- **Code-mode sandbox**: An isolated execution environment that runs allowlisted
+  read-only code-mode method calls without filesystem, network, environment,
+  shell, module-loading, or mutation access.
