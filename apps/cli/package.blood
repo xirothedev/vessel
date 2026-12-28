@@ -6,7 +6,7 @@ Package {
     deps: [
         Dep { name: "core" }
         Dep { name: "resolver" }
-        Dep { name: "search", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
+        Dep { name: "search", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
         Dep { name: "codemod" }
     ]
 }

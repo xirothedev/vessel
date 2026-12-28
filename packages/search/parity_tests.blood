@@ -1,0 +1,57 @@
+namespace search
+
+priv fn preq(text: str) -> RetrieveRequest {
+    RetrieveRequest {
+        filter: SearchFilter.open(core.TenantScope.Public), query: text.clone(), cursor: .None,
+        cursor_key: "test-cursor-key", limit: 10, vector: .None, ttl: 60,
+    }
+}
+
+priv fn order(p: Page, sorted: bool) -> str {
+    let names: Vec<str> = ["${h.candidate.url_or_path}@${h.candidate.version}" for h in p.hits]
+    if sorted { names.sort() }
+    std.text.join(names, ",")
+}
+
+/// "routes" compares as a set: SQLite's BM25 is degenerate (0) on this two-chunk corpus, so its order
+/// comes from the title and page-kind signals alone, while Postgres `ts_rank_cd` still separates the
+/// chunks. See docs/research/storage-parity-matrix.md.
+priv fn ranked_view() -> Vec<str> needs { store.Store } fails { store.StoreError, core.CoreError } {
+    let c = LruCache.new(50, 100000)
+    let out: Vec<str> = [
+        "${q} => ${order(retrieve(mut c, preq(q), 1)?, q == "routes")}"
+        for q in ["middleware redirects", "routes", "pages router", "cookies", "fetch requests cached"]
+    ]
+    out
+}
+
+test "sqlite and postgres rank retrieval identically and the postgres cache serves repeats" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let .Some(f) = store.pg_fixture("rankparity")? else { return }
+        defer store.pg_fixture_drop(f)
+        let dir = std.r#test.TempDir.with_prefix("vessel-rank")?
+        defer dir.close()?
+        let scfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        let lite = provide { store.Store.Sqlite(move scfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            store.seed_catalog()?
+            ranked_view()?
+        }
+        let pgv = provide { store.Store.Pg(move f.cfg.clone()) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            store.seed_catalog()?
+            ranked_view()?
+        }
+        assert lite == pgv
+        assert lite[0] == "middleware redirects => docs/routing.md@15.0.0,docs/session.md@2.32.0"
+        // The same retrieval through the Postgres cache: the second call reads the cache.
+        provide { store.Store.Pg(move f.cfg.clone()), CacheStore.Pg(move f.cfg.clone()) } {
+            let first = retrieve_stored(preq("routes"), 5)?
+            let again = retrieve_stored(preq("routes"), 6)?
+            assert first == again && first.hits.len() == 2
+            assert CacheStore.stats().hits == 1 && CacheStore.stats().misses == 1
+            let stale = retrieve_stored(preq("routes"), 5 + 61)?
+            assert stale == first && CacheStore.stats().misses == 2
+        }
+    }
+}

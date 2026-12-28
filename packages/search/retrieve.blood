@@ -114,11 +114,15 @@ priv fn window(all: Page, offset: u64, limit: u64, scope: str, fp: str, key: str
     Page { hits: all.hits.slice(start, end), next_cursor: next, used_vectors: all.used_vectors, dropped_stale: all.dropped_stale }
 }
 
-/// Search with caching. The full ranked list is cached (key: normalized query, filters, active
-/// snapshot IDs, scope, ranking/search/schema/chunker versions, permission scope, model revision);
-/// the cursor selects the page, so pages of one query are consistent. A cache read error falls back to
-/// the database, and a failed store is ignored: the cache is never the source of truth.
-pub fn retrieve<C: CacheAdapter>(mut cache: C, req: RetrieveRequest, now: u64) -> Page needs { store.Store } fails { store.StoreError, core.CoreError } {
+priv struct Prepared {
+    priv scope: core.TenantScope
+    priv fp: str
+    priv offset: u64
+    priv limit: u64
+    priv key: str
+}
+
+priv fn prepare(req: RetrieveRequest) -> Prepared needs { store.Store } fails { store.StoreError, core.CoreError } {
     let scope = req.filter.scope.clone()
     let fp = fingerprint(req)
     let offset = match req.cursor.clone() {
@@ -132,17 +136,44 @@ pub fn retrieve<C: CacheAdapter>(mut cache: C, req: RetrieveRequest, now: u64) -
         .None => "none"
     }
     let key = cache_key(scope.clone(), "${req.query}|vec:$rev", req.filter.clone(), ["$s" for s in snaps], "read")
-    let cached: Option<Page> = match cache.get(key.clone(), now) {
+    Prepared { scope, fp, offset, limit, key }
+}
+
+priv fn page_of(g: CacheGet) -> Option<Page> {
+    match g {
         CacheGet.Hit(v) => (try std.json.decode<Page>(v)).ok()
         _ => .None
     }
-    let all = match cached {
-        .Some(p) => p
+}
+
+/// Search with caching. The full ranked list is cached (key: normalized query, filters, active
+/// snapshot IDs, scope, ranking/search/schema/chunker versions, permission scope, model revision);
+/// the cursor selects the page, so pages of one query are consistent. A cache read error falls back to
+/// the database, and a failed store is ignored: the cache is never the source of truth.
+pub fn retrieve<C: CacheAdapter>(mut cache: C, req: RetrieveRequest, now: u64) -> Page needs { store.Store } fails { store.StoreError, core.CoreError } {
+    let p = prepare(req)?
+    let all = match page_of(cache.get(p.key.clone(), now)) {
+        .Some(page) => page
         .None => {
             let fresh = ranked(req)?
-            cache.set(key, std.json.encode(fresh.clone()), req.ttl, now)
+            cache.set(p.key.clone(), std.json.encode(fresh.clone()), req.ttl, now)
             fresh
         }
     }
-    window(all, offset, limit, scope.key(), fp, req.cursor_key)
+    window(all, p.offset, p.limit, p.scope.key(), p.fp, req.cursor_key)
+}
+
+/// `retrieve` over a `CacheStore` service layer (Redis/Valkey or Postgres-backed). Same keys, same
+/// fallback rule: a backend error or miss reads the database, and a failed store is ignored.
+pub fn retrieve_stored(req: RetrieveRequest, now: u64) -> Page needs { store.Store, CacheStore } fails { store.StoreError, core.CoreError } {
+    let p = prepare(req)?
+    let all = match page_of(CacheStore.get(p.key, now)) {
+        .Some(page) => page
+        .None => {
+            let fresh = ranked(req)?
+            let _ = CacheStore.set(p.key, std.json.encode(fresh.clone()), req.ttl, now)
+            fresh
+        }
+    }
+    window(all, p.offset, p.limit, p.scope.key(), p.fp, req.cursor_key)
 }

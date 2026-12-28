@@ -1,0 +1,79 @@
+namespace store
+
+/// Store or replace the embedding of a chunk under a model revision and clear its pending marker.
+pub fn pg_put_embedding(cfg: PgConfig, scope: core.TenantScope, e: EmbeddingInput) -> i64 needs { PgHost } fails { StoreError } {
+    if e.vector.len() == 0 { fail StoreError.Conflict { detail: "empty vector" } }
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    pg_guard_ref(mut c, scope, "chunks", e.chunk_id)?
+    let mk: Vec<pg.Param> = [pt(e.provider), pt(e.model), pt(e.revision)]
+    let m = pg_query(mut c, "SELECT id, dimension FROM embedding_models WHERE provider = ?1 AND model = ?2 AND revision = ?3", mk)?
+    let model_id = if m.len() > 0 {
+        if pcell_i64(m, 0, 1) != e.vector.len().to_i64() { fail StoreError.Conflict { detail: "embedding dimension differs from the model's" } }
+        pcell_i64(m, 0, 0)
+    } else {
+        pg_insert(mut c, "INSERT INTO embedding_models (provider, model, revision, dimension) VALUES (?1, ?2, ?3, ?4)", [mk[0].clone(), mk[1].clone(), mk[2].clone(), pu(e.vector.len())])?
+    }
+    let hash = pg_query(mut c, "SELECT content_hash FROM chunks WHERE id = ?1", [pi(e.chunk_id)])?
+    let content_hash = pcell_str(hash, 0, 0)
+    let _ = pg_run(mut c, "DELETE FROM embeddings WHERE scope_key = ?1 AND chunk_id = ?2 AND model_id = ?3", [pt(scope.key()), pi(e.chunk_id), pi(model_id)])?
+    let p = pg_scope_params(scope)
+    for v in [pi(e.chunk_id), pi(model_id), pblob(encode_vector(e.vector)), pt(content_hash)] { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO embeddings (tenant_id, visibility, scope_key, chunk_id, model_id, vector, content_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", p)?
+    let _ = pg_run(mut c, "DELETE FROM embedding_pending WHERE scope_key = ?1 AND content_hash = ?2 AND model_revision = ?3", [pt(scope.key()), pt(content_hash), pt(e.revision)])?
+    pg_commit(mut c)?
+    id
+}
+
+/// Queue a chunk for embedding under `model_revision`. Idempotent: one marker per content hash and
+/// revision, none when the embedding already exists. Returns true when a marker was created.
+pub fn pg_enqueue_embedding(cfg: PgConfig, scope: core.TenantScope, chunk_id: i64, model_revision: str) -> bool needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    pg_guard_ref(mut c, scope, "chunks", chunk_id)?
+    let hash = pcell_str(pg_query(mut c, "SELECT content_hash FROM chunks WHERE id = ?1", [pi(chunk_id)])?, 0, 0)
+    let have = pg_query(mut c, "SELECT e.id FROM embeddings e JOIN embedding_models m ON m.id = e.model_id WHERE e.scope_key = ?1 AND e.content_hash = ?2 AND m.revision = ?3 LIMIT 1", [pt(scope.key()), pt(hash), pt(model_revision)])?
+    let queued = pg_query(mut c, "SELECT id FROM embedding_pending WHERE scope_key = ?1 AND content_hash = ?2 AND model_revision = ?3", [pt(scope.key()), pt(hash), pt(model_revision)])?
+    let created = have.len() == 0 && queued.len() == 0
+    if created {
+        let p = pg_scope_params(scope)
+        for v in [pt(hash), pt(model_revision), pi(chunk_id)] { p.push(v.clone()) }
+        let _ = pg_run(mut c, "INSERT INTO embedding_pending (tenant_id, visibility, scope_key, content_hash, model_revision, chunk_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", p)?
+    }
+    pg_commit(mut c)?
+    created
+}
+
+pub fn pg_pending_embeddings(cfg: PgConfig, scope: core.TenantScope, model_revision: str, limit: u64) -> Vec<PendingEmbedding> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT id, chunk_id, content_hash, model_revision, attempts FROM embedding_pending WHERE scope_key = ?1 AND model_revision = ?2 ORDER BY id LIMIT ${limit}", [pt(scope.key()), pt(model_revision)])?
+    [PendingEmbedding {
+        id: pcell_i64(rs, k, 0), chunk_id: pcell_i64(rs, k, 1), content_hash: pcell_str(rs, k, 2), model_revision: pcell_str(rs, k, 3),
+        attempts: pcell_i64(rs, k, 4).to_u64(),
+    } for k in 0..rs.len()]
+}
+
+/// Chunks of active snapshots ranked by cosine similarity to `vector`, same filters as lexical search.
+/// Only embeddings of `model_revision` count, so a stale model never mixes into the ranking.
+pub fn pg_vector_candidates(cfg: PgConfig, q: SearchQuery, model_revision: str, vector: Vec<f64>, limit: u64) -> Vec<VectorCandidate> needs { PgHost } fails { StoreError } {
+    let params: Vec<pg.Param> = [pt(model_revision)]
+    let conds = pg_search_conditions(q, mut params)?
+    let sql = "SELECT (a.snapshot_id * $PAIR_SHIFT + c.id), encode(e.vector, 'hex') FROM chunks c ${pg_search_joins()} JOIN embeddings e ON e.chunk_id = c.id AND e.scope_key = c.scope_key JOIN embedding_models m ON m.id = e.model_id WHERE m.revision = ?1 AND ${std.text.join(conds, " AND ")} ORDER BY 1 LIMIT 10000"
+    let c = pg_open_read(cfg, q.scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, sql, params)?
+    let out: Vec<VectorCandidate> = []
+    for k in 0..rs.len() {
+        let pid = pcell_i64(rs, k, 0)
+        let raw = std.text.from_hex(pcell_str(rs, k, 1)) ?? []
+        out.push(VectorCandidate { chunk_id: pid % PAIR_SHIFT, snapshot_id: pid / PAIR_SHIFT, similarity_micro: cosine_micro(decode_vector(raw), vector) })
+    }
+    out.sort_by { a, b => pg_by_similarity(a, b) }
+    out.slice(0, std.num.min(limit, out.len()))
+}
+
+priv fn pg_by_similarity(a: VectorCandidate, b: VectorCandidate) -> Ordering {
+    if a.similarity_micro != b.similarity_micro { return if a.similarity_micro > b.similarity_micro { Ordering.Less } else { Ordering.Greater } }
+    if a.chunk_id < b.chunk_id { Ordering.Less } else if a.chunk_id > b.chunk_id { Ordering.Greater } else { Ordering.Equal }
+}

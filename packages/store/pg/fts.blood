@@ -1,0 +1,56 @@
+namespace store
+
+/// Postgres lexical search (migration 6, derived data): a generated weighted `tsvector` with a GIN index
+/// (heading text weighs B, body A), plus `pg_trgm` GIN indexes for identifier and path lookups. All of it
+/// rebuilds from canonical rows with `REINDEX`. The tenant-scoped cache table (`search_cache`) also
+/// ships in this migration, so tenant, snapshot and permission scope appear in every cache key it holds.
+pub fn pg_fts_statements() -> Vec<str> {
+    [
+        "CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public",
+        "ALTER TABLE chunks ADD COLUMN tsv tsvector GENERATED ALWAYS AS (setweight(to_tsvector('english', coalesce(heading_path, '')), 'B') || setweight(to_tsvector('english', coalesce(text, '')), 'A')) STORED",
+        "CREATE INDEX IF NOT EXISTS chunks_tsv_gin ON chunks USING GIN (tsv)",
+        "CREATE INDEX IF NOT EXISTS chunks_heading_trgm ON chunks USING GIN (heading_path gin_trgm_ops)",
+        "CREATE INDEX IF NOT EXISTS documents_path_trgm ON documents USING GIN (url_or_path gin_trgm_ops)",
+        "CREATE TABLE IF NOT EXISTS search_cache (scope_key TEXT NOT NULL, cache_key TEXT NOT NULL, value TEXT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY (scope_key, cache_key))",
+        "CREATE INDEX IF NOT EXISTS search_cache_expiry ON search_cache (expires_at)",
+        "ALTER TABLE search_cache ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE search_cache FORCE ROW LEVEL SECURITY",
+        "CREATE POLICY search_cache_own ON search_cache FOR ALL USING (scope_key = current_setting('vessel.scope_key', true)) WITH CHECK (scope_key = current_setting('vessel.scope_key', true))",
+    ]
+}
+
+/// Derived-index rebuild, run by the owner role.
+pub fn pg_rebuild_statements() -> Vec<str> {
+    ["REINDEX INDEX chunks_tsv_gin", "REINDEX INDEX chunks_heading_trgm", "REINDEX INDEX documents_path_trgm"]
+}
+
+/// Query terms, lowercased with FTS quotes removed (shared with SQLite's `search_terms`).
+pub fn pg_terms(text: str) -> Vec<str> {
+    [t.trim() for t in text.lower().replace("\"", " ").split(" ") if !t.trim().is_empty()]
+}
+
+/// A term with punctuation looks like an identifier or path; those also match by trigram.
+pub fn pg_is_identifier_like(term: str) -> bool {
+    for ch in term.chars() {
+        let alnum = (ch >= 48 && ch <= 57) || (ch >= 97 && ch <= 122) || ch > 127
+        if !alnum { return true }
+    }
+    false
+}
+
+/// Escape `%`, `_` and `\` so a term is matched literally by LIKE.
+pub fn pg_like_escape(s: str) -> str {
+    s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+}
+
+/// Coarse LIKE pattern for a Vessel glob (`*` and `**` both widen to `%`). It can only over-match,
+/// like SQLite's GLOB prefilter; the exact match runs on the returned paths.
+pub fn pg_glob_like(g: str) -> str {
+    pg_like_escape(g).replace("**", "*").replace("*", "%")
+}
+
+test "terms and patterns" {
+    assert pg_terms("  Foo \"Bar\" ") == ["foo", "bar"]
+    assert pg_is_identifier_like("app.router") && !pg_is_identifier_like("routes")
+    assert pg_glob_like("docs/**") == "docs/%" && pg_glob_like("a_b/*.md") == "a\\_b/%.md"
+}

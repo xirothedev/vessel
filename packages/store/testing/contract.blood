@@ -58,7 +58,7 @@ pub fn contract_migrations() needs { Store } fails { StoreError, ContractFailure
     expect_code(try Store.put_library(core.TenantScope.Public, lib_input("/early/lib", "early")), "not_migrated", "data before full migration")?
     let rest = Store.migrate(known)?
     expect(rest.applied == LATEST_MIGRATION - 2, "remaining migrations apply")?
-    expect(!rest.backup.is_empty(), "pre-migration backup taken")?
+    expect(rest.backup.is_empty() != Store.capabilities().pre_migration_backup, "pre-migration backup taken when the backend does it")?
     expect(Store.migrate(known)?.applied == 0, "migrating twice is idempotent")?
     expect_code(try Store.migrate(known.slice(0, 3)), "schema_too_new", "binary older than database")?
     let tampered = known.clone()

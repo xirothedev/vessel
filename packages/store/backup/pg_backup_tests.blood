@@ -1,0 +1,72 @@
+namespace store
+
+priv fn bytes_have(hay: [u8], needle: str) -> bool {
+    let n = std.bytes.of_str(needle)
+    if hay.len() < n.len() { return false }
+    for i in 0..(hay.len() - n.len() + 1) {
+        let hit = true
+        for j in 0..n.len() {
+            if hay[i + j] != n[j] { hit = false; break }
+        }
+        if hit { return true }
+    }
+    false
+}
+
+test "postgres logical backup restores data, excludes secrets and rebuilds derived indexes" {
+    provide { std.sys.Host } {
+        let .Some(f) = pg_fixture("backup")? else { return }
+        defer pg_fixture_drop(f)
+        let dir = std.r#test.TempDir.with_prefix("vessel-pgbak")?
+        defer dir.close()?
+        let dest = std.path.join(dir.path(), "vessel.dump")
+        let ps = core.TenantScope.Public
+        provide { Store.Pg(move f.cfg.clone()) } {
+            let _ = Store.migrate(Store.migrations())?
+            seed_catalog()?
+            let _ = Store.put_credential(core.TenantScope.LocalOwner, CredentialInput { kind: "api_key", label: "ci", secret: "PLANTED-SECRET-7f3a9c2e51", created_by: "owner" })?
+        }
+        let bcfg = PgBackupConfig.standard(f.cfg)
+        let report = provide { Backup.Pg(move bcfg.clone()) } { Backup.backup(dest)? }
+        assert report.schema_version == LATEST_MIGRATION && report.bytes > 0
+        let dump = std.sys.Fs.read(dest)?
+        assert !bytes_have(dump.view_of(), "PLANTED-SECRET-7f3a9c2e51")
+        assert provide { Backup.Pg(move bcfg.clone()) } { Backup.verify(dest)? }.integrity == "ok"
+
+        provide { Store.Pg(move f.cfg.clone()) } {
+            let _ = Store.put_library(ps, lib_input("/late/lib", "late"))?
+            assert Store.find_library(ps, "/late/lib")?.is_some()
+        }
+        let restored = provide { Backup.Pg(move bcfg.clone()) } { Backup.restore(dest)? }
+        assert restored.restored_version == LATEST_MIGRATION && restored.migrations_applied == 0 && restored.rebuilt
+        provide { Store.Pg(move f.cfg.clone()) } {
+            assert Store.find_library(ps, "/late/lib")?.is_none()
+            assert Store.find_library(ps, "/vercel/next.js")?.is_some()
+            assert Store.search_chunks(find(ps, "routes"))?.len() == 2
+        }
+
+        // Failure paths: a corrupted archive and a newer schema fail before any database is touched.
+        let broken = std.path.join(dir.path(), "broken.dump")
+        std.sys.Fs.write(broken, std.bytes.of_str("not an archive"))?
+        std.sys.Fs.write("$broken.meta", std.bytes.of_str("schema_version=1\nmigration_1=x"))?
+        assert (try { provide { Backup.Pg(move bcfg.clone()) } { Backup.verify(broken)? } }) is .Err(StoreError.Corrupt { .. })
+        assert (try { provide { Backup.Pg(move bcfg.clone()) } { Backup.restore(broken)? } }) is .Err(StoreError.Corrupt { .. })
+        let newer = std.path.join(dir.path(), "newer.dump")
+        std.sys.Fs.write(newer, dump)?
+        std.sys.Fs.write("$newer.meta", std.bytes.of_str("schema_version=7\nmigration_7=x"))?
+        assert (try { provide { Backup.Pg(move bcfg.clone()) } { Backup.verify(newer)? } }) is .Err(StoreError.SchemaTooNew { found: 7, supported: 6 })
+        provide { Store.Pg(move f.cfg.clone()) } { assert Store.find_library(ps, "/vercel/next.js")?.is_some() }
+    }
+}
+
+test "postgres managed snapshot and pitr hooks report unsupported until configured" {
+    provide { std.sys.Host } {
+        let cfg = PgConfig { url: "postgres://u@127.0.0.1:1/d", migrate_url: "", app_role: "", schema: "" }
+        let bcfg = PgBackupConfig.standard(cfg)
+        assert (try pg_managed_snapshot(bcfg)) is .Err(StoreError.Unsupported { .. })
+        assert (try pg_pitr_marker(bcfg)) is .Err(StoreError.Unsupported { .. })
+        let with_hook = PgBackupConfig { managed_snapshot: ["true"], pitr_marker: ["false"], ..bcfg }
+        pg_managed_snapshot(with_hook)?
+        assert (try pg_pitr_marker(with_hook)) is .Err(StoreError.Backend { .. })
+    }
+}

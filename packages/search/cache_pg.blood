@@ -1,0 +1,85 @@
+namespace search
+
+/// Postgres-backed cache over `search_cache` (store migration 6). The session scope comes from the key's
+/// leading scope, so row-level security confines every read, write and invalidation to that tenant
+/// scope. Expiry is explicit (`now + ttl`), so behavior is deterministic and needs no clock.
+priv fn pgc_scope(key: str) -> Option<core.TenantScope> {
+    scope_of_key(key)
+}
+
+pub fn pgc_get(cfg: store.PgConfig, key: str, now: u64) -> CacheGet needs { store.PgHost } fails { store.StoreError } {
+    let .Some(scope) = pgc_scope(key) else { return CacheGet.Error }
+    let c = store.pg_begin(cfg, scope, false)?
+    defer store.pg_close(move c)
+    let rs = store.pg_query(mut c, "SELECT value, expires_at FROM search_cache WHERE scope_key = ?1 AND cache_key = ?2", [store.pt(scope.key()), store.pt(key)])?
+    if rs.len() == 0 { return CacheGet.Miss }
+    if store.pcell_i64(rs, 0, 1).to_u64() <= now {
+        let _ = store.pg_run(mut c, "DELETE FROM search_cache WHERE scope_key = ?1 AND cache_key = ?2", [store.pt(scope.key()), store.pt(key)])?
+        store.pg_commit(mut c)?
+        return CacheGet.Miss
+    }
+    CacheGet.Hit(store.pcell_str(rs, 0, 0))
+}
+
+pub fn pgc_set(cfg: store.PgConfig, key: str, value: str, ttl: u64, now: u64) -> bool needs { store.PgHost } fails { store.StoreError } {
+    let .Some(scope) = pgc_scope(key) else { return false }
+    let c = store.pg_begin(cfg, scope, false)?
+    defer store.pg_close(move c)
+    let _ = store.pg_run(mut c, "INSERT INTO search_cache (scope_key, cache_key, value, expires_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (scope_key, cache_key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at", [store.pt(scope.key()), store.pt(key), store.pt(value), store.pu(now + ttl)])?
+    store.pg_commit(mut c)?
+    true
+}
+
+pub fn pgc_delete(cfg: store.PgConfig, key: str) -> bool needs { store.PgHost } fails { store.StoreError } {
+    let .Some(scope) = pgc_scope(key) else { return false }
+    let c = store.pg_begin(cfg, scope, false)?
+    defer store.pg_close(move c)
+    let n = store.pg_run(mut c, "DELETE FROM search_cache WHERE scope_key = ?1 AND cache_key = ?2", [store.pt(scope.key()), store.pt(key)])?
+    store.pg_commit(mut c)?
+    n > 0
+}
+
+pub fn pgc_invalidate(cfg: store.PgConfig, prefix: str, needle: str) -> u64 needs { store.PgHost } fails { store.StoreError } {
+    let .Some(scope) = pgc_scope(prefix) else { return 0 }
+    let c = store.pg_begin(cfg, scope, false)?
+    defer store.pg_close(move c)
+    let n = store.pg_run(mut c, "DELETE FROM search_cache WHERE scope_key = ?1 AND starts_with(cache_key, ?2) AND (?3 = '' OR position(?3 in cache_key) > 0)", [store.pt(scope.key()), store.pt(prefix), store.pt(needle)])?
+    store.pg_commit(mut c)?
+    n.to_u64()
+}
+
+/// Postgres cache layer. Errors never propagate: they count and report a miss-equivalent.
+pub layer CacheStore.Pg(move cfg: store.PgConfig): CacheStore needs { store.PgHost } {
+    let counters: CacheCounters = CacheCounters.new()
+
+    fn get(key: str, now: u64) -> CacheGet {
+        let r = try { pgc_get(cfg, key, now)? }
+        match r {
+            .Ok(CacheGet.Hit(v)) => { CacheCounters.bump(counters.hits); CacheGet.Hit(v) }
+            .Ok(CacheGet.Miss) => { CacheCounters.bump(counters.misses); CacheGet.Miss }
+            _ => { CacheCounters.bump(counters.errors); CacheGet.Error }
+        }
+    }
+    fn set(key: str, value: str, ttl: u64, now: u64) -> bool {
+        let r = try { pgc_set(cfg, key, value, ttl, now)? }
+        match r {
+            .Ok(ok) => ok
+            .Err(_) => { CacheCounters.bump(counters.errors); false }
+        }
+    }
+    fn delete(key: str) -> bool {
+        let r = try { pgc_delete(cfg, key)? }
+        match r {
+            .Ok(ok) => ok
+            .Err(_) => { CacheCounters.bump(counters.errors); false }
+        }
+    }
+    fn invalidate(prefix: str, needle: str) -> u64 {
+        let r = try { pgc_invalidate(cfg, prefix, needle)? }
+        match r {
+            .Ok(n) => n
+            .Err(_) => { CacheCounters.bump(counters.errors); 0 }
+        }
+    }
+    fn stats() -> CacheStats { counters.snapshot() }
+}

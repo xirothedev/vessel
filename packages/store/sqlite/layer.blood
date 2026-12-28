@@ -15,7 +15,7 @@ pub fn fault_of(n: u64) -> Fault {
 pub fn sqlite_capabilities() -> Capabilities {
     Capabilities {
         backend: "sqlite", schema_version: LATEST_MIGRATION, lexical: "fts5_bm25",
-        row_level_security: false, immutable_triggers: true, concurrent_writers: false,
+        row_level_security: false, immutable_triggers: true, concurrent_writers: false, pre_migration_backup: true,
     }
 }
 

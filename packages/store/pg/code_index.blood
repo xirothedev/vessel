@@ -1,0 +1,147 @@
+namespace store
+
+priv fn pg_head_of(content: str) -> str {
+    content[0..content.floor_char_boundary(std.num.min(400, content.len()))].clone()
+}
+
+priv fn pg_skipped(f: CodeFileInput) -> Option<str> {
+    match ingest.classify_file(f.path, f.size, f.has_nul, pg_head_of(f.content)) {
+        .Some(u) => .Some(u.reason())
+        .None => .None
+    }
+}
+
+priv fn pg_insert_symbols(mut c: pg.Conn, scope: core.TenantScope, index_id: i64, file_id: i64, language: str, f: CodeFileInput) -> Map<str, i64> needs { PgHost } fails { StoreError } {
+    let ids: Map<str, i64> = Map.new()
+    for s in f.symbols {
+        let p = pg_scope_params(scope)
+        let vals = [
+            pi(index_id), pi(file_id), pt(s.name), pt(s.qualified_name), pt(s.kind), pu(s.start_line), pu(s.end_line),
+            pot(s.signature), pb(s.exported), pt(language), pt(symbol_fingerprint(s)),
+        ]
+        for v in vals { p.push(v.clone()) }
+        let id = pg_insert(mut c, "INSERT INTO code_symbols (tenant_id, visibility, scope_key, code_index_id, file_id, name, qualified_name, kind, start_line, end_line, signature, exported, language, fingerprint) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)", p)?
+        ids.insert(s.qualified_name.clone(), id)
+    }
+    ids
+}
+
+priv fn pg_insert_references(mut c: pg.Conn, scope: core.TenantScope, index_id: i64, file_id: i64, f: CodeFileInput, ids: Map<str, i64>) needs { PgHost } fails { StoreError } {
+    for r in f.references {
+        let p = pg_scope_params(scope)
+        let enclosing: Option<i64> = match r.enclosing.clone() {
+            .Some(q) => ids.lookup(q)
+            .None => .None
+        }
+        let vals = [pi(index_id), pi(file_id), poi(ids.lookup(r.target_key.clone())), poi(enclosing), pu(r.line), pt(r.ref_kind), pt(r.target_key), pt(r.resolution)]
+        for v in vals { p.push(v.clone()) }
+        let _ = pg_run(mut c, "INSERT INTO code_references (tenant_id, visibility, scope_key, code_index_id, file_id, symbol_id, enclosing_symbol_id, line, ref_kind, target_key, resolution) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+    }
+}
+
+/// Commit the code index of a snapshot in one transaction. Indexable files bind to the snapshot's
+/// `source_code` documents; skipped files are listed with their reason. Immutable once committed.
+pub fn pg_commit_code_index(cfg: PgConfig, scope: core.TenantScope, input: CodeIndexInput) -> i64 needs { PgHost } fails { StoreError } {
+    if input.resolved_commit.len() < 7 { fail StoreError.Conflict { detail: "a code index needs the resolved commit" } }
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let .Some(owner) = pg_owner(mut c, "snapshots", input.snapshot_id)? else { fail StoreError.NotFound { what: "snapshot ${input.snapshot_id}" } }
+    guard_owner(scope, owner, "snapshot ${input.snapshot_id}")?
+    let reasons: Vec<Option<str>> = [pg_skipped(f) for f in input.files]
+    let skipped_count = [r.clone() for r in reasons if r.is_some()].len()
+    let p = pg_scope_params(scope)
+    let vals = [
+        pi(input.snapshot_id), poi(input.source_id), pt(input.repo_locator), pt(input.resolved_commit), pt(input.indexer_version),
+        pt(input.grammar_version), pt(input.parser_version), pu(input.files.len() - skipped_count), pu(skipped_count),
+    ]
+    for v in vals { p.push(v.clone()) }
+    let index_id = pg_insert(mut c, "INSERT INTO code_indexes (tenant_id, visibility, scope_key, snapshot_id, source_id, repo_locator, resolved_commit, indexer_version, grammar_version, parser_version, indexed_files, unindexed_files) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)", p)?
+    for k in 0..input.files.len() {
+        let f = input.files[k].clone()
+        let language = ingest.language_of(f.path)
+        let doc: Option<(i64, str)> = if reasons[k].is_none() {
+            let rs = pg_query(mut c, "SELECT d.id, d.content_hash FROM snapshot_documents sd JOIN documents d ON d.id = sd.document_id WHERE sd.snapshot_id = ?1 AND d.url_or_path = ?2 AND d.page_kind = 'source_code'", [pi(input.snapshot_id), pt(f.path)])?
+            if rs.len() == 0 { fail StoreError.Conflict { detail: "indexable file ${f.path} has no source_code document in the snapshot" } }
+            .Some((pcell_i64(rs, 0, 0), pcell_str(rs, 0, 1)))
+        } else { .None }
+        let hash = match doc.clone() {
+            .Some(d) => d.1.clone()
+            .None => ingest.content_hash(f.content)
+        }
+        let fp = pg_scope_params(scope)
+        let doc_id: Option<i64> = match doc { .Some(d) => .Some(d.0), .None => .None }
+        let lines = f.content.split("\n").len()
+        let fvals = [pi(index_id), pt(f.path), pt(language), pt(hash), poi(doc_id), pu(f.size), pu(lines), pb(reasons[k].is_none()), pot(reasons[k].clone()), pt(input.resolved_commit)]
+        for v in fvals { fp.push(v.clone()) }
+        let file_id = pg_insert(mut c, "INSERT INTO code_files (tenant_id, visibility, scope_key, code_index_id, path, language, content_hash, document_id, bytes, lines, indexable, unindexed_reason, commit_sha) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)", fp)?
+        let ids = pg_insert_symbols(mut c, scope, index_id, file_id, language, f)?
+        pg_insert_references(mut c, scope, index_id, file_id, f, ids)?
+    }
+    pg_commit(mut c)?
+    index_id
+}
+
+pub fn pg_code_stamp(cfg: PgConfig, scope: core.TenantScope, snapshot_id: i64) -> Option<CodeIndexStamp> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    pg_guard_ref(mut c, scope, "snapshots", snapshot_id)?
+    let rs = pg_query(mut c, "SELECT i.id, i.resolved_commit, i.indexer_version, i.grammar_version, s.chunker_version FROM code_indexes i JOIN snapshots s ON s.id = i.snapshot_id WHERE i.snapshot_id = ?1", [pi(snapshot_id)])?
+    if rs.len() == 0 { return .None }
+    let files = pg_query(mut c, "SELECT path, content_hash FROM code_files WHERE code_index_id = ?1 AND indexable = 1 ORDER BY path", [pi(pcell_i64(rs, 0, 0))])?
+    .Some(CodeIndexStamp {
+        resolved_commit: pcell_str(rs, 0, 1), indexer_version: pcell_str(rs, 0, 2), grammar_version: pcell_str(rs, 0, 3),
+        chunker_version: pcell_i64(rs, 0, 4).to_u64(),
+        file_hashes: ["${pcell_str(files, k, 0)}\t${pcell_str(files, k, 1)}" for k in 0..files.len()],
+    })
+}
+
+pub fn pg_unindexed_files(cfg: PgConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<UnindexedFile> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    pg_guard_ref(mut c, scope, "snapshots", snapshot_id)?
+    let rs = pg_query(mut c, "SELECT f.path, f.unindexed_reason, f.bytes FROM code_files f JOIN code_indexes i ON i.id = f.code_index_id WHERE i.snapshot_id = ?1 AND f.indexable = 0 ORDER BY f.path", [pi(snapshot_id)])?
+    [UnindexedFile { path: pcell_str(rs, k, 0), reason: pcell_str(rs, k, 1), bytes: pcell_i64(rs, k, 2).to_u64() } for k in 0..rs.len()]
+}
+
+priv fn pg_hashes_of(mut c: pg.Conn, snapshot_id: i64) -> Map<str, str> needs { PgHost } fails { StoreError } {
+    let rs = pg_query(mut c, "SELECT f.path, f.content_hash FROM code_files f JOIN code_indexes i ON i.id = f.code_index_id WHERE i.snapshot_id = ?1 AND f.indexable = 1", [pi(snapshot_id)])?
+    let m: Map<str, str> = Map.new()
+    for k in 0..rs.len() { m.insert(pcell_str(rs, k, 0), pcell_str(rs, k, 1)) }
+    m
+}
+
+priv fn pg_symbols_of(mut c: pg.Conn, snapshot_id: i64, paths: Set<str>) -> Vec<SymbolFact> needs { PgHost } fails { StoreError } {
+    let rs = pg_query(mut c, "SELECT f.path, s.qualified_name, s.kind, s.fingerprint FROM code_symbols s JOIN code_files f ON f.id = s.file_id JOIN code_indexes i ON i.id = s.code_index_id WHERE i.snapshot_id = ?1 ORDER BY f.path, s.qualified_name, s.id", [pi(snapshot_id)])?
+    [SymbolFact { path: pcell_str(rs, k, 0), qualified_name: pcell_str(rs, k, 1), kind: pcell_str(rs, k, 2), fingerprint: pcell_str(rs, k, 3) } for k in 0..rs.len() if paths.contains(pcell_str(rs, k, 0))]
+}
+
+/// File and symbol facts that differ between two indexed snapshots. The diff itself is derived by the
+/// caller on demand from these and the snapshot content; nothing diff-shaped is stored.
+pub fn pg_diff_inputs(cfg: PgConfig, scope: core.TenantScope, from: i64, to: i64) -> DiffInputs needs { PgHost } fails { StoreError } {
+    let a = pg_code_stamp(cfg, scope, from)?
+    let b = pg_code_stamp(cfg, scope, to)?
+    let .Some(fs) = a else { fail StoreError.NotFound { what: "code index of snapshot $from" } }
+    let .Some(ts) = b else { fail StoreError.NotFound { what: "code index of snapshot $to" } }
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let before = pg_hashes_of(mut c, from)?
+    let after = pg_hashes_of(mut c, to)?
+    let paths: Vec<str> = []
+    for p in before.keys_view() { paths.push(p.clone()) }
+    for p in after.keys_view() { if !before.contains(p.clone()) { paths.push(p.clone()) } }
+    paths.sort()
+    let files: Vec<FileChange> = []
+    let changed: Set<str> = Set.new()
+    for p in paths {
+        let x = before.lookup(p.clone())
+        let y = after.lookup(p.clone())
+        if x == y { continue }
+        let kind = if x.is_none() { "added" } else if y.is_none() { "removed" } else { "modified" }
+        files.push(FileChange { path: p.clone(), change: kind, from_hash: x, to_hash: y })
+        changed.insert(p.clone())
+    }
+    DiffInputs {
+        from_commit: fs.resolved_commit, to_commit: ts.resolved_commit, files,
+        from_symbols: pg_symbols_of(mut c, from, changed)?, to_symbols: pg_symbols_of(mut c, to, changed)?,
+    }
+}

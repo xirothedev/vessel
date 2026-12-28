@@ -1,0 +1,113 @@
+namespace store
+
+pub fn pg_capabilities() -> Capabilities {
+    Capabilities {
+        backend: "postgres", schema_version: LATEST_MIGRATION, lexical: "ts_rank_cd+pg_trgm",
+        row_level_security: true, immutable_triggers: true, concurrent_writers: true, pre_migration_backup: false,
+    }
+}
+
+priv fn pg_known_table(table: str) -> Table fails { StoreError } {
+    let .Some(tb) = table_named(table) else { fail StoreError.NotFound { what: "table $table" } }
+    tb
+}
+
+/// Row count of a table as the operator (public) scope sees it. Row-level security is forced on
+/// tenant-owned tables, so private tenant rows are not counted: no connection can see every scope
+/// at once, by design.
+pub fn pg_count_rows(cfg: PgConfig, table: str) -> u64 needs { PgHost } fails { StoreError } {
+    let tb = pg_known_table(table)?
+    let c = pg_open_read(cfg, core.TenantScope.Public)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT count(*) FROM ${tb.name}", [])?
+    pcell_i64(rs, 0, 0).to_u64()
+}
+
+/// Try a raw mutation inside a transaction that is always rolled back.
+pub fn pg_bypass_mutation(cfg: PgConfig, table: str, m: Mutation) -> bool needs { PgHost } fails { StoreError } {
+    let tb = pg_known_table(table)?
+    let col = if tb.has_id { "id" } else { "version" }
+    let sql = match m {
+        Mutation.Update => "UPDATE ${tb.name} SET $col = $col"
+        Mutation.Delete => "DELETE FROM ${tb.name}"
+    }
+    let c = pg_begin(cfg, core.TenantScope.Public, false)?
+    defer pg_close(move c)
+    let accepted = (try pg_exec(mut c, sql)).is_ok()
+    accepted
+}
+
+pub fn pg_health(cfg: PgConfig) -> bool needs { PgHost } {
+    let r = try {
+        let c = pg_open(cfg.url, cfg.schema)?
+        defer pg_close(move c)
+        let rs = pg_query(mut c, "SELECT 1", [])?
+        pcell_i64(rs, 0, 0) == 1
+    }
+    match r {
+        .Ok(ok) => ok
+        .Err(_) => false
+    }
+}
+
+/// The Postgres storage backend (hosted default): shared public rows and tenant-scoped private rows,
+/// row-level security as defense in depth, `SKIP LOCKED` queue claims.
+pub layer Store.Pg(move cfg: PgConfig): Store needs { PgHost } {
+    let fault: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+
+    fn capabilities() -> Capabilities { pg_capabilities() }
+    fn health() -> bool { pg_health(cfg) }
+    fn migrations() -> Vec<Migration> { pg_migrations() }
+    fn applied() -> Vec<AppliedMigration> fails { StoreError } { pg_applied(cfg)? }
+    fn migrate(known: Vec<Migration>) -> MigrateReport fails { StoreError } { pg_migrate(cfg, known)? }
+    fn inject(f: Fault) { fault.store(fault_code(f), .SeqCst) }
+
+    fn put_tenant(scope: core.TenantScope, tenant_key: str, display_name: str) fails { StoreError } { pg_put_tenant(cfg, scope, tenant_key, display_name)? }
+    fn put_library(scope: core.TenantScope, input: LibraryInput) -> i64 fails { StoreError } { pg_put_library(cfg, scope, input)? }
+    fn find_library(scope: core.TenantScope, canonical_id: str) -> Option<LibraryRow> fails { StoreError } { pg_find_library(cfg, scope, canonical_id)? }
+    fn put_source(scope: core.TenantScope, input: SourceInput) -> i64 fails { StoreError } { pg_put_source(cfg, scope, input)? }
+    fn put_version(scope: core.TenantScope, input: VersionInput) -> i64 fails { StoreError } { pg_put_version(cfg, scope, input)? }
+    fn put_relation(scope: core.TenantScope, input: RelationInput) -> i64 fails { StoreError } { pg_put_relation(cfg, scope, input)? }
+
+    fn append_alias_revision(scope: core.TenantScope, change: AliasChange) -> resolver.AliasRevision fails { StoreError } { pg_append_alias_revision(cfg, scope, change)? }
+    fn alias_history(scope: core.TenantScope, alias: str) -> Vec<resolver.AliasRevision> fails { StoreError } { pg_alias_history(cfg, scope, alias)? }
+    fn alias_rows(scope: core.TenantScope) -> Vec<resolver.AliasEntry> fails { StoreError } { pg_alias_rows(cfg, scope)? }
+
+    fn commit_snapshot(scope: core.TenantScope, input: SnapshotInput) -> SnapshotReceipt fails { StoreError } {
+        pg_commit_snapshot(cfg, scope, input, fault_of(fault.load(.SeqCst)))?
+    }
+    fn activate_snapshot(scope: core.TenantScope, snapshot_id: i64, operator: bool) -> Activation fails { StoreError } {
+        pg_activate_snapshot(cfg, scope, snapshot_id, operator, fault_of(fault.load(.SeqCst)))?
+    }
+    fn active_snapshot(scope: core.TenantScope, library_id: i64, version_id: i64) -> Option<i64> fails { StoreError } { pg_active_snapshot(cfg, scope, library_id, version_id)? }
+    fn snapshot_chunks(scope: core.TenantScope, snapshot_id: i64) -> Vec<ChunkRow> fails { StoreError } { pg_snapshot_chunks(cfg, scope, snapshot_id)? }
+
+    fn search_chunks(query: SearchQuery) -> Vec<Candidate> fails { StoreError } { pg_search_chunks(cfg, query)? }
+    fn active_snapshot_ids(query: SearchQuery) -> Vec<i64> fails { StoreError } { pg_active_ids(cfg, query)? }
+    fn describe_pairs(scope: core.TenantScope, pairs: Vec<i64>, text: str) -> Vec<Candidate> fails { StoreError } { pg_describe_pairs(cfg, scope, pairs, text)? }
+    fn put_embedding(scope: core.TenantScope, input: EmbeddingInput) -> i64 fails { StoreError } { pg_put_embedding(cfg, scope, input)? }
+    fn vector_candidates(query: SearchQuery, model_revision: str, vector: Vec<f64>, limit: u64) -> Vec<VectorCandidate> fails { StoreError } { pg_vector_candidates(cfg, query, model_revision, vector, limit)? }
+    fn enqueue_embedding(scope: core.TenantScope, chunk_id: i64, model_revision: str) -> bool fails { StoreError } { pg_enqueue_embedding(cfg, scope, chunk_id, model_revision)? }
+    fn pending_embeddings(scope: core.TenantScope, model_revision: str, limit: u64) -> Vec<PendingEmbedding> fails { StoreError } { pg_pending_embeddings(cfg, scope, model_revision, limit)? }
+    fn rebuild_derived() fails { StoreError } { pg_rebuild_derived(cfg)? }
+
+    fn dependents(query: DependentQuery) -> DependentPage fails { StoreError } { pg_dependents(cfg, query)? }
+
+    fn commit_code_index(scope: core.TenantScope, input: CodeIndexInput) -> i64 fails { StoreError } { pg_commit_code_index(cfg, scope, input)? }
+    fn code_index_stamp(scope: core.TenantScope, snapshot_id: i64) -> Option<CodeIndexStamp> fails { StoreError } { pg_code_stamp(cfg, scope, snapshot_id)? }
+    fn unindexed_files(scope: core.TenantScope, snapshot_id: i64) -> Vec<UnindexedFile> fails { StoreError } { pg_unindexed_files(cfg, scope, snapshot_id)? }
+    fn diff_inputs(scope: core.TenantScope, from_snapshot: i64, to_snapshot: i64) -> DiffInputs fails { StoreError } { pg_diff_inputs(cfg, scope, from_snapshot, to_snapshot)? }
+
+    fn enqueue_job(scope: core.TenantScope, input: JobInput) -> Enqueued fails { StoreError } { pg_enqueue_job(cfg, scope, input)? }
+    fn claim_job(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64) -> Option<JobRow> fails { StoreError } { pg_claim_job(cfg, scope, owner, lease_seconds, now)? }
+    fn heartbeat_job(scope: core.TenantScope, id: i64, owner: str, lease_seconds: u64, now: u64) -> Heartbeat fails { StoreError } { pg_heartbeat_job(cfg, scope, id, owner, lease_seconds, now)? }
+    fn finish_job(scope: core.TenantScope, id: i64, owner: str, error: Option<str>, retryable: bool, now: u64) -> str fails { StoreError } { pg_finish_job(cfg, scope, id, owner, error, retryable, now)? }
+    fn cancel_job(scope: core.TenantScope, id: i64, reason: str) -> str fails { StoreError } { pg_cancel_job(cfg, scope, id, reason)? }
+    fn get_job(scope: core.TenantScope, id: i64) -> Option<JobRow> fails { StoreError } { pg_get_job(cfg, scope, id)? }
+    fn job_attempts(scope: core.TenantScope, id: i64) -> Vec<JobAttempt> fails { StoreError } { pg_job_attempts(cfg, scope, id)? }
+
+    fn put_credential(scope: core.TenantScope, input: CredentialInput) -> i64 fails { StoreError } { pg_put_credential(cfg, scope, input)? }
+
+    fn count_rows(table: str) -> u64 fails { StoreError } { pg_count_rows(cfg, table)? }
+    fn bypass_mutation_accepted(table: str, mutation: Mutation) -> bool { pg_bypass_mutation(cfg, table, mutation) ?? false }
+}

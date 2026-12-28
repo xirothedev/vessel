@@ -1,0 +1,77 @@
+namespace store
+
+/// Run one raw statement as the application role with only the RLS context set, so no application
+/// filter applies. The transaction is never committed. Returns the affected row count, or the first
+/// cell of a SELECT.
+priv fn ctx_run(cfg: PgConfig, scope_key: str, tenant: str, sql: str) -> i64 needs { PgHost } fails { StoreError } {
+    let c = pg_open(cfg.url, cfg.schema)?
+    defer pg_close(move c)
+    pg_exec(mut c, "BEGIN")?
+    if !scope_key.is_empty() {
+        let _ = pg_query(mut c, "SELECT set_config('vessel.scope_key', ?1, true), set_config('vessel.tenant_id', ?2, true)", [pt(scope_key), pt(tenant)])?
+    }
+    if sql.starts_with("SELECT") { pcell_i64(pg_query(mut c, sql, [])?, 0, 0) } else { pg_run(mut c, sql, [])? }
+}
+
+priv fn put_raw(scope_key: str, tenant: str, vis: str, canonical: str) -> str {
+    let t = if tenant.is_empty() { "NULL" } else { "'$tenant'" }
+    "INSERT INTO libraries (tenant_id, visibility, scope_key, canonical_id, ecosystem, package_name) VALUES ($t, '$vis', '$scope_key', '$canonical', 'npm', 'x')"
+}
+
+test "postgres row-level security isolates tenants even without the application filter" {
+    provide { std.sys.Host } {
+        let .Some(f) = pg_fixture("rls")? else { return }
+        defer pg_fixture_drop(f)
+        if !f.has_app_role {
+            pg_skip("rls role checks (VESSEL_TEST_PG_APP_URL)")
+            return
+        }
+        provide { Store.Pg(move f.cfg.clone()) } {
+            let _ = Store.migrate(Store.migrations())?
+            let ps = core.TenantScope.Public
+            Store.put_tenant(ps, "a", "A")?
+            Store.put_tenant(ps, "b", "B")?
+            let _ = Store.put_library(ps, lib_input("/pub/one", "one"))?
+            let _ = Store.put_library(tenant("a"), lib_input("/a/one", "a1"))?
+            let _ = Store.put_library(tenant("a"), lib_input("/a/two", "a2"))?
+            let _ = Store.put_library(tenant("b"), lib_input("/b/one", "b1"))?
+        }
+        let cfg = f.cfg.clone()
+        // The application role is neither superuser nor BYPASSRLS nor the table owner, and the tenant
+        // tables force row-level security.
+        let role = "SELECT count(*) FROM pg_roles WHERE rolname = current_user AND NOT rolsuper AND NOT rolbypassrls"
+        assert ctx_run(cfg, "public", "", role)? == 1
+        assert ctx_run(cfg, "public", "", "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema() AND tableowner = current_user")? == 0
+        assert ctx_run(cfg, "public", "", "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'r' AND c.relrowsecurity AND c.relforcerowsecurity")? > 25
+
+        // Public context sees public rows only, never a tenant's.
+        assert ctx_run(cfg, "public", "", "SELECT count(*) FROM libraries")? == 1
+        assert ctx_run(cfg, "public", "", "SELECT count(*) FROM libraries WHERE scope_key <> 'public'")? == 0
+        assert ctx_run(cfg, "public", "", put_raw("public", "", "public", "/pub/two"))? == 1
+        // Tenant a sees public plus its own rows, and nothing of b's.
+        assert ctx_run(cfg, "t:a", "a", "SELECT count(*) FROM libraries")? == 3
+        assert ctx_run(cfg, "t:a", "a", "SELECT count(*) FROM libraries WHERE canonical_id = '/b/one' OR scope_key = 't:b'")? == 0
+        // Tenant a cannot write public rows, b's rows, or rows whose tenant column lies.
+        assert (try ctx_run(cfg, "t:a", "a", put_raw("public", "", "public", "/forged/public"))).is_err()
+        assert (try ctx_run(cfg, "t:a", "a", put_raw("t:b", "b", "private", "/forged/b"))).is_err()
+        assert (try ctx_run(cfg, "t:a", "a", put_raw("t:a", "b", "private", "/forged/mixed"))).is_err()
+        assert ctx_run(cfg, "t:a", "a", put_raw("t:a", "a", "private", "/a/three"))? == 1
+        // UPDATE and DELETE reach only the session's own rows.
+        assert ctx_run(cfg, "t:a", "a", "UPDATE libraries SET display_name = 'touched'")? == 2
+        assert ctx_run(cfg, "t:a", "a", "DELETE FROM libraries")? == 2
+        assert ctx_run(cfg, "t:b", "b", "DELETE FROM libraries WHERE canonical_id LIKE '/a/%' OR canonical_id LIKE '/pub/%'")? == 0
+        assert ctx_run(cfg, "t:b", "b", "UPDATE libraries SET display_name = 'x' WHERE canonical_id <> '/b/one'")? == 0
+        // Public scope cannot touch tenant rows either.
+        assert ctx_run(cfg, "public", "", "DELETE FROM libraries WHERE scope_key <> 'public'")? == 0
+        // No context at all: public rows are readable, nothing is writable.
+        assert ctx_run(cfg, "", "", "SELECT count(*) FROM libraries")? == 1
+        assert (try ctx_run(cfg, "", "", put_raw("public", "", "public", "/no/context"))).is_err()
+        assert ctx_run(cfg, "", "", "UPDATE libraries SET display_name = 'x'")? == 0
+        // The shared tenants table is writable only from the operator scope.
+        assert (try ctx_run(cfg, "t:a", "a", "INSERT INTO tenants (tenant_key, status) VALUES ('evil', 'active')")).is_err()
+        // The application never changed the committed data.
+        provide { Store.Pg(move f.cfg.clone()) } {
+            assert Store.find_library(tenant("a"), "/a/one")?.is_some() && Store.find_library(tenant("b"), "/a/one")?.is_none()
+        }
+    }
+}

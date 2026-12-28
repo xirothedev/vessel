@@ -26,3 +26,6 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Lease**: A worker's time-bounded claim on a queued job, extended by heartbeats and reclaimed as a new attempt when it expires.
 - **Coalescing key**: The key that makes repeated requests for the same live work one job.
 - **Embedding pending marker**: An idempotent record that a chunk's content still needs an embedding for one model revision.
+- **Row-level security context**: The per-transaction scope key and tenant ID a Postgres session sets so database policies confine every statement to public rows plus that scope's own rows, even without the application filter.
+- **Application role**: The non-owner, non-bypass database role Store operations connect as; the owner role runs migrations, index rebuilds, and dumps.
+- **Operator hook**: An operator-configured command (managed snapshot, point-in-time marker) that reports unsupported until configured instead of silently succeeding.

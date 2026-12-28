@@ -16,3 +16,5 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Scope key (cache)**: See core; every cache key starts with it so invalidation by tenant is a prefix match.
 - **BM25 fallback**: Returning the lexical order unchanged when no usable vector list exists or its model revision is stale.
 - **Retrieval page**: One cursor window over the cached, fully ranked result list of a query.
+- **Cache provider**: A networked cache layer (Redis/Valkey or Postgres-backed) behind the cache-store contract; backend errors degrade to database reads and never raise.
+- **Scoped invalidation**: Removing cache entries by tenant-scope prefix, optionally narrowed to one snapshot, without touching other tenants' entries.

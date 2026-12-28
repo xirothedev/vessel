@@ -23,6 +23,8 @@ pub enum StoreError {
     Injected { point: str }
     /// A backup or database file failed its integrity or structure check.
     Corrupt { detail: str }
+    /// The backend has no such capability configured, so the call never silently succeeds.
+    Unsupported { feature: str }
     /// Backend failure with a sanitized message (never secrets or row contents).
     Backend { detail: str }
 }
@@ -40,6 +42,7 @@ pub fn StoreError.code(e: StoreError) -> str {
         StoreError.ReadOnly => "read_only"
         StoreError.Injected { .. } => "injected_fault"
         StoreError.Corrupt { .. } => "corrupt"
+        StoreError.Unsupported { .. } => "unsupported"
         StoreError.Backend { .. } => "backend"
     }
 }
@@ -49,4 +52,5 @@ test "store error codes are stable" {
     assert StoreError.ChecksumMismatch { version: 1 }.code() == "migration_checksum_mismatch"
     assert StoreError.TenantViolation { detail: "x" }.code() == "tenant_violation"
     assert StoreError.ReadOnly.code() == "read_only"
+    assert StoreError.Unsupported { feature: "pitr" }.code() == "unsupported"
 }

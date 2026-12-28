@@ -1,0 +1,104 @@
+namespace search
+
+/// Redis or Valkey cache configuration. `url` is a `redis://` URL from the environment or a secret
+/// store (never logged); `key_prefix` prefixes every key so several Vessel deployments can share one server.
+pub struct RedisCacheConfig {
+    pub url: str
+    pub key_prefix: str
+}
+
+priv fn rc_key(cfg: RedisCacheConfig, key: str) -> str {
+    "${cfg.key_prefix}$key"
+}
+
+/// Escape glob metacharacters so a scope prefix matches literally in `SCAN MATCH`.
+priv fn rc_glob_escape(s: str) -> str {
+    s.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?").replace("[", "\\[").replace("]", "\\]")
+}
+
+priv fn rc_connect(cfg: RedisCacheConfig) -> redis.Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { redis.Error } {
+    redis.Client.connect_url(cfg.url)?
+}
+
+/// TTL is enforced by the server (`SET .. EX`), so the `now` the caller passes is not consulted.
+pub fn rc_get(cfg: RedisCacheConfig, key: str) -> CacheGet needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { redis.Error } {
+    if scope_of_key(key).is_none() { return CacheGet.Error }
+    let c = rc_connect(cfg)?
+    defer c.close()
+    match c.get_str(rc_key(cfg, key))? {
+        .Some(v) => CacheGet.Hit(v)
+        .None => CacheGet.Miss
+    }
+}
+
+pub fn rc_set(cfg: RedisCacheConfig, key: str, value: str, ttl: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { redis.Error } {
+    if scope_of_key(key).is_none() || ttl == 0 { return false }
+    let c = rc_connect(cfg)?
+    defer c.close()
+    c.set_ex(rc_key(cfg, key), value, ttl)?
+    true
+}
+
+pub fn rc_delete(cfg: RedisCacheConfig, key: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { redis.Error } {
+    if scope_of_key(key).is_none() { return false }
+    let c = rc_connect(cfg)?
+    defer c.close()
+    c.del(rc_key(cfg, key))? > 0
+}
+
+/// Scan the scope's keys and delete those containing `needle`. `SCAN` walks the keyspace in bounded
+/// steps, so it never blocks the server the way `KEYS` would.
+pub fn rc_invalidate(cfg: RedisCacheConfig, prefix: str, needle: str) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { redis.Error } {
+    if scope_of_key(prefix).is_none() { return 0 }
+    let c = rc_connect(cfg)?
+    defer c.close()
+    let pattern = "${rc_glob_escape(cfg.key_prefix)}${rc_glob_escape(prefix)}*"
+    let removed: u64 = 0
+    let pat: Option<str> = .Some(pattern)
+    loop (cursor: u64 = 0) {
+        let page = c.scan(cursor, pat, .Some(200))?
+        for k in page.keys {
+            if needle.is_empty() || k.contains(needle) {
+                if c.del(k)? > 0 { removed += 1 }
+            }
+        }
+        if page.cursor == 0 { break }
+        continue(page.cursor)
+    }
+    removed
+}
+
+pub layer CacheStore.Redis(move cfg: RedisCacheConfig): CacheStore needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let counters: CacheCounters = CacheCounters.new()
+
+    fn get(key: str, now: u64) -> CacheGet {
+        let r = try { rc_get(cfg, key)? }
+        match r {
+            .Ok(CacheGet.Hit(v)) => { CacheCounters.bump(counters.hits); CacheGet.Hit(v) }
+            .Ok(CacheGet.Miss) => { CacheCounters.bump(counters.misses); CacheGet.Miss }
+            _ => { CacheCounters.bump(counters.errors); CacheGet.Error }
+        }
+    }
+    fn set(key: str, value: str, ttl: u64, now: u64) -> bool {
+        let r = try { rc_set(cfg, key, value, ttl)? }
+        match r {
+            .Ok(ok) => ok
+            .Err(_) => { CacheCounters.bump(counters.errors); false }
+        }
+    }
+    fn delete(key: str) -> bool {
+        let r = try { rc_delete(cfg, key)? }
+        match r {
+            .Ok(ok) => ok
+            .Err(_) => { CacheCounters.bump(counters.errors); false }
+        }
+    }
+    fn invalidate(prefix: str, needle: str) -> u64 {
+        let r = try { rc_invalidate(cfg, prefix, needle)? }
+        match r {
+            .Ok(n) => n
+            .Err(_) => { CacheCounters.bump(counters.errors); 0 }
+        }
+    }
+    fn stats() -> CacheStats { counters.snapshot() }
+}

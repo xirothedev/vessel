@@ -12,6 +12,9 @@ pub struct Capabilities {
     /// Database-enforced immutability of committed rows (triggers or policies).
     pub immutable_triggers: bool
     pub concurrent_writers: bool
+    /// `migrate` snapshots a migrated database first (SQLite copies the file). Postgres leaves the
+    /// pre-migration restore point to the operator (logical dump or managed snapshot, see `Backup.Pg`).
+    pub pre_migration_backup: bool
 }
 
 pub struct LibraryInput {

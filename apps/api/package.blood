@@ -5,10 +5,10 @@ Package {
     entry: "vessel_api.main"
     deps: [
         Dep { name: "core" }
-        Dep { name: "store", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
+        Dep { name: "store", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
         Dep { name: "ingest" }
         Dep { name: "resolver" }
-        Dep { name: "search", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
+        Dep { name: "search", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
         Dep { name: "codemod" }
     ]
 }

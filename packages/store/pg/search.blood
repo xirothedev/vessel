@@ -1,0 +1,148 @@
+namespace store
+
+/// Postgres retrieval. Same contract as SQLite's: filters run in SQL before ranking, the pool is
+/// bounded, ties break by `snapshot << 32 | chunk` pair. Ranking is `ts_rank_cd` (normalized to
+/// `rank / (rank + 1)`), scaled to the integer `bm25_milli` the shared ranker consumes.
+priv fn pg_bind(mut params: Vec<pg.Param>, v: str) -> str {
+    params.push(pt(v.replace("\u{1f}", " ")))
+    "?${params.len()}"
+}
+
+priv fn pg_bind_list(mut params: Vec<pg.Param>, vals: Vec<str>) -> str {
+    let marks: Vec<str> = []
+    for v in vals { marks.push(pg_bind(mut params, v)) }
+    std.text.join(marks, ", ")
+}
+
+/// Conditions on the active pointer, library, version and snapshot (`keys` is the bound scope-key list).
+priv fn pg_snapshot_conditions(q: SearchQuery, keys: str, mut params: Vec<pg.Param>) -> Vec<str> fails { StoreError } {
+    let out: Vec<str> = [
+        "a.scope_key IN ($keys)",
+        "NOT (a.scope_key = 'public' AND EXISTS (SELECT 1 FROM active_snapshots a3 WHERE a3.library_id = a.library_id AND a3.version_id = a.version_id AND a3.scope_key <> 'public' AND a3.scope_key IN ($keys)))",
+    ]
+    if q.library_ids.len() > 0 {
+        let ids: Vec<str> = []
+        for id in q.library_ids { ids.push(canonical_or_fail(id)?) }
+        out.push("l.canonical_id IN (${pg_bind_list(mut params, ids)})")
+    }
+    match q.version {
+        .Some(v) => out.push("v.normalized_version = ${pg_bind(mut params, core.normalize_version(v))}")
+        .None => out.push("a.version_id = (SELECT a2.version_id FROM active_snapshots a2 JOIN library_versions v2 ON v2.id = a2.version_id WHERE a2.library_id = a.library_id AND a2.scope_key = a.scope_key ORDER BY v2.release_date DESC NULLS LAST, a2.version_id DESC LIMIT 1)")
+    }
+    if q.source is .Some(x) { out.push("s.source_set_key = ${pg_bind(mut params, x)}") }
+    if q.ecosystem is .Some(x) { out.push("l.ecosystem = ${pg_bind(mut params, x)}") }
+    out
+}
+
+/// WHERE conditions (without the text match) for one query.
+pub fn pg_search_conditions(q: SearchQuery, mut params: Vec<pg.Param>) -> Vec<str> fails { StoreError } {
+    let keys = pg_bind_list(mut params, readable_keys(q.scope))
+    let out = pg_snapshot_conditions(q, keys, mut params)?
+    out.push("c.scope_key IN ($keys) AND d.scope_key IN ($keys)")
+    if q.language is .Some(x) { out.push("c.language = ${pg_bind(mut params, x)}") }
+    if q.page_kind is .Some(x) { out.push("c.page_kind = ${pg_bind(mut params, x)}") }
+    if q.include_globs.len() > 0 {
+        let any: Vec<str> = [("d.url_or_path LIKE ${pg_bind(mut params, pg_glob_like(g))}") for g in q.include_globs]
+        out.push("(${std.text.join(any, " OR ")})")
+    }
+    for g in q.exclude_globs { out.push("d.url_or_path NOT LIKE ${pg_bind(mut params, pg_glob_like(g))}") }
+    out
+}
+
+pub fn pg_search_joins() -> str {
+    "JOIN snapshot_documents sd ON sd.document_id = c.document_id JOIN active_snapshots a ON a.snapshot_id = sd.snapshot_id JOIN snapshots s ON s.id = a.snapshot_id JOIN documents d ON d.id = c.document_id JOIN libraries l ON l.id = a.library_id JOIN library_versions v ON v.id = a.version_id"
+}
+
+/// IDs of the active snapshots a query reads (cache-key input).
+pub fn pg_active_ids(cfg: PgConfig, q: SearchQuery) -> Vec<i64> needs { PgHost } fails { StoreError } {
+    let params: Vec<pg.Param> = []
+    let keys = pg_bind_list(mut params, readable_keys(q.scope))
+    let conds = pg_snapshot_conditions(q, keys, mut params)?
+    let c = pg_open_read(cfg, q.scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT DISTINCT a.snapshot_id FROM active_snapshots a JOIN snapshots s ON s.id = a.snapshot_id JOIN libraries l ON l.id = a.library_id JOIN library_versions v ON v.id = a.version_id WHERE ${std.text.join(conds, " AND ")} ORDER BY a.snapshot_id LIMIT 10000", params)?
+    [pcell_i64(rs, k, 0) for k in 0..rs.len()]
+}
+
+/// The text condition and its score expression. Each term is parsed by `plainto_tsquery`, so FTS
+/// operators and punctuation in user text are plain text; terms are OR-ed like SQLite's. Identifier-
+/// and path-like terms also match chunk headings and document paths by trigram-indexed `ILIKE`.
+priv fn pg_text_match(terms: Vec<str>, mut params: Vec<pg.Param>) -> (str, str) {
+    let queries: Vec<str> = []
+    let loose: Vec<str> = []
+    for t in terms {
+        queries.push("plainto_tsquery('english', ${pg_bind(mut params, t)})")
+        if pg_is_identifier_like(t) && t.len() >= 3 {
+            let mark = pg_bind(mut params, "%${pg_like_escape(t)}%")
+            loose.push("c.heading_path ILIKE $mark OR d.url_or_path ILIKE $mark")
+        }
+    }
+    let tsq = std.text.join(queries, " || ")
+    let cond = "(c.tsv @@ ($tsq)${if loose.len() > 0 { " OR " } else { "" }}${std.text.join(loose, " OR ")})"
+    (cond, "ts_rank_cd('{1,1,1,1}', c.tsv, ($tsq), 33)")
+}
+
+pub fn pg_ranked_sql(q: SearchQuery, mut params: Vec<pg.Param>) -> str fails { StoreError } {
+    let (cond, score) = pg_text_match(pg_terms(q.text), mut params)
+    let conds = pg_search_conditions(q, mut params)?
+    let pool = if q.pool == 0 { core.LEXICAL_POOL } else { q.pool }
+    "SELECT (a.snapshot_id * $PAIR_SHIFT + c.id) AS pid, $score AS score FROM chunks c ${pg_search_joins()} WHERE $cond AND ${std.text.join(conds, " AND ")} ORDER BY score DESC, pid LIMIT $pool"
+}
+
+priv fn pg_release_number(date: Option<str>) -> u64 {
+    std.num.parse_u64((date ?? "").replace("-", "")) ?? 0
+}
+
+priv fn pg_load_candidate(mut c: pg.Conn, pid: i64, score: f64, terms: Vec<str>) -> Option<Candidate> needs { PgHost } fails { StoreError } {
+    let chunk = pid % PAIR_SHIFT
+    let snap = pid / PAIR_SHIFT
+    let rs = pg_query(mut c, "SELECT c.document_id, c.heading_path, c.text, c.language, c.page_kind, c.ordinal, c.content_hash, d.url_or_path, d.title, v.raw_version, v.release_date, s.source_set_key, s.library_id, l.canonical_id FROM chunks c JOIN documents d ON d.id = c.document_id JOIN snapshots s ON s.id = ?2 JOIN library_versions v ON v.id = s.version_id JOIN libraries l ON l.id = s.library_id WHERE c.id = ?1", [pi(chunk), pi(snap)])?
+    if rs.len() == 0 { return .None }
+    let milli = (score * 100000.0).to_u64()
+    .Some(Candidate {
+        chunk_id: chunk, doc_id: pcell_i64(rs, 0, 0), snapshot_id: snap, library_id: pcell_i64(rs, 0, 12),
+        canonical_id: pcell_str(rs, 0, 13), bm25_milli: milli, snippet: snippet(pcell_str(rs, 0, 2), terms),
+        title: pcell_str(rs, 0, 8), heading_path: pcell_str(rs, 0, 1), url_or_path: pcell_str(rs, 0, 7),
+        version: pcell_str(rs, 0, 9), source: pcell_str(rs, 0, 11), language: pcell_str(rs, 0, 3),
+        page_kind: pcell_str(rs, 0, 4), ordinal: pcell_i64(rs, 0, 5).to_u64(), release_date: pg_release_number(pcell_opt_str(rs, 0, 10)),
+        citation: Citation { url_or_path: pcell_str(rs, 0, 7), snapshot_id: snap, content_hash: pcell_str(rs, 0, 6) },
+    })
+}
+
+/// BM25-style candidates from active snapshots, best first, at most `pool`.
+pub fn pg_search_chunks(cfg: PgConfig, q: SearchQuery) -> Vec<Candidate> needs { PgHost } fails { StoreError } {
+    if fts_match_expression(q.text.lower()).is_empty() { return [] }
+    let params: Vec<pg.Param> = []
+    let sql = pg_ranked_sql(q, mut params)?
+    let c = pg_open_read(cfg, q.scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, sql, params)?
+    let terms = search_terms(q.text)
+    let out: Vec<Candidate> = []
+    for k in 0..rs.len() {
+        if pg_load_candidate(mut c, pcell_i64(rs, k, 0), pcell_f64(rs, k, 1), terms)? is .Some(cand) { out.push(cand) }
+    }
+    out
+}
+
+pub fn pg_describe_pairs(cfg: PgConfig, scope: core.TenantScope, pairs: Vec<i64>, text: str) -> Vec<Candidate> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let terms = search_terms(text)
+    let out: Vec<Candidate> = []
+    for pid in pairs {
+        let owner = pg_owner(mut c, "chunks", pid % PAIR_SHIFT)?
+        if owner is .Some(o) && can_see(scope, o) {
+            if pg_load_candidate(mut c, pid, 0.0, terms)? is .Some(cand) { out.push(cand) }
+        }
+    }
+    out
+}
+
+/// Rebuild derived lexical indexes (tsvector GIN, trigram) as the schema owner. `REINDEX` needs
+/// ownership, so this runs on the migration connection.
+pub fn pg_rebuild_derived(cfg: PgConfig) needs { PgHost } fails { StoreError } {
+    let c = pg_open(pg_admin_url(cfg), cfg.schema)?
+    defer pg_close(move c)
+    for s in pg_rebuild_statements() { pg_exec(mut c, s)? }
+}
