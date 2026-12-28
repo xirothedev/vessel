@@ -4,24 +4,24 @@ Vessel is a fast, resource-light documentation, package-composition, and codemod
 
 ## Repository layout
 
-| Path                 | Purpose                               |
-| -------------------- | ------------------------------------- |
-| `apps/web`           | User-facing web application           |
-| `apps/admin`         | Admin web application                 |
-| `apps/api`           | Blood HTTP API backend                |
-| `apps/cli`           | Blood CLI                             |
+| Path                 | Purpose                                          |
+| -------------------- | ------------------------------------------------ |
+| `apps/web`           | User-facing web application                      |
+| `apps/admin`         | Admin web application                            |
+| `apps/api`           | Blood HTTP API backend                           |
+| `apps/cli`           | Blood CLI                                        |
 | `apps/mcp`           | Blood MCP server with direct and code mode tools |
-| `apps/worker`        | Blood indexing and codemod worker     |
-| `packages/core`      | Blood domain types and pure logic     |
-| `packages/store`     | Blood persistence layer               |
-| `packages/ingest`    | Blood ingestion orchestration         |
-| `packages/resolver`  | Blood library/package resolver        |
-| `packages/search`    | Blood retrieval and ranking           |
-| `packages/codemod`   | Blood upgrade and codemod engine      |
-| `packages/ui`        | Shared React UI primitives            |
-| `packages/contracts` | Shared TypeScript contracts           |
+| `apps/worker`        | Blood indexing and snapshot worker               |
+| `packages/core`      | Blood domain types and pure logic                |
+| `packages/store`     | Blood persistence layer                          |
+| `packages/ingest`    | Blood ingestion orchestration                    |
+| `packages/resolver`  | Blood library/package resolver                   |
+| `packages/search`    | Blood retrieval and ranking                      |
+| `packages/codemod`   | Blood upgrade analysis and plan logic            |
+| `packages/ui`        | Shared React UI primitives                       |
+| `packages/contracts` | Shared TypeScript contracts                      |
 
-Agent instructions live in `AGENTS.md`. Domain vocabulary is mapped in `GLOSSARY-MAP.md`.
+Agent instructions live in `AGENTS.md`. Domain vocabulary is mapped in `GLOSSARY-MAP.md`. The cross-cutting architecture map lives in `ARCHITECTURE.md`.
 
 ## Quick start
 

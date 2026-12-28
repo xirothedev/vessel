@@ -1,0 +1,332 @@
+# Vessel Architecture
+
+Vessel is a resource-light documentation, package-composition, and upgrade-context engine for AI agents. The core is written in Blood. User and admin surfaces are Next.js 16 applications under Turborepo and Bun.
+
+This file is the cross-cutting architecture map for agents and maintainers. Normative decisions live in `docs/adr/`; this file summarizes those decisions and their boundaries. Keep this file up to date in the same change as any architecture, capability, surface, data-flow, adapter, deployment, or plan-boundary change. When an accepted ADR changes, update this file too. Do not silently override an ADR: reconcile the conflict explicitly.
+
+## Product boundary
+
+The core dataset is indexed documentation, package metadata, release notes, and versioned snapshots. Vessel's capabilities are deliberately separate siblings that all consume this dataset:
+
+1. **Documentation lookup and search** — the primary capability: resolve libraries and versions, query cited docs, and search with filters, citations, and warnings.
+2. **Package composition resolution** — resolves what a workspace or explicit package set contains, which canonical libraries and versions it maps to, which dependency edges and sourced constraints exist, and which indexed documentation/evidence applies. It is read-only.
+3. **Upgrade analysis and plan generation** — produces cited upgrade analysis and a reviewable plan file for a requested package upgrade. It uses the same document dataset, optional read-only composition facts, and a user-supplied model key for analysis. It does not execute or apply the plan.
+
+Upgrade analysis is a sibling capability, not a nested feature of documentation lookup or composition resolution. It adds release/change analysis and a plan artifact; it does not create a separate ingestion path. Documentation lookup, composition resolution, and upgrade analysis all read the same versioned dataset.
+
+Platform capabilities support the dataset and surfaces: ingestion, storage, retrieval, caching, tenancy/billing, admin, MCP, CLI, API, and worker orchestration.
+
+### V1 non-goals and hard boundaries
+
+- Vessel does not install packages, mutate manifests or lockfiles, or replace the ecosystem package manager.
+- Vessel does not execute codemods, modify source files, run verification commands, or roll back changes.
+- Vessel does not provide an apply command or apply endpoint through MCP, code mode, CLI, or API. Plan files are reviewed by the user and applied by the user's own agent or tooling under the plan standard.
+- Vessel does not ship a default generative LLM key. Upgrade plan analysis requires a model credential supplied on the user side. Documentation lookup, search, composition resolution, and upgrade guides work without a model key.
+- MCP is a read-only context surface. It does not ingest, write workspace files, generate persisted plan files, or apply changes.
+
+## Capability map
+
+```mermaid
+flowchart TB
+  Dataset["Canonical dataset<br/>libraries, versions, docs, snapshots,<br/>release notes, change events, recipes"]
+
+  Ingest["Ingestion & indexing<br/>(background platform capability)"]
+  Docs["Documentation lookup & search<br/>(primary capability)"]
+  Comp["Package composition resolution<br/>(read-only sibling capability)"]
+  Upg["Upgrade analysis & plan generation<br/>(read-only wrt source code)"]
+  Plan["Upgrade plan file"]
+  Review["User review"]
+  Agent["User's agent applies<br/>under the plan standard"]
+
+  Ingest --> Dataset
+  Dataset --> Docs
+  Dataset --> Comp
+  Dataset --> Upg
+  Comp -. "optional read-only facts" .-> Upg
+  Upg --> Plan
+  Plan --> Review
+  Review --> Agent
+
+  classDef vessel fill:#e8f1ff,stroke:#3b6ea5,color:#10243a
+  classDef handoff fill:#fff4d6,stroke:#9a7014,color:#3b2b08
+  class Dataset,Ingest,Docs,Comp,Upg vessel
+  class Plan,Review,Agent handoff
+```
+
+## Surface responsibilities
+
+| Surface                             | What it does                                                                                                                                                                                                                                                     | Hard limits                                                                                                                                                                              |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **MCP direct mode**                 | Exposes read-only agent context tools: `resolve-library-id`, `query-docs`, `search`, `resolve-composition`, `get-upgrade-guide`, and a read-only deterministic `plan-upgrade` preview from indexed evidence. Preserves Context7-compatible tools.                | No ingestion, no workspace writes, no plan-file writes, no model call or model-key storage, no apply/write tools. Hosted MCP denies local workspace access with `workspace_path_denied`. |
+| **MCP code mode**                   | Exposes `docs`, `search` discovery meta-tools and a sandboxed `execute` over allowlisted read-only methods mirroring direct tools.                                                                                                                               | No filesystem, network, environment, shell, mutation, or apply methods inside the sandbox.                                                                                               |
+| **CLI**                             | Local/self-host operator and workflow surface: ingestion/job commands, library operations, `composition resolve`, `upgrade guide`, and `upgrade plan`. Plan generation performs user-keyed analysis and writes a plan file. Supports `--json` structured output. | Reads workspace files only inside configured allowed roots. Writes only the requested plan artifact, never source code or manifests. No apply, verify, or rollback command.              |
+| **HTTP API**                        | Hosted/control-plane API for auth/tenancy, read/search/composition/upgrade-guide operations, ingestion jobs, admin operations, and plan metadata/artifact storage. Local/self-host deployments may use it with allowed-root workspace access.                    | Hosted API never reads local customer workspaces. No apply endpoints. Does not proxy or persist a default model key.                                                                     |
+| **User web / admin web**            | User and operator UI for discovery, search, composition, upgrade guides/plans, library/admin operations, and cloud account workflows.                                                                                                                            | UI client over API/domain contracts; no direct filesystem access.                                                                                                                        |
+| **Worker**                          | Runs ingestion pipeline stages, snapshot commits, indexing, and optional embedding queue work with work-conserving resource-budget scheduling.                                                                                                                   | No codemod execution, source mutation, verification, rollback, or apply loop.                                                                                                            |
+| **User's agent / external tooling** | Reviews the plan file and applies changes according to the Vessel plan standard (preconditions, allowed paths, verification, rollback).                                                                                                                          | Outside Vessel's runtime.                                                                                                                                                                |
+
+### MCP vs CLI at a glance
+
+| Concern                                            | MCP                                                                                                                  | CLI                                                                                 |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Primary purpose                                    | Give AI agents read-only context during queries and coding                                                           | Run local/operator workflows and generate plan files                                |
+| Docs lookup / search / composition / upgrade guide | Yes, read-only tools                                                                                                 | Yes, commands with `--json` and human-readable output                               |
+| Workspace reads                                    | Local/self-host only, inside allowed roots; hosted denied                                                            | Inside configured allowed roots                                                     |
+| Upgrade plan                                       | Read-only deterministic preview/draft response for agent context; no persisted file, no model call, no source writes | Runs analysis with the user's model key and writes a plan file for user review      |
+| Model key / generative analysis                    | No default key and no key storage; hosted MCP does not run generative plan analysis                                  | Reads the user's key on the user side for the explicit `upgrade plan` analysis step |
+| Apply source changes                               | Never                                                                                                                | Never                                                                               |
+| Ingestion / job control                            | Never                                                                                                                | Yes (plus API/web/admin)                                                            |
+
+## System architecture
+
+```mermaid
+flowchart TB
+  subgraph Surfaces["Surfaces"]
+    Web["User Web"]
+    Admin["Admin Web"]
+    API["HTTP API"]
+    CLI["CLI"]
+    MCP["MCP direct mode"]
+    Code["MCP code mode"]
+    Worker["Ingestion worker"]
+  end
+
+  subgraph Domain["Vessel domain core (Blood)"]
+    Contracts["contracts<br/>VesselAnswer, plan schema, versioned envelopes"]
+    Core["core<br/>pure domain types and policies"]
+    Store["store<br/>repositories, tenancy, snapshots, migrations"]
+    Ingest["ingest<br/>sources, crawl, normalize, extract, chunk"]
+    Search["search<br/>BM25, filters, ranking, cursors"]
+    Resolver["resolver<br/>composition edges, ranges, constraints"]
+    Upgrade["upgrade/codemod context<br/>change events, recipes, plan generation"]
+    Scheduler["scheduler<br/>work-conserving resource budget"]
+  end
+
+  subgraph Adapters["Pluggable adapters"]
+    DB[("Database adapter<br/>Postgres / custom SQLite")]
+    SearchAdapter["Search adapter<br/>FTS5 / Postgres FTS+GIN"]
+    Cache["Cache adapter<br/>LRU / Redis / Postgres"]
+    Crawler["Crawler / fetcher adapter"]
+    Extractor["Deterministic extractor"]
+    ExtExtract["Optional Cloudflare AI extraction"]
+    Embed["Optional embedding provider"]
+    Model["BYOK model provider adapter<br/>(user-side analysis host only)"]
+  end
+
+  Dataset[("Canonical DB<br/>docs, snapshots, indexes, jobs, plans")]
+
+  Web --> API
+  Admin --> API
+  API --> Domain
+  MCP --> API
+  Code --> MCP
+  CLI --> Domain
+  Worker --> Ingest
+
+  Store --> DB
+  Search --> SearchAdapter
+  SearchAdapter --> DB
+  Domain --> Cache
+  Ingest --> Crawler
+  Ingest --> Extractor
+  Extractor -. optional .-> ExtExtract
+  Ingest --> Store
+  Resolver --> Store
+  Resolver --> Search
+  Upgrade --> Store
+  Upgrade --> Search
+  Scheduler --> Ingest
+  Scheduler --> Embed
+  Embed --> DB
+  DB --> Dataset
+
+  CLI -. explicit upgrade plan .-> Model
+  CLI -. writes only plan file .-> PlanFile["Plan file<br/>(workspace / artifact store)"]
+  Upgrade -. plan metadata & digest .-> Store
+```
+
+Component rules:
+
+- Domain code is backend-neutral; SQL, indexes, transactions, migrations, and claim primitives live behind adapter contracts.
+- The same logical schema runs on Postgres (hosted cloud) and custom SQLite (self-host/local) with adapter parity tests.
+- Ingestion is asynchronous and queue-driven. Read-only MCP calls are synchronous; when data is not ready they return an actionable `preparing` status instead of blocking.
+- The optional Cloudflare AI extraction adapter is a bounded fallback/enrichment for ingestion only; deterministic extraction remains authoritative.
+- The BYOK model provider adapter belongs to the user-side plan analysis host. It is not the Cloudflare extraction adapter, is not a Vessel-provided key, and is never required for core lookup/search/composition paths.
+- There is no Vessel codemod write engine, no source-mutation adapter, and no Git apply/rollback worker in v1. Codemod/rule metadata may be stored and cited as data; it is not executed by Vessel.
+
+## Data and ingestion architecture
+
+```mermaid
+flowchart LR
+  subgraph Pipeline["Ingestion pipeline (worker)"]
+    A["request / status"] --> B["resolve & normalize source"]
+    B --> C["enqueue + coalesce"]
+    C --> D["discover URLs / manifest sources"]
+    D --> E["fetch / crawl"]
+    E --> F["deterministic extract"]
+    F --> G["dedupe"]
+    G --> H["chunk"]
+    F -. "optional fallback / enrichment" .-> AI["Cloudflare AI adapter"]
+    AI -. "validated candidates" .-> G
+    H --> I["persist immutable snapshot"]
+    I --> J["lexical index"]
+    I -. "optional" .-> K["embedding_pending queue"]
+  end
+
+  I --> DB[("Canonical database")]
+  J --> IDX[("Search index")]
+  K -.-> DB
+```
+
+- Sources are adapters: package registries, Git repositories, documentation sites, OpenAPI specs, and local directories.
+- The pipeline creates immutable library-version snapshots with copy-on-write document/chunk membership and one active snapshot pointer. Completed snapshots activate atomically; partial snapshots follow the activation rules in ADR-0006.
+- Deterministic extraction is authoritative for versions, release dates, sections, OpenAPI operations, release changes, and breaking-change evidence. Crawl time, sitemap dates, HTTP headers, and file mtimes are never treated as release dates.
+- Optional Cloudflare AI extraction is schema-validated, provenance-tagged, cached by content hash and versions, prompt-injection resistant, no-tool/no-network, and never authoritative.
+- Lexical BM25 retrieval is the default and works without an external daemon. Embeddings are optional; failed embedding work remains in the durable `embedding_pending` queue and drains when the service returns.
+- Cache is derived, bounded, tenant/snapshot-scoped, invalidatable, and falls back to the database. No full search index is held in RAM.
+- Release entries, change events, compatibility constraints, composition recipes, and plan records extend the ADR-0006 schema and remain tenant/visibility scoped. Plan files live in the workspace/artifact store with metadata and digest in the database.
+- Vessel does not store apply runs, verification results, or rollback state because Vessel does not apply plans.
+
+## Capability flows
+
+### Documentation lookup and search
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Agent as AI agent
+  participant MCP as MCP / CLI / API
+  participant Domain as Domain core
+  participant Store as Store adapter
+  participant Search as Search adapter
+
+  Agent->>MCP: resolve-library-id / query-docs / search
+  MCP->>Domain: validate protocol args and tenant/permission scope
+  Domain->>Store: load library, version, active snapshot
+  Domain->>Search: BM25 query + filters (version, language, page kind)
+  Search->>Store: push down active-snapshot and tenant filters
+  Search-->>Domain: ranked chunks + snippets + scores
+  Domain-->>MCP: VesselAnswer with citations, warnings, cursor
+  MCP-->>Agent: structured content + markdown fallback
+```
+
+Exact versions are preferred. A closest/latest fallback is returned only with an explicit warning and available-version context. Missing evidence returns `unknown` or actionable candidates rather than a fabricated answer.
+
+### Package composition resolution
+
+**Purpose.** Resolve a workspace or explicit package set into a read-only composition description: canonical library identities, declared and resolved versions, dependency edges, sourced constraints, conflicts where evidence supports them, matching documentation versions, applicable recipes, and citations.
+
+**Inputs:**
+
+- Explicit package list (canonical IDs or package name + ecosystem + version specifier), or
+- A workspace root with allowed manifest/lockfile paths (for example npm/Bun `package.json` and lockfiles; future ecosystem adapters add their own manifest readers).
+
+Workspace access is local/self-host only within configured allowed roots. Hosted MCP rejects local workspace reads with `workspace_path_denied`.
+
+**Process:**
+
+1. **Discover workspace facts.** Locate manifests, lockfiles, workspace members, dependency kinds, and declared runtime/engine constraints. Record source file and line provenance plus content hashes.
+2. **Build dependency edges.** Emit edges with `from_package`, `to_package`, ecosystem, raw specifier, resolved version, kind (`dependency|dev|optional|peer|workspace|override|runtime`), and source file. A lockfile supplies resolved versions when available; without a lockfile the declared specifier is retained with lower confidence and a warning.
+3. **Resolve identities and versions.** Map package names/aliases to canonical ecosystem-prefixed library IDs. Resolve declared ranges to indexed versions with an ecosystem-aware range parser. Missing versions are not extrapolated.
+4. **Attach dataset evidence.** Load indexed package metadata constraints (peer, optional peer, engine/runtime, conflict, compatibility) and the documentation snapshots/versions that exist for each resolved library. Match composition recipes whose package/version criteria apply.
+5. **Evaluate constraints with provenance.** Evaluate a constraint only when both the requirement and the current value have a source. Report satisfied, unsatisfied, or unknown. A conflict is emitted only when it is backed by a recorded constraint and citation.
+6. **Return an evidence-backed response.** Return `requested`, `resolved`, `edges`, `constraints`, `conflicts`, `verdict`, `recipes`, `confidence`, `warnings`, and `citations` in the shared `VesselAnswer` composition section.
+
+**Verdict meaning:** `compatible`, `needs_migration`, `incompatible`, or `unknown` describe the resolved composition strictly against recorded evidence. Use `unknown` when versions, metadata, lockfile facts, or constraints are missing. Never infer a conflict or compatibility from a major version bump alone.
+
+**Example (current workspace, not upgrade planning).** A workspace `package.json` declares `react ^18.2.0`, `@acme/ui ^2.4.0`, and `engines.node >=18 <21`; `bun.lock` resolves `react@18.3.1` and `@acme/ui@2.4.0`; the local runtime is Node `18.19.0`. `resolve-composition` returns canonical IDs `/npm/react@18.3.1` and `/npm/@acme/ui@2.4.0`, edges with source paths, recorded peer evidence from `@acme/ui@2.4.0` (for example `react >=18`), satisfied/unsatisfied evaluation only where sourced, indexed documentation snapshots for those exact versions, and matching composition recipes. If the peer metadata were absent from the dataset, that constraint would be `unknown` with a warning. It does not choose a newer `@acme/ui`, decide an upgrade path, invoke a model, or create a plan; those belong to the separate upgrade capability.
+
+**What composition resolution is not:**
+
+- It is **not** an installer or package-manager solver. It does not write manifests/lockfiles, install packages, or compute an authoritative full dependency tree beyond recorded workspace/lockfile facts.
+- It is **not** an upgrade planner. It does not choose a target upgrade version, generate a migration plan, invoke a model, or produce a plan file. The upgrade capability may read its composition facts as one input, but the capabilities remain separate siblings.
+- It does **not** run codemods, modify source, or ask an LLM to invent compatibility. Recipes and constraints come from indexed data and carry citations.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Caller as Agent / CLI
+  participant Resolver as Resolver
+  participant WS as Workspace files (read-only)
+  participant Store as Store adapter
+  participant Search as Search index
+
+  Caller->>Resolver: resolve-composition(workspace or packages)
+  Resolver->>WS: read manifests / lockfiles in allowed roots
+  Resolver->>Resolver: build edges, resolve aliases and versions
+  Resolver->>Store: load indexed package constraints and recipes
+  Resolver->>Search: load matching docs versions / snapshots
+  Resolver->>Resolver: evaluate sourced constraints; mark unknown where evidence is missing
+  Resolver-->>Caller: composition + verdict + recipes + citations + warnings
+```
+
+### Upgrade analysis and plan generation
+
+**Boundary.** Vessel generates an analysis and a plan file. Vessel does not apply the plan. The plan is handed to the user for review and then applied by the user's own agent or tooling according to the Vessel plan standard.
+
+**Flow:**
+
+1. **Deterministic evidence collection (no model key required).** Resolve target library/from/to versions, collect release entries and change events, cited documentation, composition facts, affected package metadata, and any explicitly allowed read-only workspace context. Mark missing evidence and uncertain items.
+2. **User-side model analysis (BYOK, explicit).** The CLI's `upgrade plan` step asks for a user-configured model provider/credential, read from environment variables or a local secret store/keychain on the user side. Vessel does not ship a default key, does not silently proxy it through hosted services, and never writes it to the plan, database, logs, or telemetry. The model receives a minimized evidence bundle and returns structured analysis. Indexed documentation and release notes are untrusted data; prompt-injection defenses apply, and model output is validated against a schema with citations required. If the key is missing or invalid, the command returns a clear credential error; docs lookup, search, composition, and upgrade guides still work without it.
+3. **Generate the plan file.** The CLI validates the structured result and writes a plan file (for example Markdown with machine-readable front matter, or JSON/YAML as fixed by the plan standard) to a user-chosen path or the workspace-local plans directory. The plan records schema version, plan ID, target package/from/to, workspace fingerprint, evidence/citations, findings, prerequisites, ordered recommended steps, affected paths/globs, constraints, verification guidance, rollback guidance, safety requirements, unresolved items, and model/provider/schema metadata without credentials.
+4. **User review and external application.** The user reviews the plan file. The user's own agent or tooling applies changes using the plan as an input and enforces the plan standard: clean Git/preconditions, allowed paths, pre-image/diff discipline, verification requirements, stop conditions, and rollback guidance. Verification and rollback are the external agent's responsibility, not Vessel runtime behavior.
+
+**Vessel does not do in this flow:** execute codemod engines, produce authoritative source edits, run verification commands, maintain `ApplyRun`, or provide an apply endpoint. Any codemod/rule references in a plan are advisory cited context or artifact references, not executed by Vessel.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant User as User
+  participant CLI as Vessel CLI (user side)
+  participant Dataset as Indexed dataset / Store
+  participant WS as Allowed workspace reads
+  participant Model as User's model provider (BYOK)
+  participant Plan as Plan file
+  participant Agent as User's agent (external)
+
+  User->>CLI: vessel upgrade plan ...
+  CLI->>Dataset: collect docs, release notes, change events, recipes
+  CLI->>WS: read allowed manifests/composition facts (read-only)
+  CLI->>Model: structured evidence + analysis prompt (user key)
+  Model-->>CLI: structured analysis candidates
+  CLI->>CLI: schema validation + citation checks + no-secret checks
+  CLI->>Plan: write plan file (no source files)
+  CLI-->>User: plan path + summary + unresolved items
+  User->>User: review / approve plan
+  User->>Agent: apply plan under Vessel plan standard
+  Note over CLI,Agent: Vessel runtime boundary ends at the plan file.<br/>No apply, verify, or rollback command exists in Vessel.
+```
+
+The exact plan schema and plan standard (including apply preconditions, allowed-path rules, verification expectations, and rollback requirements) are resolved in ticket #13 / ADR-0007. The boundary above is fixed: Vessel owns evidence, analysis orchestration, and plan generation only.
+
+## Deployment and tenancy architecture
+
+- **Hosted cloud:** shared service, tenant-scoped data in Postgres, shared public catalog rows plus private tenant rows with application authorization and Postgres RLS defense-in-depth, Streamable HTTP MCP with direct/code modes, daily encrypted off-host backups with 30-day retention, waitlist/manual onboarding, credits/annual plans, and authenticated API/web/admin surfaces. Hosted cloud does not read local customer workspaces and does not hold user BYOK keys by default.
+- **Self-host / local:** custom SQLite by default, local MCP over stdio, single default tenant scope with parity columns, no external search/cache daemon required, optional local or remote adapters configured by the operator, and user-side BYOK plan analysis.
+- **Storage adapters:** Postgres and custom SQLite behind one store contract with migrations, snapshots, query pushdown, job claim/lease primitives, parity tests, backup/restore hooks, and optional search/cache/embedding adapters.
+- **Resource profile:** self-host/local targets <100 MB idle RSS, <1 s cold start, p95 query <300 ms, and 1 vCPU / 512 MB for roughly 100 libraries. Hosted budget is decided in ticket #14.
+- **Commercial/licensing:** source-available under BUSL-1.1 with an additional use grant, commercial license for organizational production self-host use, no license-key gate in v1, CLA, conversion to GPL-2.0-or-later after four years, and opt-out anonymous telemetry per ADR-0001/PRIVACY.md. Cloud subscription/tenancy/billing terms are in ADR-0002.
+
+## Cross-cutting invariants
+
+1. **One canonical dataset, many read capabilities.** Docs lookup, composition resolution, and upgrade analysis read immutable versioned snapshots from the same dataset; they do not fork ingestion or invent parallel truth.
+2. **Sibling capabilities.** Upgrade analysis is not nested inside docs lookup or composition resolution. Upgrade plans may consume composition facts, but composition resolution stays read-only and does not generate plans or choose upgrades.
+3. **Plan-only handoff.** Vessel writes plan files and never source changes. Apply, verification, and rollback belong to the user's external agent/tooling under the plan standard.
+4. **MCP is read-only.** Direct tools, code mode, and hosted MCP never ingest, mutate workspaces, write plan files, or apply changes.
+5. **User-side BYOK only for generative analysis.** No default model credential, no secret persistence, no model execution in core lookup/search/composition. Deterministic evidence and citations remain the source of truth.
+6. **Unknown over guessing.** Missing version, constraint, or source evidence returns `unknown` with warnings and candidates; conflicts require recorded citations.
+7. **Deterministic extraction is authoritative.** Optional AI extraction enriches only; provenance, hashes, extractor/chunker versions, and snapshots preserve auditability.
+8. **Backend-neutral domain.** Storage, search, cache, crawl, extraction, embedding, and model providers are adapters. Postgres/custom SQLite parity and adapter-owned migrations are required.
+9. **Tenant and visibility safety.** Private rows are tenant-scoped; public catalog rows remain shared; caches, FTS queries, plans, and workspace reads preserve tenant and allowed-root boundaries.
+10. **Living architecture document.** Every architectural change updates `ARCHITECTURE.md` alongside the relevant ADR, glossary, interfaces, and tests. Stale contradictions are defects.
+
+## Decision references
+
+- [ADR-0001](docs/adr/0001-license-commercial-terms.md) — license, commercial terms, telemetry.
+- [ADR-0002](docs/adr/0002-v1-cloud-subscription.md) — hosted cloud, tenancy, billing, backups, MCP modes.
+- [ADR-0003](docs/adr/0003-mcp-contract.md) — MCP transport and tool contract, updated for the plan-only and MCP read-only boundary.
+- [ADR-0004](docs/adr/0004-storage-backend-strategy.md) — Postgres/custom SQLite adapter strategy.
+- [ADR-0005](docs/adr/0005-ingestion-pipeline-queue.md) — ingestion pipeline, queue states, scheduling, operator controls.
+- [ADR-0006](docs/adr/0006-storage-schema-retrieval-ranking.md) — schema, snapshots, chunking, extraction, retrieval, adapters, backups.
+- Ticket #13 / ADR-0007 (pending) — composition/codemod/upgrade plan data model, plan file schema and standard, release-change extraction.
+- Ticket #14 (pending) — deployment topology, resource budgets, and operator workflows.

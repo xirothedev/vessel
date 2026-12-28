@@ -2,7 +2,13 @@
 
 Vessel is a resource-light documentation, package-composition, and codemod context engine for AI agents. The core is written in Blood. The web and admin surfaces use Next.js 16 under Turborepo and Bun.
 
-Read `GLOSSARY-MAP.md` before working in a context. Read `DESIGN.md` before working on `apps/web` or `apps/admin`. Read `docs/agents/domain.md`, `docs/agents/issue-tracker.md`, and `docs/agents/triage-labels.md` for repo conventions. Run `blood guide` or `blood guide std` when writing Blood.
+Read `GLOSSARY-MAP.md` before working in a context. Read `ARCHITECTURE.md` before changing or reviewing the system. Read `DESIGN.md` before working on `apps/web` or `apps/admin`. Read `docs/agents/domain.md`, `docs/agents/issue-tracker.md`, and `docs/agents/triage-labels.md` for repo conventions. Run `blood guide` or `blood guide std` when writing Blood.
+
+## Architecture
+
+`ARCHITECTURE.md` is the living cross-cutting architecture map. Keep it up to date in the same change whenever you change capabilities, surface responsibilities (including MCP vs CLI), component boundaries, data flows, storage/search/cache adapters, deployment topology, plan/apply boundaries, or cross-cutting policies. When an ADR changes, update `ARCHITECTURE.md` too and resolve contradictions explicitly; never leave stale architecture.
+
+Vessel is plan-only: no MCP, CLI, or API apply path exists. MCP is read-only, and generative upgrade-plan analysis uses the user's own model key on the user side. Do not add apply, source-mutation, codemod-execution, verification, or rollback paths without updating this architecture and the relevant ADR first.
 
 ## Agent skills
 
