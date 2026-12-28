@@ -93,8 +93,9 @@ errors do not charge credits. The sandbox denies filesystem, network,
 environment, import/module loading, shell/process access, mutations, and
 apply/write methods. Hard wall-clock, CPU, memory, method-call-count, and output
 limits are versioned constants fixed after benchmarking; concrete values are
-recorded with the benchmarked constants. The sandbox runtime is chosen in
-[#14](https://github.com/xirothedev/vessel/issues/14) and must meet the
+recorded with the benchmarked constants. The sandbox runtime and deployment
+boundary are fixed in [ADR-0008](0008-deployment-topology-operator-workflows.md)
+and must meet the
 `<100 MB` idle RSS, `<1 s` cold-start, and 1 vCPU / 512 MB gates; if no
 runtime meets them, the contract must return to the user before changing.
 
@@ -216,7 +217,8 @@ runtime meets them, the contract must return to the user before changing.
   queue semantics stay with [#11](https://github.com/xirothedev/vessel/issues/11);
   composition/upgrade-plan content stays with
   [#13](https://github.com/xirothedev/vessel/issues/13); sandbox runtime and
-  deployment topology stay with [#14](https://github.com/xirothedev/vessel/issues/14);
+  deployment topology are fixed in
+  [ADR-0008](0008-deployment-topology-operator-workflows.md);
   web/admin IA stays with [#16](https://github.com/xirothedev/vessel/issues/16).
 - Concrete numeric response budgets, sandbox limits, confidence thresholds, and
   credit constants remain TBD until benchmarked; changes follow ADR-0002's

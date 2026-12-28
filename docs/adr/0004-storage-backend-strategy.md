@@ -52,8 +52,8 @@ the measured baseline for the lightweight SQLite mode.
   implemented in the adapter.
 - Hosted Postgres has its own resource budget for database, API, and worker
   processes; the `1 vCPU / 512 MB` local gate is not assumed to cover the
-  whole Postgres stack. The concrete budget is set in
-  [#14](https://github.com/xirothedev/vessel/issues/14).
+  whole Postgres stack. The concrete budget and deployment service shape are
+  set in [ADR-0008](0008-deployment-topology-operator-workflows.md).
 - Backups remain daily encrypted off-host with 30-day retention, RPO <= 24
   hours, RTO <= 1 business day, a restore runbook, and quarterly restore tests
   per ADR-0002.
@@ -110,9 +110,9 @@ the measured baseline for the lightweight SQLite mode.
   admission, dedupe, scheduling, and worker semantics without leaking
   SQLite-only single-writer assumptions into Postgres; backend-specific
   locking/queue primitives live in the adapter.
-- [#14](https://github.com/xirothedev/vessel/issues/14) decides deployment
-  configuration, secrets, migration orchestration, connection/TLS handling,
-  Postgres service shape, and the separate hosted resource budget.
+- Deployment configuration, secrets, migration orchestration, connection/TLS
+  handling, Postgres service shape, and the separate hosted resource budget are
+  fixed in [ADR-0008](0008-deployment-topology-operator-workflows.md).
 - The existing prototype and research prove only the SQLite/FTS5 path; ADR-0006
   records the shared schema and default lexical BM25 ranking, while Postgres and
   alternate search-stack performance remain benchmarked follow-ups before any

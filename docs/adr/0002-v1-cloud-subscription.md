@@ -37,7 +37,7 @@ plan and credit entitlements rather than self-host license keys.
   internal target is 99% monthly availability, in a single region, with 48-hour
   maintenance notice and next-business-day email support. The 1 vCPU / 512 MB
   gate applies to self-host/local SQLite mode; hosted Postgres has a separate
-  resource budget set in #14 (ADR-0004).
+  resource budget set in [ADR-0008](0008-deployment-topology-operator-workflows.md).
 - The anonymous, opt-out telemetry policy from ADR-0001 applies. Operator access
   uses named accounts with audited break-glass access; customer content is
   viewed only after approval or under a documented incident runbook.

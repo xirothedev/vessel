@@ -74,3 +74,7 @@ The v1 package-composition resolution, release-change extraction, BYOK upgrade
 analysis, plan-file schema, plan standard, and plan-only handoff are recorded
 in
 [docs/adr/0007-package-composition-upgrade-plan.md](./docs/adr/0007-package-composition-upgrade-plan.md).
+The v1 deployment topology, Docker-first self-host install/update flow, CLI/MCP
+agent installation and auto-update, configuration/secrets, operator/admin
+workflows, code-mode sandbox, and hosted resource budgets are recorded in
+[docs/adr/0008-deployment-topology-operator-workflows.md](./docs/adr/0008-deployment-topology-operator-workflows.md).

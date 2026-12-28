@@ -47,8 +47,9 @@ external crawler service.
 
 - Per-deployment resource limits are explicit configuration: CPU quota, memory
   budget, worker concurrency, DB connection/pool budget, disk/network budgets,
-  and optional queue capacity. Concrete default resource-limit profiles are set
-  per deployment in [#14](https://github.com/xirothedev/vessel/issues/14).
+  and optional queue capacity. Concrete default resource-limit profiles and
+  process shape are set per deployment in
+  [ADR-0008](0008-deployment-topology-operator-workflows.md).
 - The scheduler is **work-conserving**: given the configured limits, it uses the
   available resources to maximize throughput and fastest useful completion. It
   does not hardcode conservative caps such as "two active jobs" or "100 queued
@@ -190,7 +191,7 @@ Firecrawl profiles keep conservative defaults: no subdomains/external links, `cr
 ## Consequences and follow-ups
 
 - Contract and integration tests cover Postgres and custom SQLite adapters: claim/lease/heartbeat/expiry, transient-failure/lease requeue and attempt exhaustion, operator retry as a new job, coalescing, priority/fair-share, pause/drain/resume, cancel/bulk-cancel and superseded cancellation outcomes, crash recovery, configured resource-budget utilization, crawl early-stop and cancellation state, job states, and durable embedding-queue recovery.
-- Concrete schema/migrations/snapshot/chunk/retrieval details and search-stack benchmarks belong to [#12](https://github.com/xirothedev/vessel/issues/12); composition/codemod content belongs to [#13](https://github.com/xirothedev/vessel/issues/13); deployment/resource-limit profiles, worker process shape, optional sidecar configuration, and the hosted resource budget belong to [#14](https://github.com/xirothedev/vessel/issues/14).
+- Concrete schema/migrations/snapshot/chunk/retrieval details and search-stack benchmarks belong to [#12](https://github.com/xirothedev/vessel/issues/12); composition/codemod content belongs to [#13](https://github.com/xirothedev/vessel/issues/13); deployment/resource-limit profiles, worker process shape, optional sidecar configuration, and the hosted resource budget are fixed in [ADR-0008](0008-deployment-topology-operator-workflows.md).
 - Fixed low concurrency/queue caps were rejected in favor of resource-budget
   scheduling that uses deployed capacity up to its limits; an external
   Redis/RabbitMQ queue was rejected for the core v1 queue to keep self-host
