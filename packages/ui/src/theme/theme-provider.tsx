@@ -6,7 +6,9 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
@@ -23,10 +25,20 @@ type ThemeContextValue = {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-function systemTheme(): ResolvedTheme {
-  return window.matchMedia("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
+const DARK_QUERY = "(prefers-color-scheme: dark)";
+
+function subscribeSystem(onChange: () => void): () => void {
+  const media = window.matchMedia(DARK_QUERY);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function getSystemTheme(): ResolvedTheme {
+  return window.matchMedia(DARK_QUERY).matches ? "dark" : "light";
+}
+
+function getServerSystemTheme(): ResolvedTheme {
+  return "light";
 }
 
 function readStored(): ThemePreference {
@@ -53,24 +65,29 @@ export function ThemeScript() {
 /** One provider per app. System is the default preference. */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setPreferenceState] = useState<ThemePreference>("system");
-  const [resolved, setResolved] = useState<ResolvedTheme>("light");
+  // Read from matchMedia on the client so `resolved` is correct on first commit.
+  const system = useSyncExternalStore(
+    subscribeSystem,
+    getSystemTheme,
+    getServerSystemTheme,
+  );
+  const resolved: ResolvedTheme = preference === "system" ? system : preference;
 
   useEffect(() => {
     setPreferenceState(readStored());
   }, []);
 
+  // The init script already applied a stored choice. Skip the first pass so the
+  // default "system" state does not clear it before the stored value is read.
+  const hydrated = useRef(false);
   useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      const next = preference === "system" ? systemTheme() : preference;
-      setResolved(next);
-      const root = document.documentElement;
-      if (preference === "system") root.removeAttribute("data-theme");
-      else root.dataset.theme = preference;
-    };
-    apply();
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
+    if (!hydrated.current) {
+      hydrated.current = true;
+      return;
+    }
+    const root = document.documentElement;
+    if (preference === "system") root.removeAttribute("data-theme");
+    else root.dataset.theme = preference;
   }, [preference]);
 
   const setPreference = useCallback((next: ThemePreference) => {

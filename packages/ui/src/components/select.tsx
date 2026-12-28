@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 import { Icon } from "../icons/icon";
 import { ICON } from "../icons/registry";
+import { resolveAriaInvalid } from "../lib/aria";
 import { cn } from "../lib/cn";
 import { fieldBase } from "../lib/field-styles";
 
@@ -24,9 +25,9 @@ export function Select({
   return (
     <span className="relative block">
       <select
-        aria-invalid={invalid || props["aria-invalid"] || undefined}
         className={cn(fieldBase, "h-9 appearance-none pr-9", className)}
         {...props}
+        aria-invalid={resolveAriaInvalid(invalid, props["aria-invalid"])}
       >
         {placeholder === undefined ? null : (
           <option value="">{placeholder}</option>

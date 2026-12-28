@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ICON } from "../icons/registry";
 import { cn } from "../lib/cn";
+import { useCopy } from "../lib/use-copy";
 import { IconButton } from "./icon-button";
 
 export type CodeBlockProps = {
@@ -13,6 +14,8 @@ export type CodeBlockProps = {
   children?: ReactNode;
   copyLabel: string;
   copiedLabel: string;
+  /** Plain-text message announced when the clipboard is unavailable or denied. */
+  copyFailedLabel?: string;
   className?: string;
 };
 
@@ -22,15 +25,11 @@ export function CodeBlock({
   children,
   copyLabel,
   copiedLabel,
+  copyFailedLabel,
   className,
 }: CodeBlockProps) {
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
+  const { status, copy } = useCopy();
+  const copied = status === "copied";
 
   return (
     <figure
@@ -45,11 +44,7 @@ export function CodeBlock({
           icon={copied ? ICON.check : ICON.copy}
           label={copyLabel}
           size="sm"
-          onClick={() => {
-            void navigator.clipboard
-              ?.writeText(code)
-              .then(() => setCopied(true));
-          }}
+          onClick={() => copy(code)}
         />
       </figcaption>
       <pre
@@ -59,7 +54,7 @@ export function CodeBlock({
         <code>{children ?? code}</code>
       </pre>
       <span role="status" className="sr-only">
-        {copied ? copiedLabel : ""}
+        {copied ? copiedLabel : status === "failed" ? copyFailedLabel : ""}
       </span>
     </figure>
   );

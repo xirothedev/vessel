@@ -44,9 +44,11 @@ export function FormField({
           {hint}
         </p>
       ) : null}
-      <p id={errorId} role="alert" className="text-xs text-danger empty:hidden">
-        {error}
-      </p>
+      {error ? (
+        <p id={errorId} role="alert" className="text-xs text-danger">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

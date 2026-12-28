@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState, type ElementType } from "react";
+import type { ElementType } from "react";
 import { Icon } from "../icons/icon";
 import { ICON } from "../icons/registry";
 import { cn } from "../lib/cn";
+import { useCopy } from "../lib/use-copy";
 import { IconButton } from "./icon-button";
 
 export type CitationChipProps = {
@@ -18,6 +19,8 @@ export type CitationChipProps = {
   copyLabel?: string;
   /** Plain-text confirmation announced after copy. */
   copiedLabel?: string;
+  /** Plain-text message announced when the clipboard is unavailable or denied. */
+  copyFailedLabel?: string;
   className?: string;
 };
 
@@ -28,15 +31,11 @@ export function CitationChip({
   linkComponent: LinkComponent = "a",
   copyLabel,
   copiedLabel,
+  copyFailedLabel,
   className,
 }: CitationChipProps) {
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
+  const { status, copy } = useCopy();
+  const copied = status === "copied";
 
   const body = (
     <>
@@ -70,15 +69,11 @@ export function CitationChip({
           label={copyLabel}
           size="sm"
           className="size-6 text-citation"
-          onClick={() => {
-            void navigator.clipboard
-              ?.writeText(citationId)
-              .then(() => setCopied(true));
-          }}
+          onClick={() => copy(citationId)}
         />
       ) : null}
       <span role="status" className="sr-only">
-        {copied ? copiedLabel : ""}
+        {copied ? copiedLabel : status === "failed" ? copyFailedLabel : ""}
       </span>
     </span>
   );

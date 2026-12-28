@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   THEME_STORAGE_KEY,
@@ -76,5 +76,88 @@ describe("ThemeProvider", () => {
     expect(() => render(<Picker />)).toThrow(
       "useTheme must be used inside ThemeProvider",
     );
+  });
+});
+
+type MediaListener = () => void;
+
+function mockSystemDark(initial: boolean) {
+  const listeners = new Set<MediaListener>();
+  let dark = initial;
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    media: query,
+    get matches() {
+      return query.includes("dark") ? dark : false;
+    },
+    addEventListener: (_: string, fn: MediaListener) => listeners.add(fn),
+    removeEventListener: (_: string, fn: MediaListener) => listeners.delete(fn),
+  })) as unknown as typeof window.matchMedia;
+  return {
+    set(next: boolean) {
+      dark = next;
+      listeners.forEach((fn) => fn());
+    },
+    restore() {
+      window.matchMedia = original;
+    },
+  };
+}
+
+describe("ThemeProvider system resolution", () => {
+  test("resolved is dark on first render when the system is dark", () => {
+    const media = mockSystemDark(true);
+    try {
+      render(
+        <ThemeProvider>
+          <Picker />
+        </ThemeProvider>,
+      );
+      expect(screen.getByText("system/dark")).toBeInTheDocument();
+    } finally {
+      media.restore();
+    }
+  });
+
+  test("resolved follows system changes while the preference is System", async () => {
+    const media = mockSystemDark(false);
+    try {
+      render(
+        <ThemeProvider>
+          <Picker />
+        </ThemeProvider>,
+      );
+      expect(screen.getByText("system/light")).toBeInTheDocument();
+      act(() => media.set(true));
+      expect(screen.getByText("system/dark")).toBeInTheDocument();
+    } finally {
+      media.restore();
+    }
+  });
+
+  test("an explicit preference wins over the system value", async () => {
+    const media = mockSystemDark(true);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, "light");
+      render(
+        <ThemeProvider>
+          <Picker />
+        </ThemeProvider>,
+      );
+      expect(await screen.findByText("light/light")).toBeInTheDocument();
+    } finally {
+      media.restore();
+    }
+  });
+
+  test("a stored explicit theme set by the init script survives the first render", () => {
+    window.localStorage.setItem(THEME_STORAGE_KEY, "dark");
+    document.documentElement.dataset.theme = "dark";
+    render(
+      <ThemeProvider>
+        <Picker />
+      </ThemeProvider>,
+    );
+    expect(document.documentElement).toHaveAttribute("data-theme", "dark");
   });
 });

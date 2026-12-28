@@ -1,4 +1,5 @@
 import type { ComponentProps } from "react";
+import { resolveAriaInvalid } from "../lib/aria";
 import { cn } from "../lib/cn";
 import { fieldBase } from "../lib/field-styles";
 
@@ -13,9 +14,9 @@ export function Input({
   return (
     <input
       type={type}
-      aria-invalid={invalid || props["aria-invalid"] || undefined}
       className={cn(fieldBase, "h-9", className)}
       {...props}
+      aria-invalid={resolveAriaInvalid(invalid, props["aria-invalid"])}
     />
   );
 }

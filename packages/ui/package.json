@@ -5,13 +5,17 @@
   "type": "module",
   "exports": {
     "./tokens.css": "./tokens.css",
-    "./lib/*": "./src/lib/*.ts",
     "./icons/registry": "./src/icons/registry.ts",
     "./icons/icon": "./src/icons/icon.tsx",
     "./icons/rich-icon": "./src/icons/rich-icon.tsx",
     "./theme/*": "./src/theme/*.tsx",
     "./components/*": "./src/components/*.tsx",
-    "./qa/*": "./src/qa/*.tsx"
+    "./qa/*": "./src/qa/*.tsx",
+    "./lib/cn": "./src/lib/cn.ts",
+    "./lib/ime": "./src/lib/ime.ts",
+    "./lib/field-styles": "./src/lib/field-styles.ts",
+    "./lib/aria": "./src/lib/aria.ts",
+    "./lib/use-copy": "./src/lib/use-copy.ts"
   },
   "scripts": {
     "build": "bun check --no-script",
