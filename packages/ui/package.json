@@ -4,21 +4,46 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    "./tokens.css": "./tokens.css",
+    "./lib/*": "./src/lib/*.ts",
+    "./icons/registry": "./src/icons/registry.ts",
+    "./icons/icon": "./src/icons/icon.tsx",
+    "./icons/rich-icon": "./src/icons/rich-icon.tsx",
+    "./theme/*": "./src/theme/*.tsx",
+    "./components/*": "./src/components/*.tsx",
+    "./qa/*": "./src/qa/*.tsx"
   },
   "scripts": {
     "build": "bun check --no-script",
     "check": "bun check --no-script",
     "typecheck": "bun check --no-script",
-    "lint": "bun lint --no-script --max-warnings=0 --allow-unsupported ."
+    "lint": "bun lint --no-script --max-warnings=0 --allow-unsupported . && bun run lint:icons && bun run lint:tokens",
+    "lint:icons": "bun scripts/lint-icons.ts",
+    "lint:tokens": "bun scripts/lint-tokens.ts",
+    "test": "bun test"
   },
   "peerDependencies": {
     "react": ">=19.0.0",
     "react-dom": ">=19.0.0"
   },
   "devDependencies": {
+    "@happy-dom/global-registrator": "^21.0.4",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/bun": "^1.5.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "happy-dom": "^21.0.4",
     "typescript": "^5"
+  },
+  "dependencies": {
+    "@phosphor-icons/react": "^2.1.10",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
+    "lucide-react": "^1.96.0",
+    "radix-ui": "^1.10.1",
+    "tailwind-merge": "^3.7.3"
   }
 }

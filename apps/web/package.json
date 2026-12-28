@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "check": "bun check --no-script",
+    "check": "next typegen && bun check --no-script",
     "lint": "bun lint --no-script --max-warnings=0 --allow-unsupported ."
   },
   "dependencies": {
