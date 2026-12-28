@@ -1,8 +1,8 @@
 # Vessel
 
-Vessel is a resource-light documentation, package-composition, and upgrade-context engine for AI agents. The core is written in Blood. The web and admin surfaces use Next.js 16 under Turborepo and Bun.
+Vessel is a resource-light documentation, package-composition, and upgrade-context engine for AI agents. The core is written in Blood. The web, admin, and hosted docs surfaces use Next.js 16 under Turborepo and Bun.
 
-Read `GLOSSARY-MAP.md` before working in a context. Read `ARCHITECTURE.md` before changing or reviewing the system. Read `DESIGN.md` before working on `apps/web` or `apps/admin`. Read `docs/agents/domain.md`, `docs/agents/issue-tracker.md`, and `docs/agents/triage-labels.md` for repo conventions. Run `blood guide` or `blood guide std` when writing Blood.
+Read `GLOSSARY-MAP.md` before working in a context. Read `ARCHITECTURE.md` before changing or reviewing the system. Read `DESIGN.md` before working on `apps/web`, `apps/admin`, `apps/docs`, or `packages/ui`, and read the context `AGENTS.md` for that app/package. Read `docs/agents/domain.md`, `docs/agents/issue-tracker.md`, and `docs/agents/triage-labels.md` for repo conventions. Run `blood guide` or `blood guide std` when writing Blood.
 
 ## Architecture
 
@@ -11,6 +11,8 @@ Read `GLOSSARY-MAP.md` before working in a context. Read `ARCHITECTURE.md` befor
 Vessel is plan-only: no MCP, CLI, or API apply path exists. MCP is read-only, and generative upgrade-plan analysis uses the user's own model key on the user side. Do not add apply, source-mutation, codemod-execution, verification, or rollback paths without updating this architecture and the relevant ADR first.
 
 Design every capability agent-first: expose a discoverable, machine-readable contract (MCP method, CLI JSON/non-interactive mode, or API) with stable versioned output, citations, warnings, and actionable errors. Human UI is a client of the same contract, not the only path. Keep BYOK credential setup, plan approval, and operator/admin job controls as explicit permissioned gates.
+
+UI starting bases are pinned git submodules under `references/` (`next-shadcn-admin-dashboard` for `apps/admin`; `fumadocs` for the Fumadocs reader in `apps/web` and the hosted-only `apps/docs`). Read the relevant template's `AGENTS.md` first, reuse the maximum useful code, and customize only missing or unfit parts. Direct code copying/adaptation is allowed only from MIT/Apache-2.0/BSD/ISC sources with full LICENSE/NOTICE retained and a `THIRD_PARTY_NOTICES.md` source/commit record; AGPL/SSPL/enterprise `ee/` carve-outs are pattern-reference only. Never copy Context7 source. `apps/docs` is hosted-only and not part of the self-host Docker/Compose bundle.
 
 ## Agent skills
 

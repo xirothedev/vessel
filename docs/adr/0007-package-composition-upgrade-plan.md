@@ -50,7 +50,7 @@ All new records are tenant/visibility scoped per [ADR-0006](0006-storage-schema-
 ### Release and compatibility records
 
 - **`ReleaseEntry`**: normalized changelog or release-note section tied to a library/version with category, raw text, links, code fences, inline API names, citations, and confidence. It is deterministic extract; it is not a generated summary.
-- **`ChangeEvent`**: a release entry plus affected symbols/packages/runtimes, breaking tri-state (`yes|no|unknown`), `breakingBasis` (`semver_major|conventional_breaking|changeset_major|explicit_note|unknown`; `api_diff` is reserved for future source/API-diff support and is never emitted in v1), replacement, migration text, code examples, recipe references, and confidence.
+- **`ChangeEvent`**: a release entry plus affected symbols/packages/runtimes, breaking tri-state (`yes|no|unknown`), `breakingBasis` (`semver_major|conventional_breaking|changeset_major|explicit_note|unknown`; `api_diff` remains reserved and is never emitted in v1), replacement, migration text, code examples, recipe references, and confidence. The read-only `diff-code` MCP tool added in ticket #16 compares indexed source snapshots on demand but does not populate `ChangeEvent` or emit `api_diff`.
 - **`CompatibilityConstraint`**: peer, runtime, engine, conflict, or compatibility requirement with source provenance, raw requirement, evaluation state (`satisfied|unsatisfied|unknown`), and citations. It extends the package relationship data in [ADR-0006](0006-storage-schema-retrieval-ranking.md) without creating a separate dependency solver.
 - **`CompositionRecipe` / `CompositionRecipeStep`**: cited, non-executable guidance for installing, configuring, or composing a package/version set. Recipes may include prose and code examples as data, with package/version criteria, steps, confidence, and citations. They contain no shell, HTTP, AI, or codemod execution steps.
 
@@ -103,7 +103,7 @@ It is not a package-manager solver, installer, upgrade planner, or model-based i
 - Never infer breaking change from a major bump alone when note evidence is missing; preserve raw text and original citations.
 - Migration hints (find/replace pairs, before/after snippets, renamed symbols) are data for agents/users, never executable code.
 - Release date precedence: registry publish timestamp -> Git release/tag/commit -> structured first-party release note -> `null`. Crawl time, sitemap `lastmod`, HTTP `Last-Modified`, and file mtime are never release dates.
-- V1 does not diff source/API tags to discover breaking changes; that remains a future optional plugin requiring separate trust review.
+- V1 exposes the read-only `diff-code` MCP tool over already-indexed source snapshots for agent context (signature-based possibly-breaking hints, not compatibility proof), but it does **not** automatically convert source diffs into `ChangeEvent` breaking-change claims or emit `breakingBasis: api_diff`. Automatically extracting source/API diffs into upgrade-change analysis remains a future optional plugin requiring a separate decision and trust review.
 
 ### Upgrade guide
 
@@ -176,9 +176,9 @@ Vessel has no apply command, apply endpoint, verification runner, rollback runne
 
 ### MCP
 
-- Direct tools remain read-only and preserve Context7-compatible tool names/arguments per [ADR-0003](0003-mcp-contract.md): `resolve-library-id`, `query-docs`, `search`, `resolve-composition`, `get-upgrade-guide`, and read-only deterministic `plan-upgrade` preview (indexed evidence plus optional allowed workspace facts on local/self-host).
+- Direct tools remain read-only and preserve Context7-compatible tool names/arguments per [ADR-0003](0003-mcp-contract.md): `resolve-library-id`, `query-docs`, `search`, `resolve-composition`, `get-upgrade-guide`, read-only deterministic `plan-upgrade` preview (indexed evidence plus optional allowed workspace facts on local/self-host), and the opt-in source-code tools `grep-code`, `glob-code`, `read-code`, `find-symbol`, and `diff-code` over already-indexed source snapshots.
 - MCP never ingests, controls jobs, writes workspace/plan files, stores/uses model keys, or applies edits. Hosted MCP denies local workspace access with `workspace_path_denied`.
-- Code mode exposes only `docs`/`search` discovery and sandboxed `execute` over allowlisted read-only methods; no filesystem/network/environment/shell/mutation/apply.
+- Code mode exposes only `docs`/`search` discovery and sandboxed `execute` over allowlisted read-only methods (including `vessel.grepCode`, `vessel.globCode`, `vessel.readCode`, `vessel.findSymbol`, and `vessel.diffCode` when enabled on the credential); no filesystem/network/environment/shell/mutation/apply. MCP source-code tools never trigger ingestion or auto-indexing.
 - Vessel-native responses use `VesselAnswer` schemaVersion `"1"` with citations, warnings, confidence/unknown, pagination/cursor, stable error codes, and markdown fallback.
 
 ### CLI
@@ -203,6 +203,8 @@ Vessel has no apply command, apply endpoint, verification runner, rollback runne
 - `upgrade_plans`, `plan_files` (metadata/path/URI/SHA-256 digest), `analysis_runs`;
 - optional `workspace_compositions` snapshot metadata.
 
+The source-code index tables in [ADR-0006](0006-storage-schema-retrieval-ranking.md) (`code_indexes`, `code_files`, `code_symbols`, `code_references`, and source-code chunks) support read-only `grep-code`/`glob-code`/`read-code`/`find-symbol`/`diff-code` queries. `diff-code` results are derived on demand (optionally cached); they add no apply/verification records and do not auto-populate `ChangeEvent.api_diff`.
+
 There are no apply/verification/rollback execution tables or executable codemod artifact tables in Vessel v1. Plan files live in workspace/artifact storage; the database stores tenant-scoped metadata and digests. BYOK credentials are never stored in the database.
 
 `release_entries` and `change_events` (and applicable composition guidance) are indexed for retrieval with filters by library/version/page kind; embeddings are not required for v1 composition/upgrade retrieval. Reuse ADR-0006 FTS/ranking/snapshot rules; no full index in RAM.
@@ -215,4 +217,4 @@ Schema changes are forward-only numbered migrations recorded in `schema_migratio
 - Vessel's safety boundary is simpler: it never applies code, executes codemods, or owns verification/rollback state. The user's agent owns plan application under the plan standard.
 - MCP stays read-only; useful workspace-aware analysis and plan-file generation happen through agent-callable CLI user scope with user-side BYOK.
 - Earlier research/ADR-0002/ADR-0003/ADR-0006 wording that described Vessel applying edits, executing codemod dry-runs, or billing codemod execution is superseded by this plan-only boundary; those documents and the research notes are updated or marked superseded to match.
-- Remaining follow-ups: additional manifest adapters for PyPI/Cargo/Go; concrete CLI flags beyond the core commands; exact plan schema versioning details and fixture corpus; web/admin IA for plans in [#16](https://github.com/xirothedev/vessel/issues/16); deployment topology in [ADR-0008](0008-deployment-topology-operator-workflows.md); optional future codemod execution requires a separate ADR and trust model.
+- Remaining follow-ups: additional manifest adapters for PyPI/Cargo/Go; concrete CLI flags beyond the core commands; exact plan schema versioning details and fixture corpus; web/admin/docs IA, design system, and plan-preview UI resolved in [ADR-0009](0009-web-surfaces-design-system-tools-seo.md); deployment topology in [ADR-0008](0008-deployment-topology-operator-workflows.md); optional future codemod execution requires a separate ADR and trust model. Source-code `diff-code` schema/index support is in [ADR-0006](0006-storage-schema-retrieval-ranking.md) and remains read-only; automatic `api_diff` change-event extraction is still not in v1.

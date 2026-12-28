@@ -6,6 +6,7 @@ Vessel uses multiple bounded contexts. Read the glossary for each context that t
 | ---------------------------------------- | -------------------------------- | ------------------------------ |
 | User web (`apps/web`)                    | `apps/web/GLOSSARY.md`           | `apps/web/docs/adr/`           |
 | Admin web (`apps/admin`)                 | `apps/admin/GLOSSARY.md`         | `apps/admin/docs/adr/`         |
+| Docs site (`apps/docs`)                  | `apps/docs/GLOSSARY.md`          | `apps/docs/docs/adr/`          |
 | API backend (`apps/api`)                 | `apps/api/GLOSSARY.md`           | `apps/api/docs/adr/`           |
 | CLI (`apps/cli`)                         | `apps/cli/GLOSSARY.md`           | `apps/cli/docs/adr/`           |
 | MCP server (`apps/mcp`)                  | `apps/mcp/GLOSSARY.md`           | `apps/mcp/docs/adr/`           |

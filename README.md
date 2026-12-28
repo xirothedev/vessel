@@ -1,27 +1,29 @@
 # Vessel
 
-Vessel is a fast, resource-light documentation, package-composition, and upgrade-context engine for AI agents. The core is written in [Blood](https://github.com/anomalyco/blood); the user and admin surfaces use Next.js 16 with Turborepo and Bun.
+Vessel is a fast, resource-light documentation, package-composition, and upgrade-context engine for AI agents. The core is written in [Blood](https://github.com/anomalyco/blood); the user, admin, and hosted documentation surfaces use Next.js 16 with Turborepo and Bun.
 
 ## Repository layout
 
-| Path                 | Purpose                                          |
-| -------------------- | ------------------------------------------------ |
-| `apps/web`           | User-facing web application                      |
-| `apps/admin`         | Admin web application                            |
-| `apps/api`           | Blood HTTP API backend                           |
-| `apps/cli`           | Blood CLI                                        |
-| `apps/mcp`           | Blood MCP server with direct and code mode tools |
-| `apps/worker`        | Blood indexing and snapshot worker               |
-| `packages/core`      | Blood domain types and pure logic                |
-| `packages/store`     | Blood persistence layer                          |
-| `packages/ingest`    | Blood ingestion orchestration                    |
-| `packages/resolver`  | Blood library/package resolver                   |
-| `packages/search`    | Blood retrieval and ranking                      |
-| `packages/codemod`   | Blood upgrade analysis and plan logic            |
-| `packages/ui`        | Shared React UI primitives                       |
-| `packages/contracts` | Shared TypeScript contracts                      |
+| Path                 | Purpose                                                                   |
+| -------------------- | ------------------------------------------------------------------------- |
+| `apps/web`           | User-facing web application (Vessel shell + Fumadocs UI library reader)   |
+| `apps/admin`         | Admin web application                                                     |
+| `apps/docs`          | Hosted-only Vessel documentation site (Fumadocs; not in self-host bundle) |
+| `apps/api`           | Blood HTTP API backend                                                    |
+| `apps/cli`           | Blood CLI                                                                 |
+| `apps/mcp`           | Blood MCP server with direct and code mode tools                          |
+| `apps/worker`        | Blood indexing and snapshot worker                                        |
+| `packages/core`      | Blood domain types and pure logic                                         |
+| `packages/store`     | Blood persistence layer                                                   |
+| `packages/ingest`    | Blood ingestion orchestration                                             |
+| `packages/resolver`  | Blood library/package resolver                                            |
+| `packages/search`    | Blood retrieval and ranking                                               |
+| `packages/codemod`   | Blood upgrade analysis and plan logic                                     |
+| `packages/ui`        | Shared design tokens, React UI primitives, and icon registries            |
+| `packages/contracts` | Shared TypeScript contracts                                               |
+| `references/`        | Pinned reference-template git submodules (admin starter, Fumadocs)        |
 
-Agent instructions live in `AGENTS.md`. Domain vocabulary is mapped in `GLOSSARY-MAP.md`. The cross-cutting architecture map lives in `ARCHITECTURE.md`.
+Agent instructions live in `AGENTS.md` (plus app/package `AGENTS.md` files). Domain vocabulary is mapped in `GLOSSARY-MAP.md`. The cross-cutting architecture map lives in `ARCHITECTURE.md`; the design and copy contract lives in `DESIGN.md`; reference-template attribution lives in `THIRD_PARTY_NOTICES.md`.
 
 ## Quick start
 
@@ -78,3 +80,8 @@ The v1 deployment topology, Docker-first self-host install/update flow, CLI/MCP
 agent installation and auto-update, configuration/secrets, operator/admin
 workflows, code-mode sandbox, and hosted resource budgets are recorded in
 [docs/adr/0008-deployment-topology-operator-workflows.md](./docs/adr/0008-deployment-topology-operator-workflows.md).
+The v1 web, admin, and hosted docs information architecture, Next.js/frontend
+architecture, design system and UX principles, server-side per-credential tool
+exposure, Context7 source-code tools, SEO/GEO strategy, reference-template
+licensing, and v1.1 Context7-parity roadmap are recorded in
+[docs/adr/0009-web-surfaces-design-system-tools-seo.md](./docs/adr/0009-web-surfaces-design-system-tools-seo.md).

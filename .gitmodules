@@ -1,0 +1,6 @@
+[submodule "references/next-shadcn-admin-dashboard"]
+	path = references/next-shadcn-admin-dashboard
+	url = https://github.com/arhamkhnz/next-shadcn-admin-dashboard
+[submodule "references/fumadocs"]
+	path = references/fumadocs
+	url = https://github.com/fuma-nama/fumadocs

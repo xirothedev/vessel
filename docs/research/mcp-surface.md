@@ -3,7 +3,7 @@
 - Ticket: [#7](https://github.com/xirothedev/vessel/issues/7)
 - Date: 2026-12-26
 - Scope: Vessel v1 MCP tool surface, Context7 compatibility, single-tool search and code-mode patterns, and response shapes for package docs, package composition, and codemod guidance
-- Status: research complete; input to contract decision [#10](https://github.com/xirothedev/vessel/issues/10); dry-run/apply/workspace-diff and `includeDiff` recommendations superseded by [ADR-0003](../adr/0003-mcp-contract.md) and [ADR-0007](../adr/0007-package-composition-upgrade-plan.md) (MCP v1 is a read-only deterministic preview that never dry-runs, applies, writes plans, or calls models)
+- Status: research complete; input to contract decision [#10](https://github.com/xirothedev/vessel/issues/10); dry-run/apply/workspace-diff and `includeDiff` recommendations superseded by [ADR-0003](../adr/0003-mcp-contract.md) and [ADR-0007](../adr/0007-package-composition-upgrade-plan.md) (MCP v1 is a read-only deterministic preview that never dry-runs, applies, writes plans, or calls models). Source-code tools (`grep-code`, `glob-code`, `read-code`, `find-symbol`, `diff-code`), server-side per-credential tool exposure, and separate direct/code-mode optimization were added by ticket #16 in ADR-0003/ADR-0009.
 
 ## Executive recommendation
 

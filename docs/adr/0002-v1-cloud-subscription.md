@@ -153,7 +153,11 @@ this ADR records the two-mode requirement and the billing model.
   teamspaces and permissions ([#21](https://github.com/xirothedev/vessel/issues/21)),
   analytics dashboards ([#22](https://github.com/xirothedev/vessel/issues/22)),
   and IDE plugins ([#23](https://github.com/xirothedev/vessel/issues/23)).
-  Self-service signup and custom domains also remain v1.1.
+  Self-service signup and custom domains also remain v1.1. Context7-parity
+  features planned for v1.1 (Members/teamspaces, Policies, Rules, Skills over
+  MCP, Library Owners, Add Library public flow, public Tasklist, additional
+  connectors, feedback) are recorded in [ADR-0009](0009-web-surfaces-design-system-tools-seo.md)
+  and do not change v1 scope.
 
 ## Alternatives not chosen
 

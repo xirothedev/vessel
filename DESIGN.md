@@ -1,19 +1,306 @@
 # Vessel Design Contract
 
-This file owns UI and UX design specifications for `apps/web` and `apps/admin`: design tokens, icon rules, component naming, responsive rules, and user-facing copy.
+This file owns UI and UX design specifications for `apps/web`, `apps/admin`, and
+`apps/docs`, plus shared tokens/primitives in `packages/ui`: aesthetic
+direction, semantic tokens, icon rules, component conventions, responsive and
+accessibility rules, information architecture, UX principles, copy ownership,
+and SEO/GEO content rules. Normative architecture decisions live in
+[`docs/adr/0009-web-surfaces-design-system-tools-seo.md`](docs/adr/0009-web-surfaces-design-system-tools-seo.md)
+and [ADR-0003](docs/adr/0003-mcp-contract.md)/[ADR-0007](docs/adr/0007-package-composition-upgrade-plan.md)/[ADR-0008](docs/adr/0008-deployment-topology-operator-workflows.md).
+Keep glossary files strictly as glossaries; do not move design rules there.
 
 ## Status
 
-No UI design decisions are locked yet. The user web and admin web surfaces start as Next.js 16 scaffolds and follow the shared rules below.
+UI/UX decisions are locked by ADR-0009 (ticket #16). `apps/web` and
+`apps/admin` are the user and operator clients; `apps/docs` is the hosted-only
+Vessel documentation site. All three are Next.js 16 surfaces over the same
+agent-first Blood API contracts. Vessel remains plan-only and MCP read-only:
+no UI exposes apply, verify, rollback, model-key storage, or UI-only
+capabilities.
 
-## Baseline
+## Aesthetic direction and tokens
 
-- Styling uses Tailwind v4 utilities only. No hand-rolled CSS files or inline style objects.
-- Shared tokens live in `@theme` design tokens. Colors and dimensions never use raw literals outside token definitions.
-- Functional icons use `lucide-react` through the shared `Icon` registry in `@vessel/ui`. Decorative icons use `react-icons/pi` (Phosphor Duotone) through `RichIcon`.
-- Every app file targets 300 formatted lines or fewer and imports workspace packages only through declared `package.json#exports`.
-- UI copy uses ASD-STE100 Simplified Technical English. Vietnamese copy, when added, uses accurate diacritics.
+- **Direction:** technical editorial docs plus operator console. Library and
+  documentation views are readable, calm, and typographic; admin views are
+  scannable, dense, and precise. One accent color, flat borders, minimal
+  shadows, restrained elevation, and clear status tones.
+- **Token source:** shared semantic tokens live in `packages/ui/tokens.css`
+  and map into Tailwind v4 via `@theme inline`. Apps consume tokens through
+  utilities or `var(--color-*)` where CSS variables are required. Raw hex
+  values, arbitrary pixel literals, and screen-specific colors are not allowed
+  outside token definitions and documented fallback exceptions (SVG/canvas/
+  `themeColor`/media fallbacks); `lint:tokens` ratchets the baseline to zero.
+- **Utilities only:** Tailwind v4 utilities are the styling mechanism. No
+  hand-rolled CSS files or inline `style={{}}` objects. Wrap element resets in
+  `@layer base`; add `@source` paths so monorepo UI package files are scanned.
+  Use Tailwind v4 names (`shadow-xs`, `rounded-sm`, `bg-linear-*`,
+  `outline-hidden`, etc.).
+- **Typography:** Geist for UI/prose and Geist Mono for code, identifiers,
+  versions, paths, hashes, and audit details, loaded through `next/font`. Use
+  tokenized type scale, leading, and tracking; never arbitrary pixel sizes.
+- **Theme:** one theme provider per app supporting Light, System, and Dark;
+  System is the default. Tokens define both themes with WCAG 2.2 AA contrast.
+- **Color roles:** background, surface, raised, overlay, border/line, primary/
+  secondary/muted text, one accent, semantic success/warning/danger/info,
+  citation/provenance highlight, focus ring, and code syntax tokens. Status is
+  always paired with icon and text label, never color alone.
+- **Shape/elevation/motion:** flat borders and minimal shadows; purposeful,
+  short transitions using motion tokens. Respect `prefers-reduced-motion`;
+  public docs/library pages avoid decorative motion and animation-gated
+  content.
 
-## Open Design Work
+## Icons, primitives, and component rules
 
-UI/UX design is tracked through the Wayfinder map until the agent and operator workflows are decided.
+- **Functional icons:** `lucide-react` only through the `Icon` registry in
+  `@vessel/ui` (`<Icon icon={ICON.<concept>} />`). Never import `lucide-react`
+  in app code.
+- **Decorative icons:** Phosphor Duotone through `RichIcon` for hero,
+  empty-state, or illustration moments. Never draw Unicode glyphs/emojis as
+  icons in JSX.
+- **Accessibility of icons:** `Icon` and `RichIcon` set `aria-hidden="true"`
+  and `focusable="false"`; every icon-only button/link has an
+  `aria-label` or `aria-labelledby`. Record intentionally shared icon concepts
+  in `ICON_SHARED_KEYS`; a test fails unrecorded duplicates. CI runs
+  `lint:icons`.
+- **Shared primitives:** Button, IconButton, Input, Textarea, Select, Dialog/
+  Sheet, Tabs, Badge, Alert/Callout, Toast, Tooltip, Popover, CommandPalette,
+  DataTable, Pagination, Breadcrumb, CitationChip, ProvenanceBadge,
+  StatusIconLabel, CodeBlock, DiffViewer, EmptyState, Skeleton, ErrorState,
+  ConfirmDialog, and RouteEditor live once in `@vessel/ui` with `cva` + `cn`.
+  Fold variants into the shared component and delete app-local copies.
+- **Naming/structure:** name by domain role (`library-version-header.tsx`,
+  `source-route-editor.tsx`), not wizard step numbers; flat domain-grouped
+  folders; one screen = one file; target <=250 formatted lines and hard cap 300
+  lines; workspace imports only through declared `package.json` exports; no
+  folder barrel files; hooks run unconditionally before early returns.
+- **Forms:** use native form implicit submission where possible; custom Enter
+  handlers must be IME-safe (`isImeSafeEnter`). Use `react-hook-form` + Zod
+  schemas colocated with forms (skip RHF only for trivial required-only
+  forms). Route editors are shared by `/new` and `/[id]`; `*FormModal` dialogs
+  only for inline list edits. Style `aria-invalid`/`:user-invalid` after
+  interaction.
+- **Data/util separation:** pure view-model modules must not import UI or
+  TanStack Query hooks; keep URL/state helpers and cache appliers unit-testable.
+
+## Responsive and accessibility contract
+
+- **Breakpoints:** 375px mobile, 768px tablet, 1024–1440px desktop. Use
+  CSS-first `md:`/`lg:`/`xl:` utilities; never `window.innerWidth` state.
+- **Navigation:** all primary navigation is reachable below 1024px via
+  drawer/sheet; split panes become responsive drilldowns; dense tables become
+  stacked cards or scroll inside `overflow-x-auto` containers.
+- **Keyboard and focus:** visible `:focus-visible` rings; command palette
+  (Cmd/Ctrl+K and `/` where appropriate), search results, tabs, peeks, and
+  dialogs are fully keyboard operable with predictable focus order/return.
+  Skip link, semantic landmarks, one visible H1, logical heading order.
+- **Status and async:** `aria-live` announces async status in plain text;
+  loading/empty/error states are explicit per widget; errors show a stable
+  code key and request ID without secrets, stack traces, SQL, or raw private
+  data.
+- **Compatibility:** forced-colors support, reduced-motion support, WCAG 2.2
+  AA contrast, 44px minimum touch targets, no color-only status; primary media
+  above the fold uses `priority`/`fetchpriority="high"`; lazy-load below-fold
+  media.
+
+## Information architecture
+
+### User web (`apps/web`)
+
+- Global nav: Search, Libraries, Composition, Upgrade, Sources, Connect,
+  Account. Public help covers search, libraries, upgrade guides, and Connect;
+  signed-in hosted users get account/credentials/billing and paid tenant
+  private sources; free tier is public-catalog read-only with a waitlist link
+  and no self-service signup; self-host/local uses an implicit single-owner
+  session.
+- Shell: global header search plus Vessel shell `@vessel/ui`; library snapshot
+  documentation renders through the **Fumadocs UI 17.x reader layer** from the
+  Blood API only. Catalog/search/composition/upgrade/connect/account/sources
+  are Vessel-owned pages.
+- Routes:
+  - `/search?q=&library=&ecosystem=&version=&cursor=` — cited answer preview,
+    ranked snippets, facets, cursor load-more, loading/empty/error states; URL
+    query state is authoritative; no raw JSON view or model call.
+  - `/libraries` — public catalog with filters/pagination.
+  - `/libraries/<ecosystem>/<name>` — versionless canonical library page;
+    alias paths 308-redirect; tabs Docs, Composition, Upgrades; Used by when
+    available.
+  - `/libraries/<ecosystem>/<name>/versions/<version>` — immutable version
+    page with tab set Docs, Composition, Upgrades, Used by; snapshot/provenance
+    metadata; closest/latest warning; partial/preparing warning and not indexed.
+  - `/composition` — explicit package list default, optional manifest/lockfile
+    upload/paste, self-host allowed-root workspace path only (hosted rejects
+    path input with `workspace_path_denied`); read-only verdict, packages,
+    documentation snapshots, edges, constraints, conflicts, recipes, citations;
+    no install/solve/apply.
+  - `/upgrade` and library `Upgrades` — range/library filters, tri-state
+    breaking/category/date timeline with cited release, migration, and codemod
+    text as untrusted data plus recipes; deterministic `plan-upgrade` preview
+    with `applyAvailable: false`; plan file only via CLI BYOK handoff; no
+    model/secret/apply/verify/rollback UI.
+  - `/sources` — gated paid tenant private ingestion (submit/status/refresh
+    private sources, job/snapshot status, warnings/provenance); free tier sees
+    upgrade/waitlist guidance and cannot create private jobs.
+  - `/connect` — curl install command + `vessel setup`, agent adapter checklist
+    (Claude Code, Codex, OpenCode, Cursor, VS Code/Copilot, Antigravity CLI),
+    stdio/hosted Streamable HTTP config, docs links.
+  - `/account` — plan/credits, usage ledger, invoices, PayPal links/top-up
+    status, credentials with create/revoke scoped per mode (secret shown once),
+    and per-credential tool allowlist/experimental-tool switches with
+    server-side effect.
+- Search uses Linear-style URL filters, peek/preview without losing results,
+  keyboard navigation, and command palette. Citations open the exact
+  snapshot/version/section/path and copy stable citation IDs/provenance.
+
+### Admin web (`apps/admin`)
+
+- Based on `references/next-shadcn-admin-dashboard` (read template first,
+  reuse maximally, customize gaps). Desktop sidebar, mobile topbar + drawer,
+  persistent environment/profile/release banner, shared hosted sign-in or
+  local implicit operator session.
+- Sections: **Overview**, **Sources**, **Libraries**, **Aliases**, **Jobs**,
+  **Diagnostics**, **Audit**, **Settings**.
+- Workflows: source route editor (verify/test before enable, status icon +
+  label, refresh/submit, destructive confirmations); read-only library/
+  snapshot/provenance inspection; alias CRUD with provenance, confidence,
+  precedence, versioning, and audit; queue/job controls (`drain` keeps queued
+  jobs, `retry` creates a new job with `retry_of`, queued cancel immediate,
+  running cancel cooperative, confirmations show affected counts/states and
+  mandatory reason, overrides); diagnostics panels (readiness, workers,
+  circuit breaker, `embedding_pending`, migrations, backups, sidecars,
+  resources, errors) with reproducible URL state; append-only audit table with
+  URL state; read-only effective `vessel.json`/env config, validation warnings,
+  update state, and tenant policy caps.
+- Deploy/update/restore are status-only in admin UI; CLI/scripts execute them.
+  No `vessel.json` editing UI; runtime data changes go through admin API/CLI
+  with audit. Admin is API/CLI-first; no UI-only flows.
+
+### Docs app (`apps/docs`)
+
+- Separate hosted-only Next.js app using latest Fumadocs full structure/
+  features for all Vessel documentation, with `@perfect-docs` rules and all
+  Fumadocs search features enabled. API/MCP reference uses Fumadocs OpenAPI
+  integration (Scalar only later if needed).
+- Provides HTML, Markdown output, `llms.txt`, and docs search API in v1; SEO/
+  GEO rules apply. Not included in Docker Compose/self-host bundles. Analytics,
+  unanswered questions, and WebMCP are deferred beyond v1.
+
+### Context7 parity roadmap (v1.1; not v1)
+
+Members/teamspaces, Policies, Rules, Skills over MCP, Library Owners, Add
+Library public flow, public Tasklist, additional source connectors/onboarding
+flows, and documentation feedback are planned for v1.1. v1 keeps the admin IA
+above plus credential tool configuration under `/account`. Any write-capable
+MCP/admin parity would require a new ADR; MCP stays read-only, and pricing
+stays per ADR-0002/0008.
+
+## Adopted UX principles
+
+1. **Library catalog + immutable snapshots** — canonical IDs and URLs, immutable
+   versioned snapshots, active snapshot visibility, provenance, alias redirects.
+2. **Typed directional relations** — show edge/constraint direction and kind
+   with citations; never infer compatibility from major bumps alone.
+3. **Precise citation UX** — stable citation IDs, exact snapshot/version/
+   section/path links, copyable citations, every claim/preview cites sources.
+4. **Linear-style search** — URL state, facets/filters, keyboard nav, peek,
+   cursor load-more, command palette; loading/empty/error states.
+5. **Plan-only upgrade timeline handoff** — tri-state breaking/category/date
+   timeline, cited release/migration/codemod text, recipes, deterministic
+   preview `applyAvailable:false`, CLI BYOK plan handoff; no apply/verify/
+   rollback/model-secret UI.
+6. **Stripe-style credits/usage/keys** — plan/credits/usage ledger/invoices/
+   PayPal/top-up status and one-time-secret credentials with server-side tool
+   config.
+7. **Vessel queue semantics** — drain keeps queued jobs; retry creates a new
+   job with `retry_of`; queued cancel immediate/running cooperative;
+   confirmation shows affected counts/states and requires a reason.
+8. **Versioned alias override + audit** — provenance, confidence, precedence,
+   versioning, and audit; canonical resolution is documented.
+9. **Reproducible diagnostics/audit URL state** — time range/filter/tab/
+   selection in URL; shareable; secrets/private data redacted.
+10. **Source onboarding verify/test** — validate/test before enabling, status
+    icon + label, actionable errors, confirmation for destructive actions.
+11. **Accessibility and responsive discipline** — focus order, keyboard paths,
+    `aria-live`, forced colors, reduced motion, drawer/stack-card layouts.
+
+## Copy contract
+
+- **Language:** English-first for v1 in ASD-STE100 Simplified Technical
+  English: short sentences, active voice, one instruction per sentence,
+  consistent terms, no idioms/slang. Vietnamese copy, when added later, uses
+  accurate diacritics. Do not mix Vietnamese and English UI copy in one
+  surface.
+- **Ownership:** feature authors draft copy in the PR; the owner gives final
+  approval. No placeholder/lorem copy or unlabeled placeholder controls.
+- **Error copy:** state outcome + next step, include a stable technical code
+  key (and request ID when available), never include secrets/tokens/stack
+  traces/SQL/internal hostnames or raw private content. Error copy is plain
+  text (toasts use `role="status"` with no leading icon glyph).
+- **User vs admin boundary:** user web uses outcome-oriented terms and explains
+  next steps; admin console uses operator-precise terms and may show technical
+  state names/codes, metadata, job states, and sanitized diagnostics. Admin
+  copy never leaks private documents or secrets.
+
+### Canonical term table
+
+| Concept                    | Canonical term                      | User web / docs label              | Admin console label  | Avoid / notes                               |
+| -------------------------- | ----------------------------------- | ---------------------------------- | -------------------- | ------------------------------------------- |
+| Canonical library identity | Library                             | Library                            | Library              | Repo/repository only for Git source context |
+| Versioned docs snapshot    | Library version / Snapshot          | Version                            | Snapshot             | Build/release copy                          |
+| Indexed origin             | Source                              | Source                             | Source               | Feed/crawler                                |
+| Dependency context         | Composition                         | Composition                        | Composition          | Install plan/solve                          |
+| Cited guidance             | Recipe                              | Recipe                             | Recipe               | Script/codemod runner                       |
+| Upgrade guidance           | Upgrade guide                       | Upgrade guide                      | Upgrade guide        | Migration script/apply plan                 |
+| Deterministic preview      | Plan preview                        | Plan preview                       | Plan preview         | Plan file/patch                             |
+| Persisted output           | Plan file                           | Plan file                          | Plan file            | Patch/codemod                               |
+| Source evidence            | Citation                            | Citation                           | Citation             | Reference (use citation)                    |
+| Compatibility result       | Verdict                             | Verdict                            | Verdict              | Status (reserve for jobs)                   |
+| Breaking change            | Breaking change                     | Breaking change                    | Breaking change      | Major bump/guess                            |
+| Workspace context          | Workspace                           | Workspace                          | Workspace            | Project folder (unless folder path)         |
+| MCP credential             | Credential                          | Credential                         | Credential           | Token/API key as canonical term             |
+| Tool exposure setting      | Tool allowlist / Experimental tools | Enabled tools / Experimental tools | Tool exposure policy | Client-side feature flag                    |
+| Ingestion work             | Job                                 | Job                                | Ingestion job        | Task (reserve Task for v1.1 Tasklist)       |
+| Queue control              | Drain                               | Drain (admin)                      | Drain                | Flush                                       |
+| Operator action record     | Audit event                         | Audit event                        | Audit event          | Log line                                    |
+| Diagnostic information     | Diagnostics                         | Diagnostics                        | Diagnostics          | Debug dump                                  |
+| Alias override             | Alias override                      | Alias                              | Alias override       | Redirect (use redirect only for HTTP)       |
+| Vessel documentation       | Vessel docs                         | Docs                               | Docs                 | Docs7                                       |
+
+## SEO and GEO rules
+
+- Public indexable URLs: canonical `/libraries/<ecosystem>/<name>` and
+  `/libraries/<ecosystem>/<name>/versions/<version>` plus `/libraries`,
+  public docs pages, and `/connect`; aliases 308-redirect; `/search?...` and
+  filtered results are `noindex,follow`; admin, account, credentials, API/MCP,
+  audit, private tenant data, and partial/preparing snapshots are
+  `noindex`/disallowed. Self-host defaults to noindex unless configured public.
+- Render primary content in initial server HTML; answer-first summaries,
+  semantic landmarks/headings/stable anchors, visible snapshot/version/source/
+  commit/provenance and last-updated dates, primary-source citations, tables/
+  code blocks, internal links, and entity-disambiguation links.
+- Metadata and JSON-LD are generated server-side from typed API data:
+  canonical/OG/Twitter metadata; `WebSite` + `SearchAction`,
+  `SoftwareSourceCode`, `TechArticle`, `BreadcrumbList`, `ItemList`, and
+  genuine `FAQPage`/`HowTo` only; no fabricated ratings/reviews. Validate in CI.
+- `robots.txt` and sitemaps are profile-generated; `lastmod` comes from
+  snapshot/release metadata, never crawl time. Hosted public origins allow
+  search/AI crawlers by default with operator opt-out.
+- `apps/docs` adds Markdown, `llms.txt`, and docs search API; public library/
+  version pages provide Markdown/content-negotiation representations with
+  canonical HTML as primary. Performance targets and Lighthouse thresholds are
+  enforced in rendered-page QA.
+
+## Verification and quality gates
+
+- No frontend task is done until the rendered page is checked in a real
+  browser: DOM and computed CSS, 375/768/1024–1440 viewports, console errors,
+  keyboard/focus walk, accessibility states, and one performance trace; record
+  a QA report with screenshots and Lighthouse SEO/best-practices/accessibility
+  results. Source-only diffs are not completion.
+- Use signed-in browse for functional workflow walks and a clean isolated
+  browser for performance/visual audits. Split heavy client components with
+  `next/dynamic` when not needed for first paint and verify LCP priority on
+  above-the-fold media.
+- CI gates: `lint:icons`, `lint:tokens`, icon shared-key tests, typecheck/
+  lint/test, metadata/JSON-LD/sitemap checks, and docs build/OpenAPI-reference
+  drift checks. Check both 375px and desktop layouts for stack cards/drawers
+  and confirm no leaked secrets or raw private content in UI/errors.
