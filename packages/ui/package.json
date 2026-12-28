@@ -15,7 +15,8 @@
     "./lib/ime": "./src/lib/ime.ts",
     "./lib/field-styles": "./src/lib/field-styles.ts",
     "./lib/aria": "./src/lib/aria.ts",
-    "./lib/use-copy": "./src/lib/use-copy.ts"
+    "./lib/use-copy": "./src/lib/use-copy.ts",
+    "./lib/use-focus-return": "./src/lib/use-focus-return.ts"
   },
   "scripts": {
     "build": "bun check --no-script",
@@ -38,6 +39,7 @@
     "@types/bun": "^1.5.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "axe-core": "^4.14.1",
     "happy-dom": "^21.0.4",
     "typescript": "^5"
   },

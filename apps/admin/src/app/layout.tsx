@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { SkipLink } from "@vessel/ui/components/skip-link";
 import { ThemeProvider, ThemeScript } from "@vessel/ui/theme/theme-provider";
 import "./globals.css";
 
@@ -29,7 +30,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <ThemeScript />
       </head>
       <body className="min-h-full flex flex-col">
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          <SkipLink href="#main-content" label="Skip to main content" />
+          {children}
+        </ThemeProvider>
       </body>
     </html>
   );

@@ -48,7 +48,10 @@ function ThemeSwitcher() {
 
 function Gallery() {
   return (
-    <main className="mx-auto flex max-w-5xl flex-col gap-8 p-4 md:p-8">
+    <main
+      id="main-content"
+      className="mx-auto flex max-w-5xl flex-col gap-8 p-4 md:p-8"
+    >
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl font-semibold tracking-tight">UI foundation</h1>
         <ThemeSwitcher />

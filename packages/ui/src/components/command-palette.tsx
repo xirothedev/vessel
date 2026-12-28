@@ -6,6 +6,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 import type { LucideIcon } from "lucide-react";
 import { Icon } from "../icons/icon";
 import { ICON } from "../icons/registry";
+import { useFocusReturn } from "../lib/use-focus-return";
 import { overlayClass } from "./dialog";
 
 export type CommandItem = {
@@ -68,11 +69,13 @@ export function CommandPalette({
   emptyLabel,
   footer,
 }: CommandPaletteProps) {
+  const focusReturn = useFocusReturn();
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className={overlayClass} />
         <DialogPrimitive.Content
+          {...focusReturn}
           aria-describedby={undefined}
           className="fixed inset-x-4 top-16 z-50 mx-auto max-w-xl md:top-24 overflow-hidden rounded-lg border border-line bg-overlay shadow-dialog"
         >

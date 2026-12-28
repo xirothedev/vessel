@@ -4,6 +4,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { ICON } from "../icons/registry";
 import { cn } from "../lib/cn";
+import { useFocusReturn } from "../lib/use-focus-return";
 import { DialogHeader, overlayClass, type DialogProps } from "./dialog";
 import { IconButton } from "./icon-button";
 
@@ -36,6 +37,7 @@ export function Sheet({
   className,
   side,
 }: SheetProps) {
+  const focusReturn = useFocusReturn(!trigger);
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       {trigger ? (
@@ -44,6 +46,7 @@ export function Sheet({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className={overlayClass} />
         <DialogPrimitive.Content
+          {...focusReturn}
           {...(description ? {} : { "aria-describedby": undefined })}
           className={cn(sheetVariants({ side }), className)}
         >

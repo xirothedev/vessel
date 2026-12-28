@@ -130,21 +130,23 @@ export function ToastProvider({
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <ol
+      <div
         role="status"
         aria-live="polite"
         aria-label={regionLabel}
-        className="pointer-events-none fixed right-4 bottom-4 left-4 z-60 flex flex-col gap-2 sm:left-auto sm:w-96"
+        className="pointer-events-none fixed right-4 bottom-4 left-4 z-60 sm:left-auto sm:w-96"
       >
-        {items.map((item) => (
-          <ToastView
-            key={item.id}
-            item={item}
-            dismissLabel={dismissLabel}
-            onDismiss={dismiss}
-          />
-        ))}
-      </ol>
+        <ol className="flex flex-col gap-2">
+          {items.map((item) => (
+            <ToastView
+              key={item.id}
+              item={item}
+              dismissLabel={dismissLabel}
+              onDismiss={dismiss}
+            />
+          ))}
+        </ol>
+      </div>
     </ToastContext.Provider>
   );
 }

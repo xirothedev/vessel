@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { ICON } from "../icons/registry";
 import { cn } from "../lib/cn";
+import { useFocusReturn } from "../lib/use-focus-return";
 import { IconButton } from "./icon-button";
 
 export type DialogProps = {
@@ -51,6 +52,7 @@ export function Dialog({
   children,
   className,
 }: DialogProps) {
+  const focusReturn = useFocusReturn(!trigger);
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       {trigger ? (
@@ -59,6 +61,7 @@ export function Dialog({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className={overlayClass} />
         <DialogPrimitive.Content
+          {...focusReturn}
           {...(description ? {} : { "aria-describedby": undefined })}
           className={cn(
             "fixed inset-x-4 top-1/2 z-50 mx-auto flex max-h-dvh max-w-lg -translate-y-1/2 flex-col gap-4 overflow-y-auto",
