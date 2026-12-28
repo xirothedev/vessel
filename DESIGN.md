@@ -124,11 +124,14 @@ capabilities.
     query state is authoritative; no raw JSON view or model call.
   - `/libraries` — public catalog with filters/pagination.
   - `/libraries/<ecosystem>/<name>` — versionless canonical library page;
-    alias paths 308-redirect; tabs Docs, Composition, Upgrades; Used by when
-    available.
+    alias paths 308-redirect; tabs Docs, Composition, Upgrades, Used by; the
+    Used by tab reads the shared read-only `get-dependents` API/CLI/MCP
+    contract (public relations only, no UI-only capability).
   - `/libraries/<ecosystem>/<name>/versions/<version>` — immutable version
-    page with tab set Docs, Composition, Upgrades, Used by; snapshot/provenance
-    metadata; closest/latest warning; partial/preparing warning and not indexed.
+    page with tab set Docs, Composition, Upgrades, Used by; Used by uses the
+    same versioned reverse-dependency read contract scoped to the version;
+    snapshot/provenance metadata; closest/latest warning; partial/preparing
+    warning and not indexed.
   - `/composition` — explicit package list default; optional manifest/lockfile
     upload/paste sends bounded inline content through the shared composition API
     contract (the same input contract as API/CLI/MCP inline inputs); self-host/
@@ -314,13 +317,14 @@ stays per ADR-0002.
 
 ## SEO and GEO rules
 
-- Public indexable URLs: canonical `/libraries/<ecosystem>/<name>` and
-  `/libraries/<ecosystem>/<name>/versions/<version>` plus `/libraries`,
-  public docs pages, `/connect`, and `/apply`; aliases 308-redirect;
-  `/search?...` and filtered results are `noindex,follow`; `/sign-in`,
-  account, admin, credentials, API/MCP, audit, private tenant data, and
-  partial/preparing snapshots are `noindex`/disallowed. Self-host defaults to
-  noindex unless configured public.
+- Indexability is classified by page type: canonical library/version pages
+  are indexable only when they show a completed, active, public snapshot;
+  partial/preparing snapshots are `noindex`. `/libraries`, public docs pages
+  in `apps/docs`, `/connect`, and `/apply` are indexable independently of
+  any snapshot state. Aliases 308-redirect; `/search?...` and filtered
+  results are `noindex,follow`; `/sign-in`, account, admin, credentials,
+  API/MCP, audit, and private tenant data are `noindex`/disallowed. Self-host
+  defaults to noindex unless configured public.
 - Render primary content in initial server HTML; answer-first summaries,
   semantic landmarks/headings/stable anchors, visible snapshot/version/source/
   commit/provenance and last-updated dates, primary-source citations, tables/

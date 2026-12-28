@@ -23,7 +23,7 @@ Upgrade code is an adjacent capability, not a nested feature under documentation
 
 ### Documentation lookup and search
 
-The primary capability remains library/version resolution, cited documentation snippets, search, pagination/cursors, ranking, warnings, and optional composition/upgrade sections in `VesselAnswer`. It needs no model key and performs no source or workspace mutation.
+The primary capability remains library/version resolution, cited documentation snippets, search, reverse-dependency (`Used by` / `get-dependents`) lookups over indexed package relations, pagination/cursors, ranking, warnings, and optional composition/upgrade sections in `VesselAnswer`. It needs no model key and performs no source or workspace mutation. Reverse-dependency lookups never scan a workspace, solve dependencies, or install packages.
 
 ### Package composition resolution
 
@@ -178,21 +178,21 @@ Vessel has no apply command, apply endpoint, verification runner, rollback runne
 
 ### MCP
 
-- Direct tools remain read-only and preserve Context7-compatible tool names/arguments per [ADR-0003](0003-mcp-contract.md): `resolve-library-id`, `query-docs`, `search`, `resolve-composition` (explicit packages, bounded inline manifest/lockfile content, or optional allowed workspace facts on local/self-host), `get-upgrade-guide`, read-only deterministic `plan-upgrade` preview (indexed evidence plus optional allowed workspace facts on local/self-host), and the opt-in source-code tools `grep-code`, `glob-code`, `read-code`, `find-symbol`, and `diff-code` over already-indexed source snapshots.
+- Direct tools remain read-only and preserve Context7-compatible tool names/arguments per [ADR-0003](0003-mcp-contract.md): `resolve-library-id`, `query-docs`, `search`, `get-dependents`, `resolve-composition` (explicit packages, bounded inline manifest/lockfile content, or optional allowed workspace facts on local/self-host), `get-upgrade-guide`, read-only deterministic `plan-upgrade` preview (indexed evidence plus optional allowed workspace facts on local/self-host), and the opt-in source-code tools `grep-code`, `glob-code`, `read-code`, `find-symbol`, and `diff-code` over already-indexed source snapshots.
 - MCP never ingests, controls jobs, writes workspace/plan files, stores/uses model keys, or applies edits. Hosted MCP denies local workspace access with `workspace_path_denied`.
 - Code mode exposes only `docs`/`search` discovery and sandboxed `execute` over allowlisted read-only methods (including `vessel.grepCode`, `vessel.globCode`, `vessel.readCode`, `vessel.findSymbol`, and `vessel.diffCode` when enabled on the credential); no filesystem/network/environment/shell/mutation/apply. MCP source-code tools never trigger ingestion or auto-indexing.
 - Vessel-native responses use `VesselAnswer` schemaVersion `"1"` with citations, warnings, confidence/unknown, pagination/cursor, stable error codes, and markdown fallback.
 
 ### CLI
 
-- **User/agent scope:** `composition resolve` (explicit packages, inline `--manifest`/`--lockfile` files or stdin, or allowed-root workspace), `upgrade guide`, and `upgrade plan` (BYOK, writes plan file), with `--json` and non-interactive agent use. No apply, verify, or rollback command.
+- **User/agent scope:** `library dependents <libraryId> --version --json` (backed by the same reverse-dependency read model as `get-dependents`), `composition resolve` (explicit packages, inline `--manifest`/`--lockfile` files or stdin, or allowed-root workspace), `upgrade guide`, and `upgrade plan` (BYOK, writes plan file), with `--json` and non-interactive agent use. No apply, verify, or rollback command.
 - **Tenant-private ingestion scope:** paid-plan and active-trial tenants may submit/status/read private ingestion jobs and refresh private sources where their plan permits; the free tier cannot create private ingestion jobs.
 - **Operator/admin scope:** shared public-catalog ingestion, queue pause/resume/drain, bulk-cancel/retry, hard-cap/deep-profile overrides, global worker/job diagnostics, and deployment operations. Regular users do not use or need these controls.
 - **Never:** source/manifest/lockfile mutation, plan application, verification runner, or rollback runner.
 
 ### API, web, and admin
 
-- Expose the same agent-first domain contracts for auth/tenancy, read/search/composition (including inline manifest/lockfile input), upgrade-guide/plan metadata; web/admin are clients of the same contracts.
+- Expose the same agent-first domain contracts for auth/tenancy, read/search/reverse-dependents/composition (including inline manifest/lockfile input), upgrade-guide/plan metadata; web/admin are clients of the same contracts. The API endpoint `GET /api/libraries/{canonicalId}/dependents?version=&cursor=` backs the library page `Used by` tab and returns the same versioned `VesselAnswer` shape as MCP/CLI.
 - Hosted API does not read local customer workspaces, never receives, holds, or proxies any user BYOK key, and has no apply endpoints.
 - Web/admin must not introduce a human-UI-only capability; all capabilities must have agent-callable contract coverage.
 

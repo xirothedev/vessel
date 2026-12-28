@@ -15,7 +15,7 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Verdict**: Compatibility result for a composition: `compatible`, `needs_migration`, `incompatible`, or `unknown`.
 - **Citation**: Stable reference to an indexed source and version/path/section with an ID that can be copied and opened.
 - **Breaking change**: Cited change that affects compatibility; evidence determines the tri-state `yes|no|unknown`.
-- **Used by**: Reverse dependency view showing indexed libraries that depend on the selected library or version.
+- **Used by**: Read-only reverse-dependency view showing indexed libraries that depend on the selected library or version, backed by the shared `get-dependents` API/CLI/MCP contract over public or tenant-scoped package relations.
 - **Credential**: Scoped access record issued as an API token (stable/versioned scopes) or MCP credential (mode and effective tool exposure), used to authenticate a client.
 - **Workspace path denial**: Actionable error when a hosted request asks for local workspace access or a path falls outside allowed roots.
 - **Search answer preview**: Cited summary with ranked snippets, facets, pagination, and warnings derived from a VesselAnswer.

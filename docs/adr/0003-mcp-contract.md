@@ -37,14 +37,15 @@ and are summarized in
 
 Direct mode exposes individual read-only tools:
 
-| Tool                  | Required arguments                                         | Optional arguments                                                   | Role                                                                                                                                                                                                                          |
-| --------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `resolve-library-id`  | `query`, `libraryName`                                     | `version`, `ecosystem`                                               | Context7-compatible library resolution with slash IDs and candidates                                                                                                                                                          |
-| `query-docs`          | `libraryId`, `query`                                       | `version`, `language`, `cursor`                                      | Context7-compatible cited documentation snippets                                                                                                                                                                              |
-| `search`              | `query`                                                    | `libraries`, `version`, `language`, `workspace`, `include`, `cursor` | Stable one-shot aggregator returning `VesselAnswer`                                                                                                                                                                           |
-| `resolve-composition` | `packages`, inline `manifests`/`lockfiles`, or `workspace` | `query`, `ecosystem`, `language`, `include`                          | Package version/edge/constraint/conflict/recipe resolution over explicit packages, bounded inline manifest/lockfile content, or allowed local workspace facts; hosted rejects `workspace` with `workspace_path_denied`.       |
-| `get-upgrade-guide`   | `libraryId`, `fromVersion`                                 | `toVersion`, `page`, `language`                                      | Cited generic upgrade guidance and change events                                                                                                                                                                              |
-| `plan-upgrade`        | `libraryId`, `fromVersion`                                 | `toVersion`, `languages`, `workspace`                                | Read-only deterministic upgrade-plan preview from indexed evidence plus optional local workspace facts; never writes files, calls a model, or applies edits. Hosted MCP denies workspace access with `workspace_path_denied`. |
+| Tool                  | Required arguments                                         | Optional arguments                                                   | Role                                                                                                                                                                                                                                                      |
+| --------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `resolve-library-id`  | `query`, `libraryName`                                     | `version`, `ecosystem`                                               | Context7-compatible library resolution with slash IDs and candidates                                                                                                                                                                                      |
+| `query-docs`          | `libraryId`, `query`                                       | `version`, `language`, `cursor`                                      | Context7-compatible cited documentation snippets                                                                                                                                                                                                          |
+| `search`              | `query`                                                    | `libraries`, `version`, `language`, `workspace`, `include`, `cursor` | Stable one-shot aggregator returning `VesselAnswer`                                                                                                                                                                                                       |
+| `get-dependents`      | `libraryId`                                                | `version`, `cursor`                                                  | Read-only reverse-dependency (`Used by`) view over indexed package relations: dependent packages/libraries, relation kinds, specifiers, resolved versions, evidence/citations, and pagination. Never scans a workspace, solves dependencies, or installs. |
+| `resolve-composition` | `packages`, inline `manifests`/`lockfiles`, or `workspace` | `query`, `ecosystem`, `language`, `include`                          | Package version/edge/constraint/conflict/recipe resolution over explicit packages, bounded inline manifest/lockfile content, or allowed local workspace facts; hosted rejects `workspace` with `workspace_path_denied`.                                   |
+| `get-upgrade-guide`   | `libraryId`, `fromVersion`                                 | `toVersion`, `page`, `language`                                      | Cited generic upgrade guidance and change events                                                                                                                                                                                                          |
+| `plan-upgrade`        | `libraryId`, `fromVersion`                                 | `toVersion`, `languages`, `workspace`                                | Read-only deterministic upgrade-plan preview from indexed evidence plus optional local workspace facts; never writes files, calls a model, or applies edits. Hosted MCP denies workspace access with `workspace_path_denied`.                             |
 
 Direct mode also exposes the read-only Context7-compatible source-code tools
 `grep-code`, `glob-code`, `read-code`, `find-symbol`, and `diff-code` when
@@ -65,6 +66,13 @@ and [Per-credential tool exposure](#per-credential-tool-exposure)).
   (`docs`, `composition`, `upgrades`) and caps `libraries` at four
   entries. Omitted `libraries` resolves candidates from the index and reports
   ambiguity rather than silently picking one.
+- `get-dependents` backs the library page `Used by` tab through the same
+  versioned read model exposed by API/CLI. It reads indexed
+  `package_relations` (and optional tenant-scoped composition metadata) and
+  includes private edges only for the owning tenant; public responses never
+  expose tenant-private edges. Results carry cited relation provenance and
+  return `preparing` when no index is available rather than crawling or
+  inventing edges.
 - MCP v1 is read-only: `plan-upgrade` is a deterministic preview only and
   `applyAvailable` is always `false`. No apply/write tools are exposed through
   MCP v1.
@@ -99,6 +107,7 @@ mirroring direct tools:
 - `vessel.queryDocs(...)`
 - `vessel.search(...)` (the billable Vessel search operation, distinct from
   the discovery meta-tool)
+- `vessel.getDependents(...)`
 - `vessel.resolveComposition(...)`
 - `vessel.getUpgradeGuide(...)`
 - `vessel.planUpgrade(...)`
@@ -135,10 +144,10 @@ effective allowlist.
 
 - **Always-on core:** `resolve-library-id` and `query-docs` are enabled for
   every credential and cannot be disabled, matching the Context7 core pair.
-- **Vessel read-only tools:** `search`, `resolve-composition`,
-  `get-upgrade-guide`, and `plan-upgrade` are default-on and configurable per
-  credential (subject to tenant policy caps). `get-upgrade-guide` stays stable in
-  Vessel.
+- **Vessel read-only tools:** `search`, `get-dependents`,
+  `resolve-composition`, `get-upgrade-guide`, and `plan-upgrade` are
+  default-on and configurable per credential (subject to tenant policy caps).
+  `get-upgrade-guide` stays stable in Vessel.
 - **Source-code pack:** `grep-code`, `glob-code`, `read-code`, and
   `find-symbol` are opt-in experimental tools and off by default in v1.
   `diff-code` is opt-in experimental, requires the source-code pack, and
@@ -279,8 +288,9 @@ argument/output contracts, but are tuned separately:
   against target MCP clients confirm both text and structured content work
   together; additive structured fields may be included without breaking the
   familiar markdown block.
-- **Vessel-native tools** are `search`, `resolve-composition`,
-  `get-upgrade-guide`, `plan-upgrade`, and the source-code tools
+- **Vessel-native tools** are `search`, `get-dependents`,
+  `resolve-composition`, `get-upgrade-guide`, `plan-upgrade`, and the
+  source-code tools
   `grep-code`, `glob-code`, `read-code`, `find-symbol`, and `diff-code`.
   They return `structuredContent` conforming to their output schema, plus a
   markdown text fallback. `get-upgrade-guide` and the source-code tools are

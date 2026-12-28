@@ -232,7 +232,7 @@ sequenceDiagram
   MCP-->>Agent: structured content + markdown fallback
 ```
 
-Exact versions are preferred. A closest/latest fallback is returned only with an explicit warning and available-version context. Missing evidence returns `unknown` or actionable candidates rather than a fabricated answer.
+Exact versions are preferred. A closest/latest fallback is returned only with an explicit warning and available-version context. Missing evidence returns `unknown` or actionable candidates rather than a fabricated answer. Reverse-dependency (`Used by`) views use the read-only `get-dependents` contract over indexed package relations through API/CLI/MCP; public responses exclude tenant-private edges.
 
 ### Source-code context
 
