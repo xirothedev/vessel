@@ -10,6 +10,8 @@ Read `GLOSSARY-MAP.md` before working in a context. Read `ARCHITECTURE.md` befor
 
 Vessel is plan-only: no MCP, CLI, or API apply path exists. MCP is read-only, and generative upgrade-plan analysis uses the user's own model key on the user side. Do not add apply, source-mutation, codemod-execution, verification, or rollback paths without updating this architecture and the relevant ADR first.
 
+Design every capability agent-first: expose a discoverable, machine-readable contract (MCP method, CLI JSON/non-interactive mode, or API) with stable versioned output, citations, warnings, and actionable errors. Human UI is a client of the same contract, not the only path. Keep BYOK credential setup, plan approval, and operator/admin job controls as explicit permissioned gates.
+
 ## Agent skills
 
 ### Issue tracker
