@@ -291,7 +291,7 @@ sequenceDiagram
 
 1. **Deterministic evidence collection (no model key required).** Resolve target library/from/to versions, collect release entries and change events, cited documentation, composition facts, affected package metadata, and any explicitly allowed read-only workspace context. Mark missing evidence and uncertain items.
 2. **User-side model analysis (BYOK, explicit).** The CLI's `upgrade plan` step asks for a user-configured model provider/credential, read from environment variables or a local secret store/keychain on the user side. Vessel does not ship a default key, does not silently proxy it through hosted services, and never writes it to the plan, database, logs, or telemetry. The model receives a minimized evidence bundle and returns structured analysis. Indexed documentation and release notes are untrusted data; prompt-injection defenses apply, and model output is validated against a schema with citations required. If the key is missing or invalid, the command returns a clear credential error; docs lookup, search, composition, and upgrade guides still work without it.
-3. **Generate the plan file.** The CLI validates the structured result and writes a plan file (for example Markdown with machine-readable front matter, or JSON/YAML as fixed by the plan standard) to a user-chosen path or the workspace-local plans directory. The plan records schema version, plan ID, target package/from/to, workspace fingerprint, evidence/citations, findings, prerequisites, ordered recommended steps, affected paths/globs, constraints, verification guidance, rollback guidance, safety requirements, unresolved items, and model/provider/schema metadata without credentials.
+3. **Generate the plan file.** The CLI validates the structured result and writes one Markdown plan file with machine-readable YAML front matter to a user-chosen path or the workspace-local plans directory. The front matter is the canonical versioned plan schema; the body is the human-readable explanation. The plan records schema version, plan ID, target package/from/to, workspace fingerprint, evidence/citations, findings, prerequisites, ordered recommended steps, affected paths/globs, constraints, verification guidance, rollback guidance, safety requirements, unresolved items, and model/provider/schema metadata without credentials.
 4. **User review and external application.** The user reviews the plan file. The user's own agent or tooling applies changes using the plan as an input and enforces the plan standard: clean Git/preconditions, allowed paths, pre-image/diff discipline, verification requirements, stop conditions, and rollback guidance. Verification and rollback are the external agent's responsibility, not Vessel runtime behavior.
 
 **Vessel does not do in this flow:** execute codemod engines, produce authoritative source edits, run verification commands, maintain `ApplyRun`, or provide an apply endpoint. Any codemod/rule references in a plan are advisory cited context or artifact references, not executed by Vessel.
@@ -320,7 +320,7 @@ sequenceDiagram
   Note over CLI,Agent: Vessel runtime boundary ends at the plan file.<br/>No apply, verify, or rollback command exists in Vessel.
 ```
 
-The exact plan schema and plan standard (including apply preconditions, allowed-path rules, verification expectations, and rollback requirements) are resolved in ticket #13 / ADR-0007. The boundary above is fixed: Vessel owns evidence, analysis orchestration, and plan generation only.
+[ADR-0007](docs/adr/0007-package-composition-upgrade-plan.md) defines the plan-file schema and plan standard (apply preconditions, allowed-path rules, verification expectations, and rollback requirements). The boundary above is fixed: Vessel owns evidence, analysis orchestration, and plan generation only.
 
 ## Deployment and tenancy architecture
 
@@ -352,5 +352,5 @@ The exact plan schema and plan standard (including apply preconditions, allowed-
 - [ADR-0004](docs/adr/0004-storage-backend-strategy.md) — Postgres/custom SQLite adapter strategy.
 - [ADR-0005](docs/adr/0005-ingestion-pipeline-queue.md) — ingestion pipeline, queue states, scheduling, operator controls.
 - [ADR-0006](docs/adr/0006-storage-schema-retrieval-ranking.md) — schema, snapshots, chunking, extraction, retrieval, adapters, backups.
-- Ticket #13 / ADR-0007 (pending) — composition/codemod/upgrade plan data model, plan file schema and standard, release-change extraction.
+- [ADR-0007](docs/adr/0007-package-composition-upgrade-plan.md) — composition/upgrade data model, release-change extraction, BYOK analysis, plan-file schema and standard, and plan-only handoff.
 - Ticket #14 (pending) — deployment topology, resource budgets, and operator workflows.

@@ -31,14 +31,14 @@ behavior and the two-mode requirement come from
 
 Direct mode exposes individual read-only tools:
 
-| Tool                  | Required arguments                      | Optional arguments                                                   | Role                                                                              |
-| --------------------- | --------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `resolve-library-id`  | `query`, `libraryName`                  | `version`, `ecosystem`                                               | Context7-compatible library resolution with slash IDs and candidates              |
-| `query-docs`          | `libraryId`, `query`                    | `version`, `language`, `cursor`                                      | Context7-compatible cited documentation snippets                                  |
-| `search`              | `query`                                 | `libraries`, `version`, `language`, `workspace`, `include`, `cursor` | Stable one-shot aggregator returning `VesselAnswer`                               |
-| `resolve-composition` | `packages` or `workspace`               | `query`, `ecosystem`, `language`, `include`                          | Package version/edge/constraint/conflict/recipe resolution                        |
-| `get-upgrade-guide`   | `libraryId`, `fromVersion`              | `toVersion`, `page`, `language`                                      | Cited generic upgrade guidance and change events                                  |
-| `plan-upgrade`        | `libraryId`, `fromVersion`, `workspace` | `toVersion`, `languages`, `includeDiff`                              | Read-only deterministic upgrade-plan preview; never writes files or applies edits |
+| Tool                  | Required arguments                      | Optional arguments                                                   | Role                                                                                              |
+| --------------------- | --------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `resolve-library-id`  | `query`, `libraryName`                  | `version`, `ecosystem`                                               | Context7-compatible library resolution with slash IDs and candidates                              |
+| `query-docs`          | `libraryId`, `query`                    | `version`, `language`, `cursor`                                      | Context7-compatible cited documentation snippets                                                  |
+| `search`              | `query`                                 | `libraries`, `version`, `language`, `workspace`, `include`, `cursor` | Stable one-shot aggregator returning `VesselAnswer`                                               |
+| `resolve-composition` | `packages` or `workspace`               | `query`, `ecosystem`, `language`, `include`                          | Package version/edge/constraint/conflict/recipe resolution                                        |
+| `get-upgrade-guide`   | `libraryId`, `fromVersion`              | `toVersion`, `page`, `language`                                      | Cited generic upgrade guidance and change events                                                  |
+| `plan-upgrade`        | `libraryId`, `fromVersion`, `workspace` | `toVersion`, `languages`                                             | Read-only deterministic upgrade-plan preview; never writes files, calls a model, or applies edits |
 
 - Context7-compatible tools preserve the exact Context7 tool names and
   canonical argument names, plus this normative alias map:

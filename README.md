@@ -70,3 +70,7 @@ The v1 storage schema, snapshot/chunking rules, retrieval/ranking, extraction
 providers, cache/search adapters, migrations, and backup/restore design are
 recorded in
 [docs/adr/0006-storage-schema-retrieval-ranking.md](./docs/adr/0006-storage-schema-retrieval-ranking.md).
+The v1 package-composition resolution, release-change extraction, BYOK upgrade
+analysis, plan-file schema, plan standard, and plan-only handoff are recorded
+in
+[docs/adr/0007-package-composition-upgrade-plan.md](./docs/adr/0007-package-composition-upgrade-plan.md).
