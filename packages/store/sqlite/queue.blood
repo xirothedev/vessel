@@ -1,0 +1,148 @@
+namespace store
+
+priv fn job_columns() -> str {
+    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state"
+}
+
+priv fn job_at(rs: bsqlite.RowSet, k: u64) -> JobRow {
+    let lease = match cell_opt_str(rs, k, 8) {
+        .Some(t) => std.num.parse_u64(t) ?? 0
+        .None => 0
+    }
+    JobRow {
+        id: cell_i64(rs, k, 0), coalescing_key: cell_str(rs, k, 1), kind: cell_str(rs, k, 2), state: cell_str(rs, k, 3),
+        priority: cell_i64(rs, k, 4), attempt: cell_i64(rs, k, 5).to_u64(), attempt_budget: cell_i64(rs, k, 6).to_u64(),
+        lease_owner: cell_opt_str(rs, k, 7), lease_expires_at: if cell_opt_str(rs, k, 8).is_some() { .Some(lease) } else { .None },
+        error: cell_opt_str(rs, k, 9), control_state: cell_str(rs, k, 10),
+    }
+}
+
+/// A job visible to `scope` by ID. Jobs belong to the scope that enqueued them.
+priv fn load_job(mut db: bsqlite.Database, scope: core.TenantScope, id: i64) -> JobRow needs { std.sys.Fs } fails { StoreError } {
+    let rs = sq_query(mut db, "SELECT ${job_columns()} FROM ingestion_jobs WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key())])?
+    if rs.len() == 0 { fail StoreError.NotFound { what: "job $id" } }
+    job_at(rs, 0)
+}
+
+/// Enqueue work. A live (queued or running) job with the same coalescing key in this scope absorbs the request.
+pub fn sq_enqueue_job(cfg: SqliteConfig, scope: core.TenantScope, input: JobInput) -> Enqueued needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let live = sq_query(mut db, "SELECT id FROM ingestion_jobs WHERE scope_key = ?1 AND coalescing_key = ?2 AND state IN ('queued', 'running') ORDER BY id LIMIT 1", [vt(scope.key()), vt(input.coalescing_key)])?
+    if live.len() > 0 {
+        sq_exec(mut db, "COMMIT")?
+        return Enqueued.Coalesced { id: cell_i64(live, 0, 0) }
+    }
+    if input.library_id is .Some(lib) { sq_guard_ref(mut db, scope, "libraries", lib)? }
+    let p = scope_params(scope)
+    let vals = [vt(input.coalescing_key), vt(input.kind), vi(input.priority), vu(input.attempt_budget), voi(input.library_id), vt(input.requested_by)]
+    for v in vals { p.push(v.clone()) }
+    let id = sq_insert(mut db, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9)", p)?
+    sq_exec(mut db, "COMMIT")?
+    Enqueued.Created { id }
+}
+
+/// Claim the next runnable job for `owner` with a lease of `lease_s` seconds. Jobs whose lease expired are
+/// reclaimed while attempts remain and fail once the budget is spent; cancelled-while-running jobs
+/// whose lease expired are closed as cancelled. SQLite's single writer is hidden here: the claim is one
+/// `BEGIN IMMEDIATE` transaction, so two workers can never take the same job.
+pub fn sq_claim_job(cfg: SqliteConfig, scope: core.TenantScope, owner: str, lease_s: u64, now: u64) -> Option<JobRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    let key = scope.key()
+    let at = pad_time(now)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let _ = sq_run(mut db, "UPDATE ingestion_job_attempts SET outcome = 'lease_expired', finished_at = ?2 WHERE scope_key = ?1 AND outcome = 'running' AND job_id IN (SELECT id FROM ingestion_jobs WHERE scope_key = ?1 AND state = 'running' AND lease_expires_at < ?2)", [vt(key), vt(at)])?
+    let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'cancelled', lease_owner = NULL, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1 AND state = 'running' AND control_state = 'cancel_requested' AND lease_expires_at < ?2", [vt(key), vt(at)])?
+    let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'failed', lease_owner = NULL, error = 'lease expired with the attempt budget spent', updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1 AND state = 'running' AND lease_expires_at < ?2 AND attempt >= attempt_budget", [vt(key), vt(at)])?
+    let rs = sq_query(mut db, "SELECT id FROM ingestion_jobs WHERE scope_key = ?1 AND control_state = 'active' AND (state = 'queued' OR (state = 'running' AND lease_expires_at < ?2)) ORDER BY priority DESC, id LIMIT 1", [vt(key), vt(at)])?
+    if rs.len() == 0 {
+        sq_exec(mut db, "COMMIT")?
+        return .None
+    }
+    let id = cell_i64(rs, 0, 0)
+    let lease = pad_time(now + lease_s)
+    let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'running', attempt = attempt + 1, lease_owner = ?2, lease_expires_at = ?3, heartbeat_at = ?4, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(owner), vt(lease), vt(at)])?
+    let job = load_job(mut db, scope, id)?
+    let p = scope_params(scope)
+    for v in [vi(id), vu(job.attempt), vt(owner), vt(at)] { p.push(v.clone()) }
+    let _ = sq_run(mut db, "INSERT INTO ingestion_job_attempts (tenant_id, visibility, scope_key, job_id, attempt, worker, outcome, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)", p)?
+    sq_exec(mut db, "COMMIT")?
+    .Some(job)
+}
+
+priv fn close_attempt(mut db: bsqlite.Database, job: JobRow, outcome: str, error: Option<str>, now: u64) needs { std.sys.Fs } fails { StoreError } {
+    let _ = sq_run(mut db, "UPDATE ingestion_job_attempts SET outcome = ?3, error = ?4, finished_at = ?5 WHERE job_id = ?1 AND attempt = ?2", [vi(job.id), vu(job.attempt), vt(outcome), vot(error), vt(pad_time(now))])?
+}
+
+priv fn holds_lease(job: JobRow, owner: str, now: u64) -> bool {
+    job.state == "running" && job.lease_owner == .Some(owner.clone()) && (job.lease_expires_at ?? 0) >= now
+}
+
+/// Extend the lease. A cancellation request ends the job here and tells the worker to stop.
+pub fn sq_heartbeat_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, owner: str, lease_s: u64, now: u64) -> Heartbeat needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let job = load_job(mut db, scope, id)?
+    if !holds_lease(job, owner, now) {
+        sq_exec(mut db, "COMMIT")?
+        return Heartbeat.LeaseLost
+    }
+    if job.control_state == "cancel_requested" {
+        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'cancelled', lease_owner = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id)])?
+        close_attempt(mut db, job, "cancelled", .None, now)?
+        sq_exec(mut db, "COMMIT")?
+        return Heartbeat.Cancelled
+    }
+    let _ = sq_run(mut db, "UPDATE ingestion_jobs SET lease_expires_at = ?2, heartbeat_at = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(pad_time(now + lease_s)), vt(pad_time(now))])?
+    sq_exec(mut db, "COMMIT")?
+    Heartbeat.Extended
+}
+
+/// End a leased job. Success finishes it. A failure retries (back to `queued`) while the job is
+/// retryable and attempts remain; otherwise it fails for good. Returns the new state.
+pub fn sq_finish_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, owner: str, error: Option<str>, retryable: bool, now: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let job = load_job(mut db, scope, id)?
+    if !holds_lease(job, owner, now) { fail StoreError.Conflict { detail: "lease for job $id is not held by this worker" } }
+    let next = if error.is_none() { "succeeded" } else if retryable && job.attempt < job.attempt_budget { "queued" } else { "failed" }
+    let outcome = if error.is_none() { "succeeded" } else { "failed" }
+    let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = ?2, error = ?3, lease_owner = NULL, lease_expires_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(next), vot(error)])?
+    close_attempt(mut db, job, outcome, error, now)?
+    sq_exec(mut db, "COMMIT")?
+    next
+}
+
+/// Cancel a job. A queued job cancels at once; a running one is asked to stop at its next heartbeat.
+pub fn sq_cancel_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, reason: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let job = load_job(mut db, scope, id)?
+    let state = if job.state == "queued" { "cancelled" } else { job.state.clone() }
+    if job.state == "queued" {
+        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'cancelled', control_state = 'cancelled', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
+    } else if job.state == "running" {
+        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET control_state = 'cancel_requested', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
+    }
+    sq_exec(mut db, "COMMIT")?
+    state
+}
+
+pub fn sq_get_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> Option<JobRow> needs { std.sys.Fs } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT ${job_columns()} FROM ingestion_jobs WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key())])?
+    if rs.len() == 0 { .None } else { .Some(job_at(rs, 0)) }
+}
+
+pub fn sq_job_attempts(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> Vec<JobAttempt> needs { std.sys.Fs } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT attempt, worker, outcome, error FROM ingestion_job_attempts WHERE job_id = ?1 AND scope_key = ?2 ORDER BY attempt", [vi(id), vt(scope.key())])?
+    [JobAttempt { attempt: cell_i64(rs, k, 0).to_u64(), worker: cell_str(rs, k, 1), outcome: cell_str(rs, k, 2), error: cell_opt_str(rs, k, 3) } for k in 0..rs.len()]
+}

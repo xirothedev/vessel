@@ -14,3 +14,5 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Candidate pool**: The fixed-size set of top lexical hits (50) that final ranking and optional fusion reorder before the top results are returned.
 - **Opaque cursor**: A signed pagination token bound to one tenant scope and one query, rejected when altered or reused elsewhere.
 - **Scope key (cache)**: See core; every cache key starts with it so invalidation by tenant is a prefix match.
+- **BM25 fallback**: Returning the lexical order unchanged when no usable vector list exists or its model revision is stale.
+- **Retrieval page**: One cursor window over the cached, fully ranked result list of a query.

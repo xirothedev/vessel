@@ -39,6 +39,11 @@ pub fn run_contract() needs { Store } fails { StoreError, ContractFailure } {
     contract_tenancy()?
     contract_snapshots()?
     contract_aliases()?
+    contract_retrieval()?
+    contract_embeddings()?
+    contract_dependents()?
+    contract_code_index()?
+    contract_queue()?
     contract_immutability()?
     expect(Store.health(), "health after suite")?
 }
@@ -95,7 +100,7 @@ pub fn contract_tenancy() needs { Store } fails { StoreError, ContractFailure } 
     expect(src > 0, "source stored")?
     let rel = RelationInput {
         source_library_id: internal, source_version_id: .None, target_library_id: .Some(react), target_package: "react",
-        target_ecosystem: "npm", relation_kind: "dependency", specifier: "^18.0.0", provenance: "package.json",
+        target_ecosystem: "npm", relation_kind: "dependency", specifier: "^18.0.0", resolved_version: .Some("18.3.1"), provenance: "package.json", citation: .Some("package.json"),
     }
     expect(Store.put_relation(a, rel)? > 0, "private edge to public target")?
     expect_code(try Store.put_relation(b, rel), "not_found", "edge from another tenant's library rejected")?

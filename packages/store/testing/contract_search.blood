@@ -1,0 +1,136 @@
+namespace store
+
+pub fn dated_version(library_id: i64, v: str, date: str) -> VersionInput {
+    VersionInput { release_date: .Some(date.clone()), ..version_input(library_id, v) }
+}
+
+/// Commit a completed snapshot and, when asked, make it the active one.
+pub fn publish(scope: core.TenantScope, lib: i64, ver: i64, source: str, docs: Vec<DocInput>, activate: bool) -> i64 needs { Store } fails { StoreError } {
+    let input = SnapshotInput { library_id: lib, version_id: ver, source_set_key: source.clone(), completeness: Completeness.Completed, reason: "", documents: docs.clone() }
+    let receipt = Store.commit_snapshot(scope, input)?
+    if activate { let _ = Store.activate_snapshot(scope, receipt.snapshot_id, false)? }
+    receipt.snapshot_id
+}
+
+pub fn find(scope: core.TenantScope, text: str) -> SearchQuery {
+    SearchQuery.open(scope, text)
+}
+
+priv fn urls(hits: Vec<Candidate>) -> Vec<str> {
+    [h.url_or_path.clone() for h in hits]
+}
+
+priv fn only_version(hits: Vec<Candidate>, v: str) -> bool {
+    for h in hits { if h.version != v { return false } }
+    hits.len() > 0
+}
+
+/// Fixture shared by the retrieval, relation and code cases: public `next.js` (two versions) and
+/// `requests` (another ecosystem and source set).
+pub fn seed_catalog() needs { Store } fails { StoreError } {
+    let ps = core.TenantScope.Public
+    let next = Store.put_library(ps, lib_input("/vercel/next.js", "next"))?
+    let v14 = Store.put_version(ps, dated_version(next, "14.0.0", "2023-10-26"))?
+    let v15 = Store.put_version(ps, dated_version(next, "15.0.0", "2024-10-21"))?
+    let _ = publish(ps, next, v14, "docs", [
+        doc("docs/routing.md", "Routing", "# Routing\n\nThe pages router maps files to routes. Use getServerSideProps for data.\n"),
+        doc("docs/legacy.md", "Legacy", "# Legacy\n\nUse getInitialProps for old pages.\n"),
+    ], true)?
+    let _ = publish(ps, next, v15, "docs", [
+        doc("docs/routing.md", "Routing", "# Routing\n\nThe app router maps folders to routes. Use middleware for redirects.\n"),
+        doc("docs/caching.md", "Caching", "# Caching\n\nFetch requests are not cached by default in version fifteen.\n"),
+        DocInput { page_kind: "api", ..doc("api/config.md", "Config", "# Config\n\nThe config option enables experimental routes.\n") },
+    ], true)?
+    let req = Store.put_library(ps, LibraryInput { canonical_id: "/psf/requests", ecosystem: "pypi", package_name: "requests", display_name: "requests" })?
+    let rv = Store.put_version(ps, dated_version(req, "2.32.0", "2024-05-20"))?
+    let _ = publish(ps, req, rv, "git", [doc("docs/session.md", "Session", "# Session\n\nA session persists cookies and runs middleware hooks.\n")], true)?
+    Store.rebuild_derived()?
+}
+
+/// Chunks round-trip into BM25 retrieval: citations, determinism, filters pushed into storage, active
+/// snapshots only, explicit versions never merged, scope isolation and the activation boundary.
+pub fn contract_retrieval() needs { Store } fails { StoreError, ContractFailure } {
+    let ps = core.TenantScope.Public
+    seed_catalog()?
+    let hits = Store.search_chunks(find(ps, "middleware redirects"))?
+    expect(hits.len() == 2 && hits[0].url_or_path == "docs/routing.md", "round trip finds the routing chunk first")?
+    expect(hits[0].citation.snapshot_id == hits[0].snapshot_id && hits[0].citation.url_or_path == hits[0].url_or_path && !hits[0].citation.content_hash.is_empty(), "every hit carries a citation")?
+    expect(hits[0].bm25_milli >= hits[1].bm25_milli && hits[0].snippet.contains("middleware") && hits[0].version == "15.0.0" && hits[0].release_date == 20241021, "hit fields")?
+    expect(Store.search_chunks(find(ps, "middleware redirects"))? == hits, "repeated runs are identical")?
+    expect(Store.search_chunks(find(ps, "   "))?.len() == 0 && Store.search_chunks(find(ps, "\"; DROP TABLE chunks; --"))?.len() == 0, "operators and empty text match nothing")?
+    expect(Store.count_rows("chunks")? > 0, "injection text did not damage storage")?
+
+    let routes = Store.search_chunks(find(ps, "routes"))?
+    expect(only_version(routes, "15.0.0") && routes.len() == 2, "default answers from the newest active version")?
+    let old = Store.search_chunks(SearchQuery { version: .Some("v14.0.0"), ..find(ps, "routes") })?
+    expect(only_version(old, "14.0.0") && urls(old) == ["docs/routing.md"], "explicit version reads only that version")?
+    expect(Store.search_chunks(SearchQuery { version: .Some("16.0.0"), ..find(ps, "routes") })?.len() == 0, "an unknown explicit version never falls back")?
+
+    expect(urls(Store.search_chunks(SearchQuery { ecosystem: .Some("pypi"), ..find(ps, "middleware") })?) == ["docs/session.md"], "ecosystem filter")?
+    expect(urls(Store.search_chunks(SearchQuery { source: .Some("git"), ..find(ps, "middleware") })?) == ["docs/session.md"], "source filter")?
+    expect(urls(Store.search_chunks(SearchQuery { library_ids: ["/Vercel/Next.js"], ..find(ps, "middleware") })?) == ["docs/routing.md"], "library filter")?
+    expect(urls(Store.search_chunks(SearchQuery { page_kind: .Some("api"), ..find(ps, "routes") })?) == ["api/config.md"], "page kind filter")?
+    expect(Store.search_chunks(SearchQuery { language: .Some("fr"), ..find(ps, "routes") })?.len() == 0, "language filter")?
+    expect(!urls(Store.search_chunks(SearchQuery { include_globs: ["docs/**"], ..find(ps, "routes") })?).contains("api/config.md"), "include glob")?
+    expect(!urls(Store.search_chunks(SearchQuery { exclude_globs: ["docs/routing.md"], ..find(ps, "routes") })?).contains("docs/routing.md"), "exclude glob")?
+    expect(Store.search_chunks(SearchQuery { pool: 1, ..find(ps, "routes") })?.len() == 1, "pool bounds the candidates")?
+
+    let a = tenant("a")
+    let b = tenant("b")
+    let secret = Store.put_library(a, lib_input("/acme/secret", "secret"))?
+    let sv = Store.put_version(a, dated_version(secret, "1.0.0", "2025-01-01"))?
+    let _ = publish(a, secret, sv, "docs", [doc("private.md", "Private", "# Private\n\nThe zorblax protocol is internal.\n")], true)?
+    expect(Store.search_chunks(find(a, "zorblax"))?.len() == 1, "a tenant finds its private chunk")?
+    expect(Store.search_chunks(find(b, "zorblax"))?.len() == 0 && Store.search_chunks(find(ps, "zorblax"))?.len() == 0, "private chunks are invisible to others")?
+    expect(Store.search_chunks(find(core.TenantScope.LocalOwner, "zorblax"))?.len() == 0, "local owner scope is separate")?
+    let mine = Store.search_chunks(SearchQuery { version: .Some("18.3.1"), ..find(a, "cleanup") })?
+    let theirs = Store.search_chunks(SearchQuery { version: .Some("18.3.1"), ..find(b, "cleanup") })?
+    expect(mine.len() == 1 && theirs.len() == 1 && mine[0].snapshot_id != theirs[0].snapshot_id, "a tenant's active pointer shadows the public one")?
+
+    let next = Store.find_library(ps, "/vercel/next.js")?
+    let .Some(nl) = next else { fail ContractFailure { case: "next.js library" } }
+    let ids = Store.active_snapshot_ids(find(ps, "routes"))?
+    expect(ids.len() == 3, "active snapshot ids of the default query")?
+    let v15 = Store.put_version(ps, dated_version(nl.id, "15.1.0", "2025-02-01"))?
+    let fresh = publish(ps, nl.id, v15, "docs", [doc("docs/zebra.md", "Zebra", "# Zebra\n\nThe quokka sample is new.\n")], false)?
+    expect(Store.search_chunks(find(ps, "quokka"))?.len() == 0, "an inactive snapshot is never searched")?
+    let _ = Store.activate_snapshot(ps, fresh, false)?
+    expect(Store.search_chunks(find(ps, "quokka"))?.len() == 1, "activation makes it searchable")?
+    expect(Store.active_snapshot_ids(find(ps, "routes"))? != ids, "activation changes the cache-key snapshot IDs")?
+    expect(Store.search_chunks(find(ps, "caching"))?.len() == 0, "the newest version answers by default")?
+    expect(Store.search_chunks(SearchQuery { version: .Some("15.0.0"), ..find(ps, "caching") })?.len() == 1, "older versions stay reachable explicitly")?
+    let before = Store.search_chunks(find(ps, "routes"))?
+    Store.rebuild_derived()?
+    expect(Store.search_chunks(find(ps, "routes"))? == before, "rebuilding derived data keeps results identical")?
+}
+
+/// Embeddings, pending markers and vector candidates, with stale model revisions rejected.
+pub fn contract_embeddings() needs { Store } fails { StoreError, ContractFailure } {
+    let ps = core.TenantScope.Public
+    let routing = Store.search_chunks(SearchQuery { version: .Some("15.0.0"), ..find(ps, "middleware") })?
+    let caching = Store.search_chunks(SearchQuery { version: .Some("15.0.0"), ..find(ps, "caching") })?
+    expect(routing.len() == 1 && caching.len() == 1, "fixture chunks")?
+    let r = routing[0].chunk_id
+    let c = caching[0].chunk_id
+    expect(Store.enqueue_embedding(ps, r, "rev-1")?, "marker created")?
+    expect(!Store.enqueue_embedding(ps, r, "rev-1")?, "markers are idempotent per content hash and revision")?
+    expect(Store.pending_embeddings(ps, "rev-1", 10)?.len() == 1, "one pending marker")?
+    let e = EmbeddingInput { chunk_id: r, provider: "test", model: "m", revision: "rev-1", vector: [1.0f64, 0.0, 0.0] }
+    let _ = Store.put_embedding(ps, e)?
+    expect(Store.pending_embeddings(ps, "rev-1", 10)?.len() == 0, "storing the embedding clears the marker")?
+    expect(!Store.enqueue_embedding(ps, r, "rev-1")?, "no marker once embedded")?
+    let _ = Store.put_embedding(ps, EmbeddingInput { chunk_id: c, vector: [0.0f64, 1.0, 0.0], ..e.clone() })?
+    expect_code(try Store.put_embedding(ps, EmbeddingInput { vector: [1.0f64, 0.0], ..e.clone() }), "conflict", "dimension is fixed per model revision")?
+    let near = Store.vector_candidates(SearchQuery { version: .Some("15.0.0"), ..find(ps, "") }, "rev-1", [0.9f64, 0.1, 0.0], 10)?
+    expect(near.len() == 2 && near[0].chunk_id == r && near[1].chunk_id == c && near[0].similarity_micro > near[1].similarity_micro, "ranked by cosine similarity")?
+    expect(Store.vector_candidates(find(ps, ""), "rev-2", [0.9f64, 0.1, 0.0], 10)?.len() == 0, "other model revisions never mix in")?
+    expect(Store.vector_candidates(SearchQuery { version: .Some("15.0.0"), ..find(tenant("b"), "") }, "rev-1", [0.9f64, 0.1, 0.0], 10)?.len() == 2, "public embeddings are visible to tenants")?
+    let mine = Store.search_chunks(find(tenant("a"), "zorblax"))?
+    let _ = Store.put_embedding(tenant("a"), EmbeddingInput { chunk_id: mine[0].chunk_id, vector: [0.0f64, 0.0, 1.0], ..e.clone() })?
+    let a_sees = Store.vector_candidates(find(tenant("a"), ""), "rev-1", [0.0f64, 0.0, 1.0], 10)?
+    expect(a_sees.len() > 0 && a_sees[0].chunk_id == mine[0].chunk_id, "a tenant ranks its private embeddings")?
+    for v in Store.vector_candidates(find(tenant("b"), ""), "rev-1", [0.0f64, 0.0, 1.0], 10)? {
+        expect(v.chunk_id != mine[0].chunk_id, "private embeddings are invisible to other tenants")?
+    }
+    expect_code(try Store.put_embedding(tenant("b"), EmbeddingInput { chunk_id: mine[0].chunk_id, ..e }), "not_found", "no embedding for another tenant's chunk")?
+}

@@ -1,0 +1,174 @@
+namespace store
+
+/// Snapshot and chunk IDs travel through the ranking seam as one integer: `snapshot << 32 | chunk`.
+pub const PAIR_SHIFT: i64 = 4294967296
+
+/// Query parameters for the ranking seam: text values, `?1` first. 0x1f separates them on the wire,
+/// so it is stripped from caller input.
+priv fn bind(mut params: Vec<str>, v: str) -> str {
+    let clean = v.replace("\u{1f}", " ")
+    params.push(clean)
+    "?${params.len()}"
+}
+
+priv fn bind_list(mut params: Vec<str>, vals: Vec<str>) -> str {
+    let marks: Vec<str> = []
+    for v in vals { marks.push(bind(mut params, v)) }
+    std.text.join(marks, ", ")
+}
+
+/// Coarse SQLite GLOB for a Vessel glob: `**` and `*` both become `*`, so the database prefilter
+/// can only over-match. The exact match (`*` stays inside a segment) runs on the returned paths.
+pub fn glob_to_sql(g: str) -> str {
+    g.replace("**", "*")
+}
+
+/// Conditions on the active pointer, library, version and snapshot. `keys` is the bound placeholder
+/// list of readable scope keys.
+priv fn snapshot_conditions(q: SearchQuery, keys: str, mut params: Vec<str>) -> Vec<str> fails { StoreError } {
+    // A scope's own pointer for a (library, version) shadows the public pointer.
+    let out: Vec<str> = [
+        "a.scope_key IN ($keys)",
+        "NOT (a.scope_key = 'public' AND EXISTS (SELECT 1 FROM active_snapshots a3 WHERE a3.library_id = a.library_id AND a3.version_id = a.version_id AND a3.scope_key <> 'public' AND a3.scope_key IN ($keys)))",
+    ]
+    if q.library_ids.len() > 0 {
+        let ids: Vec<str> = []
+        for id in q.library_ids { ids.push(canonical_or_fail(id)?) }
+        out.push("l.canonical_id IN (${bind_list(mut params, ids)})")
+    }
+    match q.version {
+        .Some(v) => out.push("v.normalized_version = ${bind(mut params, core.normalize_version(v))}")
+        .None => out.push("a.version_id = (SELECT a2.version_id FROM active_snapshots a2 JOIN library_versions v2 ON v2.id = a2.version_id WHERE a2.library_id = a.library_id AND a2.scope_key = a.scope_key ORDER BY v2.release_date DESC, a2.version_id DESC LIMIT 1)")
+    }
+    if q.source is .Some(x) { out.push("s.source_set_key = ${bind(mut params, x)}") }
+    if q.ecosystem is .Some(x) { out.push("l.ecosystem = ${bind(mut params, x)}") }
+    out
+}
+
+/// WHERE conditions (without MATCH) for one query. All filters live in SQL so the pool is
+/// ranked only over rows the caller may see and asked for.
+pub fn search_conditions(q: SearchQuery, mut params: Vec<str>) -> Vec<str> fails { StoreError } {
+    let keys = bind_list(mut params, readable_keys(q.scope))
+    let out = snapshot_conditions(q, keys, mut params)?
+    out.push("c.scope_key IN ($keys) AND d.scope_key IN ($keys)")
+    if q.language is .Some(x) { out.push("c.language = ${bind(mut params, x)}") }
+    if q.page_kind is .Some(x) { out.push("c.page_kind = ${bind(mut params, x)}") }
+    if q.include_globs.len() > 0 {
+        let any: Vec<str> = [("d.url_or_path GLOB ${bind(mut params, glob_to_sql(g))}") for g in q.include_globs]
+        out.push("(${std.text.join(any, " OR ")})")
+    }
+    for g in q.exclude_globs { out.push("d.url_or_path NOT GLOB ${bind(mut params, glob_to_sql(g))}") }
+    out
+}
+
+/// IDs of the active snapshots a query reads. Cache keys include them, so activating a new snapshot
+/// changes the key and stale entries are never served.
+pub fn sq_active_ids(cfg: SqliteConfig, q: SearchQuery) -> Vec<i64> needs { std.sys.Fs, FtsSeam } fails { StoreError } {
+    let params: Vec<str> = []
+    let keys = bind_list(mut params, readable_keys(q.scope))
+    let conds = snapshot_conditions(q, keys, mut params)?
+    let db = sq_open_read(cfg)?
+    bsqlite.Database.close(move db)
+    let sql = "SELECT DISTINCT a.snapshot_id, 0.0 FROM active_snapshots a JOIN snapshots s ON s.id = a.snapshot_id JOIN libraries l ON l.id = a.library_id JOIN library_versions v ON v.id = a.version_id WHERE ${std.text.join(conds, " AND ")} ORDER BY a.snapshot_id LIMIT 10000"
+    [r.0 for r in sq_seam_rows(cfg, sql, params, 10000)?]
+}
+
+/// Joins from `chunks c` to the active snapshot, document, library and version rows filters apply to.
+pub fn search_joins() -> str {
+    "JOIN snapshot_documents sd ON sd.document_id = c.document_id JOIN active_snapshots a ON a.snapshot_id = sd.snapshot_id JOIN snapshots s ON s.id = a.snapshot_id JOIN documents d ON d.id = c.document_id JOIN libraries l ON l.id = a.library_id JOIN library_versions v ON v.id = a.version_id"
+}
+
+pub fn ranked_sql(q: SearchQuery, mut params: Vec<str>) -> str fails { StoreError } {
+    params.push(fts_match_expression(q.text.lower()))
+    let conds = search_conditions(q, mut params)?
+    let pool = if q.pool == 0 { core.LEXICAL_POOL } else { q.pool }
+    "SELECT (a.snapshot_id * $PAIR_SHIFT + c.id) AS pid, bm25(chunks_fts) AS score FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid ${search_joins()} WHERE chunks_fts MATCH ?1 AND ${std.text.join(conds, " AND ")} ORDER BY score, pid LIMIT $pool"
+}
+
+/// A window of `text` around the first query term, on character boundaries.
+pub fn snippet(text: str, terms: Vec<str>) -> str {
+    let low = text.lower()
+    let at: u64 = 0
+    if low.len() == text.len() {
+        for t in terms {
+            if t.is_empty() { continue }
+            let p = low.find(t) ?? std.u64.MAX
+            if p != std.u64.MAX { at = p; break }
+        }
+    }
+    let from = text.floor_char_boundary(if at > 60 { at - 60 } else { 0 })
+    let to = text.floor_char_boundary(std.num.min(from + 240, text.len()))
+    text[from..to].clone().trim()
+}
+
+priv fn release_number(date: Option<str>) -> u64 {
+    let d = date ?? ""
+    let digits = d.replace("-", "")
+    std.num.parse_u64(digits) ?? 0
+}
+
+priv fn load_candidate(mut db: bsqlite.Database, pid: i64, score: f64, terms: Vec<str>) -> Option<Candidate> needs { std.sys.Fs } fails { StoreError } {
+    let chunk = pid % PAIR_SHIFT
+    let snap = pid / PAIR_SHIFT
+    let rs = sq_query(mut db, "SELECT c.document_id, c.heading_path, c.text, c.language, c.page_kind, c.ordinal, c.content_hash, d.url_or_path, d.title, v.raw_version, v.release_date, s.source_set_key, s.library_id, l.canonical_id FROM chunks c JOIN documents d ON d.id = c.document_id JOIN snapshots s ON s.id = ?2 JOIN library_versions v ON v.id = s.version_id JOIN libraries l ON l.id = s.library_id WHERE c.id = ?1", [vi(chunk), vi(snap)])?
+    if rs.len() == 0 { return .None }
+    let milli = if score < 0.0 { ((0.0 - score) * 1000.0).to_u64() } else { 0 }
+    .Some(Candidate {
+        chunk_id: chunk, doc_id: cell_i64(rs, 0, 0), snapshot_id: snap, library_id: cell_i64(rs, 0, 12),
+        canonical_id: cell_str(rs, 0, 13), bm25_milli: milli, snippet: snippet(cell_str(rs, 0, 2), terms),
+        title: cell_str(rs, 0, 8), heading_path: cell_str(rs, 0, 1), url_or_path: cell_str(rs, 0, 7),
+        version: cell_str(rs, 0, 9), source: cell_str(rs, 0, 11), language: cell_str(rs, 0, 3),
+        page_kind: cell_str(rs, 0, 4), ordinal: cell_i64(rs, 0, 5).to_u64(), release_date: release_number(cell_opt_str(rs, 0, 10)),
+        citation: Citation { url_or_path: cell_str(rs, 0, 7), snapshot_id: snap, content_hash: cell_str(rs, 0, 6) },
+    })
+}
+
+/// Run one read-only `(INTEGER, REAL)` SELECT through the seam (system libsqlite3). The filter
+/// queries use correlated subqueries the bsqlite planner does not support.
+pub fn sq_seam_rows(cfg: SqliteConfig, sql: str, params: Vec<str>, cap: u64) -> Vec<(i64, f64)> needs { FtsSeam } fails { StoreError } {
+    let ids: Vec<i64> = Vec.filled(cap, 0)
+    let scores: Vec<f64> = Vec.filled(cap, 0.0)
+    let h = FtsSeam.open(std.bytes.of_str(cfg.path))
+    if h == 0 { fail StoreError.Backend { detail: "cannot open the read-only query handle" } }
+    let n = FtsSeam.rank(h, std.bytes.of_str(sql), std.bytes.of_str(std.text.join(params, "\u{1f}")), mut ids, mut scores)
+    FtsSeam.close(h)
+    if n < 0 { fail StoreError.Backend { detail: "read-only query failed (sqlite code ${0 - n})" } }
+    [(ids[k], scores[k]) for k in 0..n.to_u64()]
+}
+
+/// BM25 candidates from active snapshots, best first, at most `pool`. Ranking runs in SQLite FTS5
+/// through the read-only seam; rows are then described through the bsqlite reader.
+pub fn sq_search_chunks(cfg: SqliteConfig, q: SearchQuery) -> Vec<Candidate> needs { std.sys.Fs, FtsSeam } fails { StoreError } {
+    if fts_match_expression(q.text.lower()).is_empty() { return [] }
+    let params: Vec<str> = []
+    let sql = ranked_sql(q, mut params)?
+    let rows = sq_seam_rows(cfg, sql, params, if q.pool == 0 { core.LEXICAL_POOL } else { q.pool })?
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let terms = search_terms(q.text)
+    let out: Vec<Candidate> = []
+    for r in rows {
+        if load_candidate(mut db, r.0, r.1, terms)? is .Some(c) { out.push(c) }
+    }
+    out
+}
+
+pub fn search_terms(text: str) -> Vec<str> {
+    [t.trim() for t in text.lower().replace("\"", " ").split(" ") if !t.trim().is_empty()]
+}
+
+/// Describe chunk/snapshot pairs (from `vector_candidates`) as candidates with bm25 0. Pairs whose chunk
+/// the scope may not see are dropped.
+pub fn sq_describe_pairs(cfg: SqliteConfig, scope: core.TenantScope, pairs: Vec<i64>, text: str) -> Vec<Candidate> needs { std.sys.Fs } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let terms = search_terms(text)
+    let out: Vec<Candidate> = []
+    for pid in pairs {
+        let owner = sq_owner(mut db, "chunks", pid % PAIR_SHIFT)?
+        if owner is .Some(o) && can_see(scope, o) {
+            if load_candidate(mut db, pid, 0.0, terms)? is .Some(c) { out.push(c) }
+        }
+    }
+    out
+}

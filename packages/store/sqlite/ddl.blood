@@ -83,6 +83,9 @@ pub fn sqlite_migrations() -> Vec<Migration> {
         for tb in migration_tables(n) {
             for s in sqlite_table_ddl(tb) { stmts.push(s.clone()) }
         }
+        if n == FTS_MIGRATION {
+            for s in fts_statements() { stmts.push(s.clone()) }
+        }
         if n == 1 {
             stmts.push("INSERT INTO tenants (tenant_key, display_name, status) VALUES ('local', 'Local owner', 'active')")
         }

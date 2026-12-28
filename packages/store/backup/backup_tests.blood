@@ -1,0 +1,91 @@
+namespace store
+
+priv fn contains_bytes(hay: [u8], needle: [u8]) -> bool {
+    if needle.len() == 0 || hay.len() < needle.len() { return needle.len() == 0 }
+    for i in 0..(hay.len() - needle.len() + 1) {
+        let hit = true
+        for j in 0..needle.len() {
+            if hay[i + j] != needle[j] { hit = false; break }
+        }
+        if hit { return true }
+    }
+    false
+}
+
+priv fn seeded(path: str) needs { std.sys.Fs, std.sys.Clock, FtsSeam } fails { StoreError } {
+    let cfg = SqliteConfig { path: path.clone(), read_only: false }
+    provide { Store.Sqlite(move cfg) } {
+        let _ = Store.migrate(Store.migrations())?
+        seed_catalog()?
+        let _ = Store.put_credential(core.TenantScope.LocalOwner, CredentialInput { kind: "api_key", label: "ci", secret: "PLANTED-SECRET-7f3a9c2e51", created_by: "owner" })?
+    }
+}
+
+test "sqlite backup and restore round-trip data, exclude secrets and rebuild the index" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-bak")?
+        defer dir.close()?
+        let live = std.path.join(dir.path(), "live.db")
+        let dest = std.path.join(dir.path(), "copy.db")
+        seeded(live)?
+        let cfg = SqliteConfig { path: live.clone(), read_only: false }
+        let before = provide { Store.Sqlite(move cfg) } { Store.search_chunks(find(core.TenantScope.Public, "routes"))? }
+        assert before.len() == 2
+        let bcfg = SqliteConfig { path: live.clone(), read_only: false }
+        let report = provide { Backup.Sqlite(move bcfg) } { Backup.backup(dest)? }
+        assert report.schema_version == LATEST_MIGRATION && report.bytes > 0
+        let bytes = std.sys.Fs.read(dest)?
+        assert !contains_bytes(bytes.view_of(), std.bytes.of_str("PLANTED-SECRET-7f3a9c2e51").view_of())
+        assert contains_bytes(bytes.view_of(), std.bytes.of_str("vercel/next.js").view_of())
+
+        let other = SqliteConfig { path: live.clone(), read_only: false }
+        provide { Store.Sqlite(move other) } {
+            let lib = Store.put_library(core.TenantScope.Public, lib_input("/late/lib", "late"))?
+            assert lib > 0
+        }
+        let rcfg = SqliteConfig { path: live.clone(), read_only: false }
+        let restored = provide { Backup.Sqlite(move rcfg) } { Backup.restore(dest)? }
+        assert restored.restored_version == LATEST_MIGRATION && restored.migrations_applied == 0 && restored.rebuilt
+        let after_cfg = SqliteConfig { path: live.clone(), read_only: false }
+        provide { Store.Sqlite(move after_cfg) } {
+            assert Store.find_library(core.TenantScope.Public, "/late/lib")?.is_none()
+            assert Store.find_library(core.TenantScope.Public, "/vercel/next.js")?.is_some()
+            assert Store.search_chunks(find(core.TenantScope.Public, "routes"))? == before
+            assert Store.health()
+        }
+    }
+}
+
+test "sqlite restore rejects corrupted and too-new backups before touching the live database" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-bad")?
+        defer dir.close()?
+        let live = std.path.join(dir.path(), "live.db")
+        seeded(live)?
+        let junk = std.path.join(dir.path(), "junk.db")
+        std.sys.Fs.write(junk, std.bytes.of_str("this is not a database at all, just text padding the page"))?
+        let newer = std.path.join(dir.path(), "newer.db")
+        let bcfg = SqliteConfig { path: live.clone(), read_only: false }
+        provide { Backup.Sqlite(move bcfg) } {
+            assert (try Backup.verify(junk)) is .Err(StoreError.Corrupt { .. })
+            assert (try Backup.restore(junk)) is .Err(StoreError.Corrupt { .. })
+            assert (try Backup.restore(std.path.join(dir.path(), "missing.db"))) is .Err(StoreError.NotFound { .. })
+            assert (try Backup.backup(live)) is .Err(StoreError.Conflict { .. })
+            let _ = Backup.backup(newer)?
+        }
+        {
+            let db = bsqlite.Database.open_rw(newer)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("INSERT INTO schema_migrations (version, name, checksum) VALUES (99, 'future', 'x')")?
+        }
+        let ncfg = SqliteConfig { path: live.clone(), read_only: false }
+        provide { Backup.Sqlite(move ncfg) } {
+            assert (try Backup.restore(newer)) is .Err(StoreError.SchemaTooNew { .. })
+        }
+        let check = SqliteConfig { path: live.clone(), read_only: false }
+        provide { Store.Sqlite(move check) } {
+            assert Store.find_library(core.TenantScope.Public, "/vercel/next.js")?.is_some()
+            assert Store.health()
+        }
+    }
+}

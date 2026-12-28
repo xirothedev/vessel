@@ -1,7 +1,7 @@
 namespace store
 
 test "sqlite adapter passes the storage contract suite" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, FtsSeam } {
         let dir = std.r#test.TempDir.with_prefix("vessel-store")?
         defer dir.close()?
         let cfg = SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
@@ -10,7 +10,7 @@ test "sqlite adapter passes the storage contract suite" {
 }
 
 test "sqlite reader handles are query-only and validate the schema" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, FtsSeam } {
         let dir = std.r#test.TempDir.with_prefix("vessel-ro")?
         defer dir.close()?
         let path = std.path.join(dir.path(), "vessel.db")
@@ -29,7 +29,7 @@ test "sqlite reader handles are query-only and validate the schema" {
 }
 
 test "sqlite rejects a database written by a newer binary" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, FtsSeam } {
         let dir = std.r#test.TempDir.with_prefix("vessel-new")?
         defer dir.close()?
         let path = std.path.join(dir.path(), "vessel.db")
@@ -38,12 +38,12 @@ test "sqlite rejects a database written by a newer binary" {
         {
             let db = bsqlite.Database.open_rw(path)?
             defer bsqlite.Database.close(move db)
-            let _ = db.exec("INSERT INTO schema_migrations (version, name, checksum) VALUES (6, 'future', 'x')")?
+            let _ = db.exec("INSERT INTO schema_migrations (version, name, checksum) VALUES (7, 'future', 'x')")?
         }
         let again = SqliteConfig { path: path.clone(), read_only: false }
         provide { Store.Sqlite(move again) } {
-            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 6, supported: 5 })
-            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 6, supported: 5 })
+            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 7, supported: 6 })
+            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 7, supported: 6 })
         }
     }
 }

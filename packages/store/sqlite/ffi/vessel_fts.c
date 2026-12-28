@@ -7,7 +7,8 @@
 #include <stdlib.h>
 
 #define VFTS_MAX_SQL 8192
-#define VFTS_MAX_ARG 4096
+#define VFTS_MAX_ARG 8192
+#define VFTS_MAX_PARAMS 48
 
 static int copy_cstr(char *dst, size_t cap, const uint8_t *src, size_t len) {
     if (len + 1 > cap) return 0;
@@ -34,8 +35,8 @@ void vessel_fts_close(uint64_t h) {
     if (h != 0) sqlite3_close_v2((sqlite3 *)(uintptr_t)h);
 }
 
-// Runs `sql` (must be one read-only SELECT yielding (INTEGER id, REAL score)), binding `?1` to
-// `arg` as text. Fills up to `cap` rows. Returns the row count, or a negative SQLite code.
+// Runs `sql` (must be one read-only SELECT yielding (INTEGER id, REAL score)). `arg` holds up to
+// VFTS_MAX_PARAMS text parameters separated by 0x1f; parameter k binds to `?k`. Fills up to `cap` rows. Returns the row count, or a negative SQLite code.
 int32_t vessel_fts_rank(uint64_t h, const uint8_t *sql, size_t sql_len, const uint8_t *arg,
                         size_t arg_len, int64_t *ids, size_t ids_len, double *scores,
                         size_t scores_len) {
@@ -52,7 +53,18 @@ int32_t vessel_fts_rank(uint64_t h, const uint8_t *sql, size_t sql_len, const ui
         sqlite3_finalize(st);
         return -SQLITE_MISUSE;
     }
-    rc = sqlite3_bind_text(st, 1, (const char *)arg, (int)arg_len, SQLITE_TRANSIENT);
+    rc = SQLITE_OK;
+    {
+        size_t start = 0, i;
+        int idx = 1;
+        for (i = 0; i <= arg_len && rc == SQLITE_OK && arg_len > 0; i++) {
+            if (i == arg_len || arg[i] == 0x1f) {
+                if (idx > VFTS_MAX_PARAMS) { rc = SQLITE_TOOBIG; break; }
+                rc = sqlite3_bind_text(st, idx++, (const char *)arg + start, (int)(i - start), SQLITE_TRANSIENT);
+                start = i + 1;
+            }
+        }
+    }
     while (rc == SQLITE_OK && (size_t)n < cap) {
         rc = sqlite3_step(st);
         if (rc != SQLITE_ROW) break;

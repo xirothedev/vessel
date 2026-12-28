@@ -21,6 +21,8 @@ pub enum StoreError {
     ReadOnly
     /// A fault injected by the contract suite fired.
     Injected { point: str }
+    /// A backup or database file failed its integrity or structure check.
+    Corrupt { detail: str }
     /// Backend failure with a sanitized message (never secrets or row contents).
     Backend { detail: str }
 }
@@ -37,6 +39,7 @@ pub fn StoreError.code(e: StoreError) -> str {
         StoreError.Conflict { .. } => "conflict"
         StoreError.ReadOnly => "read_only"
         StoreError.Injected { .. } => "injected_fault"
+        StoreError.Corrupt { .. } => "corrupt"
         StoreError.Backend { .. } => "backend"
     }
 }

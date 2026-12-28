@@ -2,5 +2,8 @@
 Package {
     name: "search"
     version: "0.1.0"
-    deps: [Dep { name: "core" }]
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "store", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
+    ]
 }

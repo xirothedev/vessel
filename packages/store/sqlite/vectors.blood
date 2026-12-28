@@ -1,0 +1,129 @@
+namespace store
+
+/// Vector components are stored as signed micro-units in 4 little-endian bytes (offset binary), so the
+/// same bytes decode identically on every backend and no float formatting is involved.
+pub fn encode_vector(v: Vec<f64>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for x in v {
+        let micro = (x * 1000000.0).to_i64()
+        b.push_u32_le((micro + 2147483648).to_u32())
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_vector(bytes: [u8]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for k in 0..(bytes.len() / 4) {
+        let o = k * 4
+        let raw = bytes[o].to_u64() + bytes[o + 1].to_u64() * 256 + bytes[o + 2].to_u64() * 65536 + bytes[o + 3].to_u64() * 16777216
+        out.push((raw.to_i64() - 2147483648).to_f64() / 1000000.0)
+    }
+    out
+}
+
+/// Cosine similarity times 1e6; 0 for empty or mismatched vectors.
+pub fn cosine_micro(a: Vec<f64>, b: Vec<f64>) -> i64 {
+    if a.len() == 0 || a.len() != b.len() { return 0 }
+    let dot = 0.0
+    let na = 0.0
+    let nb = 0.0
+    for k in 0..a.len() {
+        dot += a[k] * b[k]
+        na += a[k] * a[k]
+        nb += b[k] * b[k]
+    }
+    if na == 0.0 || nb == 0.0 { return 0 }
+    (dot / (std.f64.sqrt(na) * std.f64.sqrt(nb)) * 1000000.0).to_i64()
+}
+
+/// Store or replace the embedding of a chunk under a model revision and clear its pending marker.
+pub fn sq_put_embedding(cfg: SqliteConfig, scope: core.TenantScope, e: EmbeddingInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if e.vector.len() == 0 { fail StoreError.Conflict { detail: "empty vector" } }
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_guard_ref(mut db, scope, "chunks", e.chunk_id)?
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let mk: Vec<bsqlite.OwnedVal> = [vt(e.provider), vt(e.model), vt(e.revision)]
+    let m = sq_query(mut db, "SELECT id, dimension FROM embedding_models WHERE provider = ?1 AND model = ?2 AND revision = ?3", mk)?
+    let model_id = if m.len() > 0 {
+        if cell_i64(m, 0, 1) != e.vector.len().to_i64() { fail StoreError.Conflict { detail: "embedding dimension differs from the model's" } }
+        cell_i64(m, 0, 0)
+    } else {
+        sq_insert(mut db, "INSERT INTO embedding_models (provider, model, revision, dimension) VALUES (?1, ?2, ?3, ?4)", [mk[0].clone(), mk[1].clone(), mk[2].clone(), vu(e.vector.len())])?
+    }
+    let hash = sq_query(mut db, "SELECT content_hash FROM chunks WHERE id = ?1", [vi(e.chunk_id)])?
+    let content_hash = cell_str(hash, 0, 0)
+    let _ = sq_run(mut db, "DELETE FROM embeddings WHERE scope_key = ?1 AND chunk_id = ?2 AND model_id = ?3", [vt(scope.key()), vi(e.chunk_id), vi(model_id)])?
+    let p = scope_params(scope)
+    for v in [vi(e.chunk_id), vi(model_id), bsqlite.OwnedVal.blob(encode_vector(e.vector)), vt(content_hash)] { p.push(v.clone()) }
+    let id = sq_insert(mut db, "INSERT INTO embeddings (tenant_id, visibility, scope_key, chunk_id, model_id, vector, content_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", p)?
+    let _ = sq_run(mut db, "DELETE FROM embedding_pending WHERE scope_key = ?1 AND content_hash = ?2 AND model_revision = ?3", [vt(scope.key()), vt(content_hash), vt(e.revision)])?
+    sq_exec(mut db, "COMMIT")?
+    id
+}
+
+/// Queue a chunk for embedding under `model_revision`. Idempotent: one marker per content hash and
+/// revision, none when the embedding already exists. Returns true when a marker was created.
+pub fn sq_enqueue_embedding(cfg: SqliteConfig, scope: core.TenantScope, chunk_id: i64, model_revision: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_guard_ref(mut db, scope, "chunks", chunk_id)?
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let hash = cell_str(sq_query(mut db, "SELECT content_hash FROM chunks WHERE id = ?1", [vi(chunk_id)])?, 0, 0)
+    let have = sq_query(mut db, "SELECT e.id FROM embeddings e JOIN embedding_models m ON m.id = e.model_id WHERE e.scope_key = ?1 AND e.content_hash = ?2 AND m.revision = ?3 LIMIT 1", [vt(scope.key()), vt(hash), vt(model_revision)])?
+    let queued = sq_query(mut db, "SELECT id FROM embedding_pending WHERE scope_key = ?1 AND content_hash = ?2 AND model_revision = ?3", [vt(scope.key()), vt(hash), vt(model_revision)])?
+    let created = have.len() == 0 && queued.len() == 0
+    if created {
+        let p = scope_params(scope)
+        for v in [vt(hash), vt(model_revision), vi(chunk_id)] { p.push(v.clone()) }
+        let _ = sq_run(mut db, "INSERT INTO embedding_pending (tenant_id, visibility, scope_key, content_hash, model_revision, chunk_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", p)?
+    }
+    sq_exec(mut db, "COMMIT")?
+    created
+}
+
+pub fn sq_pending_embeddings(cfg: SqliteConfig, scope: core.TenantScope, model_revision: str, limit: u64) -> Vec<PendingEmbedding> needs { std.sys.Fs } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT id, chunk_id, content_hash, model_revision, attempts FROM embedding_pending WHERE scope_key = ?1 AND model_revision = ?2 ORDER BY id LIMIT ${limit}", [vt(scope.key()), vt(model_revision)])?
+    [PendingEmbedding {
+        id: cell_i64(rs, k, 0), chunk_id: cell_i64(rs, k, 1), content_hash: cell_str(rs, k, 2), model_revision: cell_str(rs, k, 3),
+        attempts: cell_i64(rs, k, 4).to_u64(),
+    } for k in 0..rs.len()]
+}
+
+/// Chunks of active snapshots ranked by cosine similarity to `vector`, same filters as lexical search.
+/// Only embeddings of `model_revision` count, so a stale model never mixes into the ranking.
+pub fn sq_vector_candidates(cfg: SqliteConfig, q: SearchQuery, model_revision: str, vector: Vec<f64>, limit: u64) -> Vec<VectorCandidate> needs { std.sys.Fs, FtsSeam } fails { StoreError } {
+    let params: Vec<str> = [model_revision.clone()]
+    let conds = search_conditions(q, mut params)?
+    let sql = "SELECT (a.snapshot_id * $PAIR_SHIFT + c.id), e.id FROM chunks c ${search_joins()} JOIN embeddings e ON e.chunk_id = c.id AND e.scope_key = c.scope_key JOIN embedding_models m ON m.id = e.model_id WHERE m.revision = ?1 AND ${std.text.join(conds, " AND ")} ORDER BY 1 LIMIT 10000"
+    let rows = sq_seam_rows(cfg, sql, params, 10000)?
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let out: Vec<VectorCandidate> = []
+    for r in rows {
+        let rs = sq_query(mut db, "SELECT vector FROM embeddings WHERE id = ?1", [vi(r.1.to_i64())])?
+        let sim = match rs.cell(0, 0) {
+            .Some(v) => cosine_micro(decode_vector(v.as_blob() ?? []), vector)
+            .None => 0
+        }
+        out.push(VectorCandidate { chunk_id: r.0 % PAIR_SHIFT, snapshot_id: r.0 / PAIR_SHIFT, similarity_micro: sim })
+    }
+    out.sort_by { a, b => by_similarity(a, b) }
+    out.slice(0, std.num.min(limit, out.len()))
+}
+
+priv fn by_similarity(a: VectorCandidate, b: VectorCandidate) -> Ordering {
+    if a.similarity_micro != b.similarity_micro { return if a.similarity_micro > b.similarity_micro { Ordering.Less } else { Ordering.Greater } }
+    if a.chunk_id < b.chunk_id { Ordering.Less } else if a.chunk_id > b.chunk_id { Ordering.Greater } else { Ordering.Equal }
+}
+
+test "vectors round-trip and compare by cosine" {
+    let v: Vec<f64> = [0.5, -0.25, 1.0]
+    assert decode_vector(encode_vector(v)) == v
+    assert cosine_micro(v, v) >= 999999
+    assert cosine_micro([1.0f64, 0.0], [0.0, 1.0]) == 0
+    assert cosine_micro([1.0f64, 0.0], [-1.0, 0.0]) <= -999999
+    assert cosine_micro([], []) == 0
+}

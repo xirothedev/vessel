@@ -1,0 +1,80 @@
+namespace store
+
+/// A request to run background work. Jobs with the same live `coalescing_key` in one scope are one job.
+pub struct JobInput {
+    pub coalescing_key: str
+    pub kind: str
+    /// Higher runs first.
+    pub priority: i64
+    /// Attempts allowed before the job fails for good.
+    pub attempt_budget: u64
+    pub library_id: Option<i64>
+    pub requested_by: str
+}
+
+@derive(Copy, Eq)
+pub enum Enqueued {
+    Created { id: i64 }
+    /// A live job with this key already exists; no new row was written.
+    Coalesced { id: i64 }
+}
+
+/// `queued`, `running`, `succeeded`, `failed` or `cancelled`. Lease times are UTC epoch seconds.
+@derive(Eq)
+pub struct JobRow {
+    pub id: i64
+    pub coalescing_key: str
+    pub kind: str
+    pub state: str
+    pub priority: i64
+    pub attempt: u64
+    pub attempt_budget: u64
+    pub lease_owner: Option<str>
+    pub lease_expires_at: Option<u64>
+    pub error: Option<str>
+    /// `active` or `cancel_requested` (a running job is asked to stop at its next heartbeat).
+    pub control_state: str
+}
+
+@derive(Eq)
+pub struct JobAttempt {
+    pub attempt: u64
+    pub worker: str
+    /// `running`, `succeeded`, `failed`, `lease_expired` or `cancelled`.
+    pub outcome: str
+    pub error: Option<str>
+}
+
+@derive(Copy, Eq)
+pub enum Heartbeat {
+    Extended
+    /// Cancellation was requested: stop work. The job is now cancelled.
+    Cancelled
+    /// The lease expired or another worker owns the job.
+    LeaseLost
+}
+
+/// A chunk whose embedding is not yet stored for a model revision.
+@derive(Eq)
+pub struct PendingEmbedding {
+    pub id: i64
+    pub chunk_id: i64
+    pub content_hash: str
+    pub model_revision: str
+    pub attempts: u64
+}
+
+/// Lease and heartbeat times are stored as 12-digit zero-padded epoch seconds so that text order is time order.
+pub fn pad_time(n: u64) -> str {
+    let s = "$n"
+    let out = ""
+    for _ in 0..(if s.len() < 12 { 12 - s.len() } else { 0 }) { out.push("0") }
+    out.push(s)
+    out
+}
+
+test "lease times sort as text" {
+    assert pad_time(7) == "000000000007"
+    assert pad_time(7) < pad_time(1000)
+    assert pad_time(1_700_000_000) == "001700000000"
+}

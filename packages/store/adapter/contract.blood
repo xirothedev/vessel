@@ -46,6 +46,45 @@ pub service Store {
     fn active_snapshot(scope: core.TenantScope, library_id: i64, version_id: i64) -> Option<i64> fails { StoreError };
     fn snapshot_chunks(scope: core.TenantScope, snapshot_id: i64) -> Vec<ChunkRow> fails { StoreError };
 
+    /// BM25 candidates from active snapshots (SQLite FTS5, Postgres FTS plus trigram). Filters run in the
+    /// database before ranking; the result is at most `query.pool` rows, best first.
+    fn search_chunks(query: SearchQuery) -> Vec<Candidate> fails { StoreError };
+    /// IDs of the active snapshots `query` reads (cache key input).
+    fn active_snapshot_ids(query: SearchQuery) -> Vec<i64> fails { StoreError };
+    /// Describe `snapshot << 32 | chunk` pairs (as `vector_candidates` returns them) as candidates.
+    fn describe_pairs(scope: core.TenantScope, pairs: Vec<i64>, text: str) -> Vec<Candidate> fails { StoreError };
+    /// Store or replace a chunk's embedding for a model revision (also clears its pending marker).
+    fn put_embedding(scope: core.TenantScope, input: EmbeddingInput) -> i64 fails { StoreError };
+    /// Chunks ranked by cosine similarity, same filters as `search_chunks`, only for `model_revision`.
+    fn vector_candidates(query: SearchQuery, model_revision: str, vector: Vec<f64>, limit: u64) -> Vec<VectorCandidate> fails { StoreError };
+    /// Idempotent: one marker per content hash and model revision. True when a marker was created.
+    fn enqueue_embedding(scope: core.TenantScope, chunk_id: i64, model_revision: str) -> bool fails { StoreError };
+    fn pending_embeddings(scope: core.TenantScope, model_revision: str, limit: u64) -> Vec<PendingEmbedding> fails { StoreError };
+    /// Rebuild derived lexical data (FTS, trigram) from canonical rows.
+    fn rebuild_derived() fails { StoreError };
+
+    /// Reverse dependencies ("Used by") with scope visibility and opaque cursor paging.
+    fn dependents(query: DependentQuery) -> DependentPage fails { StoreError };
+
+    /// Commit the immutable code index of a snapshot, bound to the resolved commit.
+    fn commit_code_index(scope: core.TenantScope, input: CodeIndexInput) -> i64 fails { StoreError };
+    fn code_index_stamp(scope: core.TenantScope, snapshot_id: i64) -> Option<CodeIndexStamp> fails { StoreError };
+    fn unindexed_files(scope: core.TenantScope, snapshot_id: i64) -> Vec<UnindexedFile> fails { StoreError };
+    fn diff_inputs(scope: core.TenantScope, from_snapshot: i64, to_snapshot: i64) -> DiffInputs fails { StoreError };
+
+    /// Queue (ADR-0005). Times are UTC epoch seconds passed by the caller. Single-writer handling is internal.
+    fn enqueue_job(scope: core.TenantScope, input: JobInput) -> Enqueued fails { StoreError };
+    fn claim_job(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64) -> Option<JobRow> fails { StoreError };
+    fn heartbeat_job(scope: core.TenantScope, id: i64, owner: str, lease_seconds: u64, now: u64) -> Heartbeat fails { StoreError };
+    /// Finish a leased job: `error: None` succeeds; otherwise it retries while retryable and attempts remain.
+    fn finish_job(scope: core.TenantScope, id: i64, owner: str, error: Option<str>, retryable: bool, now: u64) -> str fails { StoreError };
+    fn cancel_job(scope: core.TenantScope, id: i64, reason: str) -> str fails { StoreError };
+    fn get_job(scope: core.TenantScope, id: i64) -> Option<JobRow> fails { StoreError };
+    fn job_attempts(scope: core.TenantScope, id: i64) -> Vec<JobAttempt> fails { StoreError };
+
+    /// Store a credential's prefix and secret hash. The secret itself is never stored.
+    fn put_credential(scope: core.TenantScope, input: CredentialInput) -> i64 fails { StoreError };
+
     /// Row count of a logical table across all scopes (diagnostics and contract checks).
     fn count_rows(table: str) -> u64 fails { StoreError };
     /// Attempt an UPDATE or DELETE on `table` directly in the database, bypassing this contract.

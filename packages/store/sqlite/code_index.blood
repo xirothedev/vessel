@@ -1,0 +1,161 @@
+namespace store
+
+priv fn head_of(content: str) -> str {
+    content[0..content.floor_char_boundary(std.num.min(400, content.len()))].clone()
+}
+
+priv fn skipped(f: CodeFileInput) -> Option<str> {
+    match ingest.classify_file(f.path, f.size, f.has_nul, head_of(f.content)) {
+        .Some(u) => .Some(u.reason())
+        .None => .None
+    }
+}
+
+/// What a code index is built from, for the rebuild-needed predicate. Skipped files do not count.
+pub fn current_stamp(input: CodeIndexInput) -> CodeIndexStamp {
+    let hashes: Vec<str> = []
+    for f in input.files {
+        if skipped(f).is_none() { hashes.push("${f.path}\t${ingest.content_hash(f.content)}") }
+    }
+    hashes.sort()
+    CodeIndexStamp {
+        resolved_commit: input.resolved_commit.clone(), indexer_version: input.indexer_version.clone(),
+        grammar_version: input.grammar_version.clone(), chunker_version: core.CHUNKER_VERSION, file_hashes: hashes,
+    }
+}
+
+priv fn insert_symbols(mut db: bsqlite.Database, scope: core.TenantScope, index_id: i64, file_id: i64, language: str, f: CodeFileInput) -> Map<str, i64> needs { std.sys.Fs } fails { StoreError } {
+    let ids: Map<str, i64> = Map.new()
+    for s in f.symbols {
+        let p = scope_params(scope)
+        let vals = [
+            vi(index_id), vi(file_id), vt(s.name), vt(s.qualified_name), vt(s.kind), vu(s.start_line), vu(s.end_line),
+            vot(s.signature), vb(s.exported), vt(language), vt(symbol_fingerprint(s)),
+        ]
+        for v in vals { p.push(v.clone()) }
+        let id = sq_insert(mut db, "INSERT INTO code_symbols (tenant_id, visibility, scope_key, code_index_id, file_id, name, qualified_name, kind, start_line, end_line, signature, exported, language, fingerprint) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)", p)?
+        ids.insert(s.qualified_name.clone(), id)
+    }
+    ids
+}
+
+priv fn insert_references(mut db: bsqlite.Database, scope: core.TenantScope, index_id: i64, file_id: i64, f: CodeFileInput, ids: Map<str, i64>) needs { std.sys.Fs } fails { StoreError } {
+    for r in f.references {
+        let p = scope_params(scope)
+        let enclosing: Option<i64> = match r.enclosing.clone() {
+            .Some(q) => ids.lookup(q)
+            .None => .None
+        }
+        let vals = [vi(index_id), vi(file_id), voi(ids.lookup(r.target_key.clone())), voi(enclosing), vu(r.line), vt(r.ref_kind), vt(r.target_key), vt(r.resolution)]
+        for v in vals { p.push(v.clone()) }
+        let _ = sq_run(mut db, "INSERT INTO code_references (tenant_id, visibility, scope_key, code_index_id, file_id, symbol_id, enclosing_symbol_id, line, ref_kind, target_key, resolution) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+    }
+}
+
+/// Commit the code index of a snapshot in one transaction. Indexable files bind to the snapshot's
+/// `source_code` documents; skipped files are listed with their reason. Immutable once committed.
+pub fn sq_commit_code_index(cfg: SqliteConfig, scope: core.TenantScope, input: CodeIndexInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if input.resolved_commit.len() < 7 { fail StoreError.Conflict { detail: "a code index needs the resolved commit" } }
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    let .Some(owner) = sq_owner(mut db, "snapshots", input.snapshot_id)? else { fail StoreError.NotFound { what: "snapshot ${input.snapshot_id}" } }
+    guard_owner(scope, owner, "snapshot ${input.snapshot_id}")?
+    let reasons: Vec<Option<str>> = [skipped(f) for f in input.files]
+    let skipped_count = [r.clone() for r in reasons if r.is_some()].len()
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let p = scope_params(scope)
+    let vals = [
+        vi(input.snapshot_id), voi(input.source_id), vt(input.repo_locator), vt(input.resolved_commit), vt(input.indexer_version),
+        vt(input.grammar_version), vt(input.parser_version), vu(input.files.len() - skipped_count), vu(skipped_count),
+    ]
+    for v in vals { p.push(v.clone()) }
+    let index_id = sq_insert(mut db, "INSERT INTO code_indexes (tenant_id, visibility, scope_key, snapshot_id, source_id, repo_locator, resolved_commit, indexer_version, grammar_version, parser_version, indexed_files, unindexed_files) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)", p)?
+    for k in 0..input.files.len() {
+        let f = input.files[k].clone()
+        let language = ingest.language_of(f.path)
+        let doc: Option<(i64, str)> = if reasons[k].is_none() {
+            let rs = sq_query(mut db, "SELECT d.id, d.content_hash FROM snapshot_documents sd JOIN documents d ON d.id = sd.document_id WHERE sd.snapshot_id = ?1 AND d.url_or_path = ?2 AND d.page_kind = 'source_code'", [vi(input.snapshot_id), vt(f.path)])?
+            if rs.len() == 0 { fail StoreError.Conflict { detail: "indexable file ${f.path} has no source_code document in the snapshot" } }
+            .Some((cell_i64(rs, 0, 0), cell_str(rs, 0, 1)))
+        } else { .None }
+        let hash = match doc.clone() {
+            .Some(d) => d.1.clone()
+            .None => ingest.content_hash(f.content)
+        }
+        let fp = scope_params(scope)
+        let doc_id: Option<i64> = match doc { .Some(d) => .Some(d.0), .None => .None }
+        let lines = f.content.split("\n").len()
+        let fvals = [vi(index_id), vt(f.path), vt(language), vt(hash), voi(doc_id), vu(f.size), vu(lines), vb(reasons[k].is_none()), vot(reasons[k].clone()), vt(input.resolved_commit)]
+        for v in fvals { fp.push(v.clone()) }
+        let file_id = sq_insert(mut db, "INSERT INTO code_files (tenant_id, visibility, scope_key, code_index_id, path, language, content_hash, document_id, bytes, lines, indexable, unindexed_reason, commit_sha) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)", fp)?
+        let ids = insert_symbols(mut db, scope, index_id, file_id, language, f)?
+        insert_references(mut db, scope, index_id, file_id, f, ids)?
+    }
+    sq_exec(mut db, "COMMIT")?
+    index_id
+}
+
+pub fn sq_code_stamp(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Option<CodeIndexStamp> needs { std.sys.Fs } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    sq_guard_ref(mut db, scope, "snapshots", snapshot_id)?
+    let rs = sq_query(mut db, "SELECT i.id, i.resolved_commit, i.indexer_version, i.grammar_version, s.chunker_version FROM code_indexes i JOIN snapshots s ON s.id = i.snapshot_id WHERE i.snapshot_id = ?1", [vi(snapshot_id)])?
+    if rs.len() == 0 { return .None }
+    let files = sq_query(mut db, "SELECT path, content_hash FROM code_files WHERE code_index_id = ?1 AND indexable = 1 ORDER BY path", [vi(cell_i64(rs, 0, 0))])?
+    .Some(CodeIndexStamp {
+        resolved_commit: cell_str(rs, 0, 1), indexer_version: cell_str(rs, 0, 2), grammar_version: cell_str(rs, 0, 3),
+        chunker_version: cell_i64(rs, 0, 4).to_u64(),
+        file_hashes: ["${cell_str(files, k, 0)}\t${cell_str(files, k, 1)}" for k in 0..files.len()],
+    })
+}
+
+pub fn sq_unindexed_files(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<UnindexedFile> needs { std.sys.Fs } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    sq_guard_ref(mut db, scope, "snapshots", snapshot_id)?
+    let rs = sq_query(mut db, "SELECT f.path, f.unindexed_reason, f.bytes FROM code_files f JOIN code_indexes i ON i.id = f.code_index_id WHERE i.snapshot_id = ?1 AND f.indexable = 0 ORDER BY f.path", [vi(snapshot_id)])?
+    [UnindexedFile { path: cell_str(rs, k, 0), reason: cell_str(rs, k, 1), bytes: cell_i64(rs, k, 2).to_u64() } for k in 0..rs.len()]
+}
+
+priv fn hashes_of(mut db: bsqlite.Database, snapshot_id: i64) -> Map<str, str> needs { std.sys.Fs } fails { StoreError } {
+    let rs = sq_query(mut db, "SELECT f.path, f.content_hash FROM code_files f JOIN code_indexes i ON i.id = f.code_index_id WHERE i.snapshot_id = ?1 AND f.indexable = 1", [vi(snapshot_id)])?
+    let m: Map<str, str> = Map.new()
+    for k in 0..rs.len() { m.insert(cell_str(rs, k, 0), cell_str(rs, k, 1)) }
+    m
+}
+
+priv fn symbols_of(mut db: bsqlite.Database, snapshot_id: i64, paths: Set<str>) -> Vec<SymbolFact> needs { std.sys.Fs } fails { StoreError } {
+    let rs = sq_query(mut db, "SELECT f.path, s.qualified_name, s.kind, s.fingerprint FROM code_symbols s JOIN code_files f ON f.id = s.file_id JOIN code_indexes i ON i.id = s.code_index_id WHERE i.snapshot_id = ?1 ORDER BY f.path, s.qualified_name, s.id", [vi(snapshot_id)])?
+    [SymbolFact { path: cell_str(rs, k, 0), qualified_name: cell_str(rs, k, 1), kind: cell_str(rs, k, 2), fingerprint: cell_str(rs, k, 3) } for k in 0..rs.len() if paths.contains(cell_str(rs, k, 0))]
+}
+
+/// File and symbol facts that differ between two indexed snapshots. The diff itself is derived by the
+/// caller on demand from these and the snapshot content; nothing diff-shaped is stored.
+pub fn sq_diff_inputs(cfg: SqliteConfig, scope: core.TenantScope, from: i64, to: i64) -> DiffInputs needs { std.sys.Fs } fails { StoreError } {
+    let a = sq_code_stamp(cfg, scope, from)?
+    let b = sq_code_stamp(cfg, scope, to)?
+    let .Some(fs) = a else { fail StoreError.NotFound { what: "code index of snapshot $from" } }
+    let .Some(ts) = b else { fail StoreError.NotFound { what: "code index of snapshot $to" } }
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let before = hashes_of(mut db, from)?
+    let after = hashes_of(mut db, to)?
+    let paths: Vec<str> = []
+    for p in before.keys_view() { paths.push(p.clone()) }
+    for p in after.keys_view() { if !before.contains(p.clone()) { paths.push(p.clone()) } }
+    paths.sort()
+    let files: Vec<FileChange> = []
+    let changed: Set<str> = Set.new()
+    for p in paths {
+        let x = before.lookup(p.clone())
+        let y = after.lookup(p.clone())
+        if x == y { continue }
+        let kind = if x.is_none() { "added" } else if y.is_none() { "removed" } else { "modified" }
+        files.push(FileChange { path: p.clone(), change: kind, from_hash: x, to_hash: y })
+        changed.insert(p.clone())
+    }
+    DiffInputs {
+        from_commit: fs.resolved_commit, to_commit: ts.resolved_commit, files,
+        from_symbols: symbols_of(mut db, from, changed)?, to_symbols: symbols_of(mut db, to, changed)?,
+    }
+}

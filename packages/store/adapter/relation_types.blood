@@ -1,0 +1,38 @@
+namespace store
+
+/// Reverse dependencies of a library ("Used by"). Public scope never sees tenant-private edges;
+/// a tenant sees public edges plus its own.
+pub struct DependentQuery {
+    pub scope: core.TenantScope
+    /// Canonical ID of the target library.
+    pub target: str
+    /// Only edges resolved to this target version.
+    pub target_version: Option<str>
+    /// `dependency`, `peer`, `optional`, `dev`, ...; empty means every kind.
+    pub kinds: Vec<str>
+    /// Opaque cursor from a previous page.
+    pub cursor: Option<str>
+    pub limit: u64
+}
+
+@derive(Eq)
+pub struct DependentRow {
+    pub relation_id: i64
+    pub dependent_library_id: i64
+    pub dependent_canonical_id: str
+    pub dependent_package: str
+    pub dependent_version: Option<str>
+    pub relation_kind: str
+    pub specifier: str
+    pub resolved_version: Option<str>
+    pub provenance: str
+    pub citation: Option<str>
+    /// `public` or `private`.
+    pub visibility: str
+}
+
+@derive(Eq)
+pub struct DependentPage {
+    pub rows: Vec<DependentRow>
+    pub next_cursor: Option<str>
+}

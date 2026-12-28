@@ -59,7 +59,11 @@ pub struct RelationInput {
     /// `dependency`, `peer`, `optional`, `dev`, `conflict` or `compatibility`.
     pub relation_kind: str
     pub specifier: str
+    /// Concrete target version the specifier resolved to (normalized on write), when known.
+    pub resolved_version: Option<str>
     pub provenance: str
+    /// Where the edge was read (file path or URL) so answers can cite it.
+    pub citation: Option<str>
 }
 
 /// A requested alias change. `state` names the canonical library ID for Create/Update.

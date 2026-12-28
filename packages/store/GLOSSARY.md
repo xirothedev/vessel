@@ -16,4 +16,13 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Migration checksum**: The content hash recorded for each applied migration; a mismatch means a released migration was edited.
 - **Copy-on-write reuse**: Linking an already stored document and its chunks into a new snapshot instead of storing the same content again.
 - **Fault point**: A named place in an adapter operation where the contract suite injects a failure to prove the operation is atomic.
-- **FTS ranking seam**: The narrow read-only bridge the custom SQLite backend uses to evaluate BM25 ranking, which its base library does not provide.
+- **FTS ranking seam**: The narrow read-only bridge the custom SQLite backend uses to evaluate BM25 ranking and filter queries its base library does not support.
+- **Lexical candidate**: One chunk returned by storage-side BM25 retrieval with its score, snippet, and citation, before final ranking.
+- **Citation**: The canonical URL or path, snapshot ID, and content hash that let an answer point at the exact stored evidence.
+- **Derived data**: Indexes rebuilt from canonical rows (lexical index, trigram, vectors); excluded from backups and rebuilt on restore.
+- **Dependent**: A package or version whose relation targets a given library, listed by the reverse-dependency ("Used by") query.
+- **Unindexed file**: A repository file listed in a code index without being indexed, with its reason (binary, generated, vendor, oversized).
+- **Diff inputs**: The changed files, content hashes, and symbols between two indexed snapshots, from which a diff is derived on demand.
+- **Lease**: A worker's time-bounded claim on a queued job, extended by heartbeats and reclaimed as a new attempt when it expires.
+- **Coalescing key**: The key that makes repeated requests for the same live work one job.
+- **Embedding pending marker**: An idempotent record that a chunk's content still needs an embedding for one model revision.

@@ -117,7 +117,8 @@ pub fn sq_put_relation(cfg: SqliteConfig, scope: core.TenantScope, input: Relati
     let vals = [
         vi(input.source_library_id), voi(input.source_version_id), voi(input.target_library_id), vt(input.target_package),
         vt(input.target_ecosystem), vt(input.relation_kind), vt(input.specifier), vt(input.provenance),
+        vot(match input.resolved_version { .Some(v) => .Some(core.normalize_version(v)), .None => .None }), vot(input.citation),
     ]
     for v in vals { p.push(v.clone()) }
-    sq_insert(mut db, "INSERT INTO package_relations (tenant_id, visibility, scope_key, source_library_id, source_version_id, target_library_id, target_package, target_ecosystem, relation_kind, specifier, provenance) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+    sq_insert(mut db, "INSERT INTO package_relations (tenant_id, visibility, scope_key, source_library_id, source_version_id, target_library_id, target_package, target_ecosystem, relation_kind, specifier, provenance, resolved_version, citation) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)", p)?
 }

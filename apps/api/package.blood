@@ -8,7 +8,7 @@ Package {
         Dep { name: "store", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
         Dep { name: "ingest" }
         Dep { name: "resolver" }
-        Dep { name: "search" }
+        Dep { name: "search", caps: [.Clock, .Fs, .Stdio], allow_ffi: true }
         Dep { name: "codemod" }
     ]
 }

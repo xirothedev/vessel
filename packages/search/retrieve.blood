@@ -1,0 +1,148 @@
+namespace search
+
+/// A query embedding from the caller's own model. Vessel never calls a model here.
+pub struct QueryVector {
+    /// Revision that produced `vector`.
+    pub model_revision: str
+    /// The revision the stored embeddings must have. A mismatch drops vectors and keeps BM25.
+    pub current_revision: str
+    pub vector: Vec<f64>
+}
+
+pub struct RetrieveRequest {
+    pub filter: SearchFilter
+    pub query: str
+    pub cursor: Option<str>
+    /// Server-side secret that signs cursors.
+    pub cursor_key: str
+    pub limit: u64
+    pub vector: Option<QueryVector>
+    /// Cache entry lifetime in seconds.
+    pub ttl: u64
+}
+
+@derive(Eq, std.Json)
+pub struct SearchHit {
+    pub score_bp: u64
+    pub candidate: store.Candidate
+}
+
+@derive(Eq, std.Json)
+pub struct Page {
+    pub hits: Vec<SearchHit>
+    pub next_cursor: Option<str>
+    pub used_vectors: bool
+    pub dropped_stale: bool
+}
+
+pub fn pair_key(c: store.Candidate) -> str {
+    "${c.snapshot_id * store.PAIR_SHIFT + c.chunk_id}"
+}
+
+priv fn to_query(req: RetrieveRequest) -> store.SearchQuery {
+    let f = req.filter.clone()
+    store.SearchQuery {
+        scope: f.scope.clone(), text: req.query.clone(), library_ids: f.library_ids.clone(), version: f.version.clone(),
+        language: f.language.clone(), page_kind: f.page_kind.clone(), source: f.source.clone(), ecosystem: f.ecosystem.clone(),
+        include_globs: f.include_globs.clone(), exclude_globs: f.exclude_globs.clone(), pool: core.LEXICAL_POOL,
+    }
+}
+
+priv fn hit_of(c: store.Candidate) -> Hit {
+    Hit {
+        chunk_id: pair_key(c), bm25_milli: c.bm25_milli, title: c.title.clone(), section_path: c.heading_path.clone(),
+        page_kind: c.page_kind.clone(), language: c.language.clone(), release_date: c.release_date, ordinal: c.ordinal, identifiers: [],
+    }
+}
+
+priv fn fingerprint(req: RetrieveRequest) -> str {
+    let body = "${normalize_query(req.query)}|${filter_key(req.filter)}"
+    let d = std.hash.blake3(std.bytes.of_str(body))
+    let v: Vec<u8> = []
+    for i in 0..8 { v.push(d[i]) }
+    std.text.to_hex(v)
+}
+
+/// Every candidate the page can show, ranked: lexical pool through `rank_hits`, then optional RRF with
+/// the vector list. Without a usable vector list the lexical order stands (BM25 fallback).
+priv fn ranked(req: RetrieveRequest) -> Page needs { store.Store } fails { store.StoreError } {
+    let q = to_query(req)
+    let lexical = store.Store.search_chunks(q)?
+    let by_key: Map<str, store.Candidate> = Map.new()
+    let hits: Vec<Hit> = []
+    for c in lexical {
+        if !path_allowed(req.filter, c.url_or_path) { continue }
+        by_key.insert(pair_key(c), c.clone())
+        hits.push(hit_of(c))
+    }
+    let scored = rank_hits(req.query, req.filter.language, hits)
+    let score_of: Map<str, u64> = Map.new()
+    for s in scored.clone() { score_of.insert(s.chunk_id.clone(), s.score_bp) }
+    let order: Vec<str> = [s.chunk_id.clone() for s in scored]
+    let vlist: Option<VectorList> = match req.vector.clone() {
+        .Some(v) => {
+            let vc = store.Store.vector_candidates(q, v.model_revision, v.vector, core.LEXICAL_POOL)?
+            .Some(VectorList { model_revision: v.model_revision.clone(), ids: ["${x.snapshot_id * store.PAIR_SHIFT + x.chunk_id}" for x in vc] })
+        }
+        .None => .None
+    }
+    let current = match req.vector.clone() {
+        .Some(v) => v.current_revision.clone()
+        .None => ""
+    }
+    let fused = fuse(order, vlist, current)
+    let missing: Vec<i64> = []
+    for id in fused.ids.clone() {
+        if !by_key.contains(id.clone()) { missing.push(std.num.parse_i64(id) ?? 0) }
+    }
+    if missing.len() > 0 {
+        for c in store.Store.describe_pairs(q.scope, missing, req.query)? {
+            if path_allowed(req.filter, c.url_or_path) { by_key.insert(pair_key(c), c.clone()) }
+        }
+    }
+    let out: Vec<SearchHit> = []
+    for id in fused.ids {
+        if by_key.lookup(id.clone()) is .Some(c) { out.push(SearchHit { score_bp: score_of.lookup(id.clone()) ?? 0, candidate: c }) }
+    }
+    Page { hits: out, next_cursor: .None, used_vectors: fused.used_vectors, dropped_stale: fused.dropped_stale }
+}
+
+priv fn window(all: Page, offset: u64, limit: u64, scope: str, fp: str, key: str) -> Page {
+    let end = std.num.min(offset + limit, all.hits.len())
+    let start = std.num.min(offset, end)
+    let next: Option<str> = if end < all.hits.len() { .Some(encode_cursor(Cursor { offset: end, scope: scope.clone(), query_fp: fp.clone() }, key)) } else { .None }
+    Page { hits: all.hits.slice(start, end), next_cursor: next, used_vectors: all.used_vectors, dropped_stale: all.dropped_stale }
+}
+
+/// Search with caching. The full ranked list is cached (key: normalized query, filters, active
+/// snapshot IDs, scope, ranking/search/schema/chunker versions, permission scope, model revision);
+/// the cursor selects the page, so pages of one query are consistent. A cache read error falls back to
+/// the database, and a failed store is ignored: the cache is never the source of truth.
+pub fn retrieve<C: CacheAdapter>(mut cache: C, req: RetrieveRequest, now: u64) -> Page needs { store.Store } fails { store.StoreError, core.CoreError } {
+    let scope = req.filter.scope.clone()
+    let fp = fingerprint(req)
+    let offset = match req.cursor.clone() {
+        .Some(t) => decode_cursor(t, req.cursor_key, Cursor { offset: 0, scope: scope.key(), query_fp: fp.clone() })?.offset
+        .None => 0
+    }
+    let limit = if req.limit == 0 { core.TOP_K } else { req.limit }
+    let snaps = store.Store.active_snapshot_ids(to_query(req))?
+    let rev = match req.vector.clone() {
+        .Some(v) => "${v.model_revision}/${v.current_revision}"
+        .None => "none"
+    }
+    let key = cache_key(scope.clone(), "${req.query}|vec:$rev", req.filter.clone(), ["$s" for s in snaps], "read")
+    let cached: Option<Page> = match cache.get(key.clone(), now) {
+        CacheGet.Hit(v) => (try std.json.decode<Page>(v)).ok()
+        _ => .None
+    }
+    let all = match cached {
+        .Some(p) => p
+        .None => {
+            let fresh = ranked(req)?
+            cache.set(key, std.json.encode(fresh.clone()), req.ttl, now)
+            fresh
+        }
+    }
+    window(all, offset, limit, scope.key(), fp, req.cursor_key)
+}

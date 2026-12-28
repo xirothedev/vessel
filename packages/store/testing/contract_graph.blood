@@ -1,0 +1,147 @@
+namespace store
+
+priv fn edge(source: i64, target: Option<i64>, kind: str, resolved: Option<str>) -> RelationInput {
+    RelationInput {
+        source_library_id: source, source_version_id: .None, target_library_id: target, target_package: "react",
+        target_ecosystem: "npm", relation_kind: kind.clone(), specifier: "^18 || ^19", resolved_version: resolved.clone(),
+        provenance: "package.json", citation: .Some("package.json#dependencies"),
+    }
+}
+
+priv fn dq(scope: core.TenantScope) -> DependentQuery {
+    DependentQuery { scope: scope.clone(), target: "/facebook/react", target_version: .None, kinds: [], cursor: .None, limit: 10 }
+}
+
+priv fn dependents_of(scope: core.TenantScope, limit: u64, cursor: Option<str>) -> DependentPage needs { Store } fails { StoreError } {
+    Store.dependents(DependentQuery { scope: scope.clone(), target: "/facebook/react", target_version: .None, kinds: [], cursor: cursor.clone(), limit })?
+}
+
+priv fn ids_of(p: DependentPage) -> Vec<str> {
+    [r.dependent_canonical_id.clone() for r in p.rows]
+}
+
+/// Reverse dependencies: visibility, filters, citations and opaque cursor paging.
+pub fn contract_dependents() needs { Store } fails { StoreError, ContractFailure } {
+    let ps = core.TenantScope.Public
+    let a = tenant("a")
+    let b = tenant("b")
+    let .Some(react) = Store.find_library(ps, "/facebook/react")? else { fail ContractFailure { case: "react" } }
+    let .Some(next) = Store.find_library(ps, "/vercel/next.js")? else { fail ContractFailure { case: "next" } }
+    let vite = Store.put_library(ps, lib_input("/vitejs/vite", "vite"))?
+    let app = Store.put_library(b, lib_input("/beta/app", "app"))?
+    let _ = Store.put_relation(ps, edge(next.id, .Some(react.id), "peer", .Some("19.0.0")))?
+    let _ = Store.put_relation(ps, edge(vite, .None, "optional", .Some("18.3.1")))?
+    let _ = Store.put_relation(b, edge(app, .Some(react.id), "dev", .Some("18.3.1")))?
+
+    let public = dependents_of(ps, 0, .None)?
+    expect(ids_of(public) == ["/vercel/next.js", "/vitejs/vite"], "public dependents list public edges only")?
+    for r in public.rows { expect(r.visibility == "public", "no private edge in a public response")? }
+    expect(public.rows[0].relation_kind == "peer" && public.rows[0].specifier == "^18 || ^19" && public.rows[0].resolved_version == .Some("19.0.0"), "kind, specifier and resolved version")?
+    expect(public.rows[0].provenance == "package.json" && public.rows[0].citation == .Some("package.json#dependencies"), "provenance and citation")?
+    expect(ids_of(dependents_of(a, 0, .None)?) == ["/acme/internal", "/vercel/next.js", "/vitejs/vite"], "a tenant sees public plus its own edges")?
+    expect(ids_of(dependents_of(b, 0, .None)?) == ["/vercel/next.js", "/vitejs/vite", "/beta/app"], "other tenants never see a's edge")?
+
+    let first = dependents_of(a, 1, .None)?
+    let second = dependents_of(a, 1, first.next_cursor)?
+    let third = dependents_of(a, 1, second.next_cursor)?
+    expect(first.rows.len() == 1 && first.next_cursor.is_some() && third.next_cursor.is_none(), "cursor pages")?
+    expect([first.rows[0].dependent_canonical_id.clone(), second.rows[0].dependent_canonical_id.clone(), third.rows[0].dependent_canonical_id.clone()] == ids_of(dependents_of(a, 0, .None)?), "pages never repeat or skip")?
+    expect_code(try dependents_of(a, 1, .Some("not-a-cursor")), "conflict", "bad cursor rejected")?
+    let kind = Store.dependents(DependentQuery { kinds: ["peer"], ..dq(ps) })?
+    expect(ids_of(kind) == ["/vercel/next.js"], "relation kind filter")?
+    let v18 = Store.dependents(DependentQuery { target_version: .Some("v18.3.1"), ..dq(a) })?
+    expect(ids_of(v18) == ["/acme/internal", "/vitejs/vite"], "target version filter")?
+    let unknown = Store.dependents(DependentQuery { target: "/acme/internal", ..dq(ps) })?
+    expect(unknown.rows.len() == 0, "a private target is invisible to public queries")?
+}
+
+priv fn code_file(path: str, size: u64, nul: bool, body: str, symbols: Vec<CodeSymbolInput>, refs: Vec<CodeRefInput>) -> CodeFileInput {
+    CodeFileInput { path: path.clone(), size, has_nul: nul, content: body.clone(), symbols: symbols.clone(), references: refs.clone() }
+}
+
+priv fn symbol(name: str, kind: str, start: u64, end: u64) -> CodeSymbolInput {
+    CodeSymbolInput { name: name.clone(), qualified_name: name.clone(), kind: kind.clone(), start_line: start, end_line: end, signature: .Some("$name()"), exported: true }
+}
+
+priv fn code_input(snapshot: i64, commit: str, files: Vec<CodeFileInput>) -> CodeIndexInput {
+    CodeIndexInput {
+        snapshot_id: snapshot, source_id: .None, repo_locator: "https://github.com/vercel/swr", resolved_commit: commit.clone(),
+        indexer_version: "idx-1", grammar_version: "ts-1", parser_version: "p-1", files: files.clone(),
+    }
+}
+
+priv fn skipped_files() -> Vec<CodeFileInput> {
+    [
+        code_file("assets/logo.png", 5000, true, "", [], []),
+        code_file("node_modules/dep/index.js", 40, false, "module.exports = 1\n", [], []),
+        code_file("dist/app.min.js", 40, false, "var a=1\n", [], []),
+        code_file("big/data.json", 2_000_000, false, "{}\n", [], []),
+    ]
+}
+
+/// Source-code index storage: commit binding, unindexed listing, immutability, rebuild predicate and
+/// on-demand diff inputs.
+pub fn contract_code_index() needs { Store } fails { StoreError, ContractFailure } {
+    let ps = core.TenantScope.Public
+    let swr = Store.put_library(ps, lib_input("/vercel/swr", "swr"))?
+    let v1 = Store.put_version(ps, dated_version(swr, "2.0.0", "2023-01-01"))?
+    let v2 = Store.put_version(ps, dated_version(swr, "2.1.0", "2023-06-01"))?
+    let index_src = "export function useSWR() {\n  return hash()\n}\n"
+    let util_src = "export function hash() {\n  return 1\n}\n"
+    let index2 = "export function useSWR() {\n  return hash() + 2\n}\n\nexport function mutate() {\n  return 3\n}\n"
+    let new_src = "export function fresh() {\n  return 4\n}\n"
+    let use_ref = CodeRefInput { enclosing: .Some("useSWR"), line: 2, ref_kind: "call", target_key: "hash", resolution: "resolved" }
+    let f_index = code_file("src/index.ts", index_src.len(), false, index_src, [symbol("useSWR", "function", 1, 3)], [use_ref.clone()])
+    let f_util = code_file("src/util.ts", util_src.len(), false, util_src, [symbol("hash", "function", 1, 3)], [])
+    let s1 = publish(ps, swr, v1, "git", [code_doc_input("src/index.ts", index_src), code_doc_input("src/util.ts", util_src)], true)?
+    let files1: Vec<CodeFileInput> = [f_index.clone(), f_util.clone()]
+    for f in skipped_files() { files1.push(f.clone()) }
+    let input1 = code_input(s1, "1111111111111111111111111111111111111111", files1)
+    expect_code(try Store.commit_code_index(ps, code_input(s1, "abc", [f_index.clone()])), "conflict", "a code index needs the resolved commit")?
+    expect_code(try Store.commit_code_index(ps, code_input(s1, "1111111111111111111111111111111111111111", [code_file("src/ghost.ts", 9, false, "x", [], [])])), "conflict", "indexable files need a snapshot document")?
+    expect(Store.count_rows("code_indexes")? == 0, "a failed commit leaves nothing behind")?
+    expect_code(try Store.commit_code_index(tenant("a"), input1), "tenant_violation", "tenants cannot index public snapshots")?
+    let _ = Store.commit_code_index(ps, input1)?
+    expect(Store.count_rows("code_files")? == 6 && Store.count_rows("code_symbols")? == 2 && Store.count_rows("code_references")? == 1, "files, symbols and references stored")?
+    let skipped = Store.unindexed_files(ps, s1)?
+    let listing: Vec<str> = ["${f.path}:${f.reason}" for f in skipped]
+    expect(listing == ["assets/logo.png:binary", "big/data.json:oversized", "dist/app.min.js:generated", "node_modules/dep/index.js:vendor"], "unindexed files list their reason")?
+    expect_code(try Store.commit_code_index(ps, input1), "conflict", "a committed code index never changes")?
+    if Store.capabilities().immutable_triggers {
+        for tb in ["code_indexes", "code_files", "code_symbols", "code_references"] {
+            expect(!Store.bypass_mutation_accepted(tb, Mutation.Update) && !Store.bypass_mutation_accepted(tb, Mutation.Delete), "$tb is immutable in the database")?
+        }
+    }
+    let hits = Store.search_chunks(SearchQuery { page_kind: .Some("source_code"), ..find(ps, "useSWR") })?
+    expect(hits.len() == 1 && hits[0].url_or_path == "src/index.ts" && hits[0].language == "typescript", "code chunks are searchable")?
+
+    let .Some(stored) = Store.code_index_stamp(ps, s1)? else { fail ContractFailure { case: "stored stamp" } }
+    expect(!needs_rebuild(stored, current_stamp(input1)), "an unchanged source needs no rebuild")?
+    let moved = CodeIndexInput { resolved_commit: "2222222222222222222222222222222222222222", ..input1.clone() }
+    expect(rebuild_reason(stored, current_stamp(moved)) == .Some("commit"), "a new commit needs a rebuild")?
+    let edited = CodeIndexInput { files: [code_file("src/index.ts", 40, false, index2, [], []), f_util.clone()], ..input1.clone() }
+    expect(rebuild_reason(stored, current_stamp(edited)) == .Some("file_hash"), "a changed file hash needs a rebuild")?
+
+    let f_index2 = code_file("src/index.ts", index2.len(), false, index2, [symbol("useSWR", "function", 1, 3), symbol("mutate", "function", 5, 7)], [use_ref])
+    let f_new = code_file("src/new.ts", new_src.len(), false, new_src, [symbol("fresh", "function", 1, 3)], [])
+    let s2 = publish(ps, swr, v2, "git", [code_doc_input("src/index.ts", index2), code_doc_input("src/new.ts", new_src)], true)?
+    let _ = Store.commit_code_index(ps, code_input(s2, "2222222222222222222222222222222222222222", [f_index2, f_new]))?
+    let diff = Store.diff_inputs(ps, s1, s2)?
+    let changes: Vec<str> = ["${f.path}:${f.change}" for f in diff.files]
+    expect(changes == ["src/index.ts:modified", "src/new.ts:added", "src/util.ts:removed"], "file changes between two commits")?
+    expect(diff.from_commit.starts_with("1111") && diff.to_commit.starts_with("2222"), "diffs bind to commits")?
+    expect(diff.files[0].from_hash.is_some() && diff.files[0].to_hash.is_some() && diff.files[0].from_hash != diff.files[0].to_hash, "modified files carry both hashes")?
+    expect(diff.files[1].from_hash.is_none() && diff.files[2].to_hash.is_none(), "added and removed files carry one hash")?
+    let to_names: Vec<str> = ["${s.path}:${s.qualified_name}" for s in diff.to_symbols]
+    expect(to_names == ["src/index.ts:useSWR", "src/index.ts:mutate", "src/new.ts:fresh"] || to_names == ["src/index.ts:mutate", "src/index.ts:useSWR", "src/new.ts:fresh"], "symbols of changed files, new side")?
+    expect(diff.from_symbols.len() == 2, "symbols of changed files, old side")?
+    expect(Store.diff_inputs(ps, s1, s2)? == diff, "diff inputs are deterministic")?
+    expect(Store.count_rows("snapshots")? > 0 && Store.code_index_stamp(ps, v1_without_index(ps, swr)?)?.is_none(), "snapshots without an index have no stamp")?
+    let private = publish(tenant("a"), swr, v2, "git", [code_doc_input("src/new.ts", new_src)], false)?
+    expect_code(try Store.diff_inputs(tenant("b"), s1, private), "not_found", "diff inputs respect scope")?
+}
+
+priv fn v1_without_index(ps: core.TenantScope, swr: i64) -> i64 needs { Store } fails { StoreError } {
+    let v = Store.put_version(ps, dated_version(swr, "2.2.0", "2024-01-01"))?
+    publish(ps, swr, v, "git", [doc("readme.md", "Readme", "# Readme\n\nPlain docs.\n")], false)?
+}

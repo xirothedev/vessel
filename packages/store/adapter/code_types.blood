@@ -1,0 +1,133 @@
+namespace store
+
+/// One symbol found in a code file.
+pub struct CodeSymbolInput {
+    pub name: str
+    pub qualified_name: str
+    pub kind: str
+    pub start_line: u64
+    pub end_line: u64
+    pub signature: Option<str>
+    pub exported: bool
+}
+
+/// One reference. `target_key` is the qualified name or import specifier it points at;
+/// `resolution` is `resolved`, `unresolved` or `external`.
+pub struct CodeRefInput {
+    pub enclosing: Option<str>
+    pub line: u64
+    pub ref_kind: str
+    pub target_key: str
+    pub resolution: str
+}
+
+/// A file of the repository at the resolved commit. Files that `ingest.classify_file` rejects
+/// (binary, generated, vendor, oversized) are listed with a reason and never indexed.
+pub struct CodeFileInput {
+    pub path: str
+    pub size: u64
+    pub has_nul: bool
+    pub content: str
+    pub symbols: Vec<CodeSymbolInput>
+    pub references: Vec<CodeRefInput>
+}
+
+/// The code index of one snapshot. The snapshot must already hold a `source_code` document per
+/// indexable file (see `code_doc_input`). Once committed the index never changes.
+pub struct CodeIndexInput {
+    pub snapshot_id: i64
+    pub source_id: Option<i64>
+    pub repo_locator: str
+    /// Full commit SHA the files were read at.
+    pub resolved_commit: str
+    pub indexer_version: str
+    pub grammar_version: str
+    pub parser_version: str
+    pub files: Vec<CodeFileInput>
+}
+
+@derive(Eq)
+pub struct UnindexedFile {
+    pub path: str
+    /// `binary`, `generated`, `vendor` or `oversized`.
+    pub reason: str
+    pub bytes: u64
+}
+
+/// What a code index was built from. A stored stamp that differs from the current one means rebuild.
+@derive(Eq)
+pub struct CodeIndexStamp {
+    pub resolved_commit: str
+    pub indexer_version: str
+    pub grammar_version: str
+    pub chunker_version: u64
+    /// Sorted `path<TAB>content_hash` lines.
+    pub file_hashes: Vec<str>
+}
+
+/// Why a code index must be rebuilt, or `None` when it is current.
+pub fn rebuild_reason(stored: CodeIndexStamp, current: CodeIndexStamp) -> Option<str> {
+    if stored.resolved_commit != current.resolved_commit { return .Some("commit") }
+    if stored.indexer_version != current.indexer_version { return .Some("indexer_version") }
+    if stored.grammar_version != current.grammar_version { return .Some("grammar_version") }
+    if stored.chunker_version != current.chunker_version { return .Some("chunker_version") }
+    if stored.file_hashes != current.file_hashes { return .Some("file_hash") }
+    .None
+}
+
+pub fn needs_rebuild(stored: CodeIndexStamp, current: CodeIndexStamp) -> bool {
+    rebuild_reason(stored, current).is_some()
+}
+
+/// `added`, `removed` or `modified` file between two indexed snapshots.
+@derive(Eq)
+pub struct FileChange {
+    pub path: str
+    pub change: str
+    pub from_hash: Option<str>
+    pub to_hash: Option<str>
+}
+
+@derive(Eq)
+pub struct SymbolFact {
+    pub path: str
+    pub qualified_name: str
+    pub kind: str
+    pub fingerprint: str
+}
+
+/// Everything needed to derive a diff on demand. Vessel stores no diff cache: callers compute the
+/// diff from these facts and the two snapshots' content.
+@derive(Eq)
+pub struct DiffInputs {
+    pub from_commit: str
+    pub to_commit: str
+    pub files: Vec<FileChange>
+    /// Symbols of the changed files, on each side.
+    pub from_symbols: Vec<SymbolFact>
+    pub to_symbols: Vec<SymbolFact>
+}
+
+pub fn symbol_fingerprint(s: CodeSymbolInput) -> str {
+    ingest.content_hash("${s.qualified_name}|${s.kind}|${s.signature ?? ""}")
+}
+
+/// A `source_code` document whose chunks follow function and class boundaries (`ingest.chunk_code`).
+pub fn code_doc_input(path: str, src: str) -> DocInput {
+    let chunks: Vec<ingest.Chunk> = []
+    for c in ingest.chunk_code(path, src) {
+        chunks.push(ingest.Chunk {
+            ordinal: c.ordinal, heading_path: [c.symbol.clone()], section_path: path.clone(), start: c.start,
+            end: c.end, text: c.text.clone(), tokens: c.tokens, hash: c.hash.clone(),
+        })
+    }
+    DocInput { url_or_path: path.clone(), title: path.clone(), language: ingest.language_of(path), page_kind: "source_code", content: src.clone(), chunks }
+}
+
+test "rebuild is needed when any build input changes" {
+    let a = CodeIndexStamp { resolved_commit: "c1", indexer_version: "1", grammar_version: "g1", chunker_version: 1, file_hashes: ["a\th1"] }
+    assert !needs_rebuild(a, a)
+    assert rebuild_reason(a, CodeIndexStamp { resolved_commit: "c2", ..a.clone() }) == .Some("commit")
+    assert rebuild_reason(a, CodeIndexStamp { grammar_version: "g2", ..a.clone() }) == .Some("grammar_version")
+    assert rebuild_reason(a, CodeIndexStamp { file_hashes: ["a\th2"], ..a.clone() }) == .Some("file_hash")
+}
