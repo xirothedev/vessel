@@ -7,5 +7,5 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Readiness probe**: A dependency-aware health check for database connectivity, migrations/schema compatibility, writable storage, queue access, and essential runtime state.
 - **Admin API**: The admin-authorized API surface shared by the admin web, operator CLI, and automation.
 - **Deployment profile**: Startup configuration selecting self-host/local versus hosted behavior, database backend, budgets, sidecars, and auth adapters without a domain fork.
-- **Credential metadata**: Scoped credential record that stores hashed secret material and metadata such as MCP mode, scopes, tool allowlist, and experimental tool flags.
+- **Credential metadata**: Scoped credential record for API tokens and MCP credentials that stores hashed secret material and metadata such as scopes, MCP mode, tool allowlist, and experimental tool flags.
 - **Tool exposure endpoint**: Account/API/CLI contract for reading and changing per-credential tool allowlist and experimental tool settings within tenant policy caps.

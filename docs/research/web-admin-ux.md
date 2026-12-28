@@ -94,10 +94,13 @@
 
 ### User web IA and UX
 
-- Nav: Search, Libraries, Composition, Upgrade, Sources (paid tenant only),
-  Connect, Account; public help for search/libraries/guides/connect; hosted
-  account/credentials/billing; free-tier read-only catalog + waitlist link, no
-  self-service signup; self-host implicit owner session.
+- Nav: Search, Libraries, Composition, Upgrade, Sources (paid-plan or
+  active-trial private ingestion; free tier blocked), Connect, Account; public
+  help for search/libraries/guides/connect/API quickstart; hosted onboarding at
+  `/apply` with operator approval/manual provisioning, hosted sign-in at
+  `/sign-in`, and account/trial lifecycle at `/account`; free-tier read-only
+  catalog + waitlist link, no self-service signup; self-host implicit owner
+  session.
 - Search: global header search + `/search?q=&library=&ecosystem=&version=&cursor=`;
   cited answer preview + ranked snippets/facets/cursor load-more/loading-empty-
   error; Linear-style URL filters, peek panel, command palette; no raw JSON view
@@ -106,34 +109,51 @@
   Docs, Composition, Upgrades (+ Used by); immutable version URL
   `/libraries/<ecosystem>/<name>/versions/<version>` with snapshot/provenance
   metadata; partial/preparing warning; closest/latest fallback warning.
-- Composition: explicit package list default, optional manifest/lockfile
-  upload/paste, self-host allowed-root workspace path only (hosted path input
-  returns `workspace_path_denied`); read-only verdict/packages/snapshots/edges/
+- Composition: explicit package list default; optional manifest/lockfile
+  upload/paste uses the shared bounded inline-content API contract (same as
+  API/CLI/MCP inline inputs; tenant-scoped, not retained raw by default);
+  self-host allowed-root workspace path only (hosted path input returns
+  `workspace_path_denied`); read-only verdict/packages/snapshots/edges/
   constraints/conflicts/recipes/citations; no install/solve/apply.
 - Upgrade: `/upgrade` + library Upgrades; filters; breaking tri-state/category/
   date timeline with cited release/migration/codemod text (untrusted data) and
   recipes; deterministic preview `applyAvailable:false`; plan file handoff only
   via CLI; no model/secret/apply/verify/rollback UI.
-- Connect: curl install + `vessel setup`; agent adapter checklist (Claude Code,
-  Codex, OpenCode, Cursor, VS Code/Copilot, Antigravity CLI); stdio/hosted HTTP
-  config and effective tool setup steps.
-- Account: plan/credits/usage ledger/invoices/PayPal links/top-up status;
-  credential create/revoke scoped per mode with secret shown once, plus
-  server-side tool allowlist/experimental switches.
-- Sources: gated paid tenant private ingestion (submit/status/refresh); free tier
-  cannot create private jobs.
+- Connect: API onboarding (hosted API base URL, session/scoped API token auth,
+  curl/REST examples, OpenAPI/docs links) + curl install + `vessel setup`;
+  agent adapter checklist (Claude Code, Codex, OpenCode, Cursor, VS Code/
+  Copilot, Antigravity CLI); stdio/hosted HTTP config and effective tool setup
+  steps.
+- Apply/sign-in: `/apply` public hosted waitlist/application (confirmation
+  reference, no self-service signup); `/sign-in` hosted sign-in through Blood
+  API auth with safe return paths; local implicit session skips it.
+- Account: trial/plan lifecycle (trial active, conversion pending, paid, or
+  downgraded to free with next steps), plan/credits/usage ledger/invoices/
+  PayPal links/top-up status; API tokens with stable/versioned scopes and MCP
+  credentials scoped per mode, create/revoke with secret shown once; MCP
+  credential detail has server-side tool allowlist/experimental switches.
+- Sources: gated private ingestion for paid-plan or active-trial tenants
+  (submit/status/refresh); free tier cannot create private jobs.
 
 ### Admin web IA and workflows
 
-- Desktop sidebar, mobile topbar + drawer, environment/profile/release banner;
-  shared hosted sign-in; local implicit operator session.
-- Sections: Overview, Sources, Libraries, Aliases, Jobs, Diagnostics, Audit,
-  Settings. Admin API/CLI-first; UI adds no UI-only capability; append-only audit
-  with actor/scope/target/reason/result/error code.
-- Sources: shared route editor `/sources/new` + `/sources/[id]`, verify/test
-  before enable, status icon+label, refresh/submit, destructive confirmation.
-- Libraries read-only snapshot/provenance; aliases versioned CRUD with
-  provenance/confidence/precedence/audit.
+- Mounted at `/admin` base path; desktop sidebar, mobile topbar + drawer,
+  environment/profile/release banner; hosted sign-in `/admin/sign-in`; local
+  implicit operator session.
+- Sections/routes: `/admin` Overview, `/admin/sources`, `/admin/libraries`,
+  `/admin/aliases`, `/admin/jobs`, `/admin/diagnostics`, `/admin/audit`,
+  `/admin/settings`. Admin API/CLI-first; UI adds no UI-only capability;
+  append-only audit with actor/scope/target/reason/result/error code.
+- Sources: list/read/create/update/enable/disable via shared route editor
+  `/admin/sources/new` + `/admin/sources/[id]`, crawl-profile selection,
+  verify/test before enable, status icon+label, refresh/submit, destructive
+  confirmation with affected counts/states/mandatory reason.
+- Libraries: snapshot/provenance inspection plus operator-scope
+  archive/remove and snapshot activate/retire/purge actions (immutable
+  snapshots, explicit confirmation/reason/audit). Aliases: CRUD/search with
+  provenance/confidence/documented global precedence/append-only revision
+  history/audit; per-alias precedence not editable. Hosted onboarding/trial
+  actions run via admin API/CLI; tenant-management screens remain v1.1.
 - Queue/job semantics: `drain` keeps queued jobs; `retry` creates new job with
   `retry_of`; queued cancel immediate/running cooperative; confirmation shows
   affected counts/states + mandatory reason; overrides require reason.

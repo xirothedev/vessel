@@ -26,6 +26,9 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Workspace path denial**: The stable error returned when a workspace path is
   outside configured allowed roots or when hosted MCP cannot access local
   workspace files.
+- **Inline composition input**: Bounded read-only manifest/lockfile text
+  supplied directly in a composition request; it is tenant-scoped request data,
+  not local workspace access, and is not retained raw by default.
 - **Plan preview**: A read-only deterministic planning response assembled from
   indexed evidence and allowed workspace facts. It neither writes a plan file
   nor calls a model, and it is not the persisted BYOK-generated upgrade plan.

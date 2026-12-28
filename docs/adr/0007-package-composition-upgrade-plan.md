@@ -56,7 +56,7 @@ All new records are tenant/visibility scoped per [ADR-0006](0006-storage-schema-
 
 ### Workspace and plan records
 
-- **`WorkspaceComposition` and edge snapshot metadata** (optional stored metadata): workspace/library/version scope, manifest and lockfile provenance paths and content hashes, dependency edges, canonical IDs, resolved versions, sourced constraints, verdict, confidence, warnings, citations. Ephemeral local resolution may avoid storing raw workspace content.
+- **`WorkspaceComposition` and edge snapshot metadata** (optional stored metadata): tenant/visibility scope, workspace/library/version scope, manifest and lockfile provenance paths and content hashes, dependency edges, canonical IDs, resolved versions, sourced constraints, verdict, confidence, warnings, citations. Inline and local resolution avoid storing raw workspace/manifest content; metadata is tenant-private and never public.
 - **`UpgradePlan` / `PlanFile` metadata**: schema version, plan ID, target library/ecosystem/from/to, workspace fingerprint, evidence references, analysis summary, prerequisites, steps, affected paths/globs, safety/verification/rollback fields, warnings/unknowns, file path or URI, SHA-256 digest, tenant/visibility scope, and model/provider/schema metadata without credentials.
 - **`AnalysisRun` metadata**: evidence snapshot/references, provider/model identifier, prompt/schema version, validation result, warnings, citation checks, and timestamps. It never stores the user's model key or raw secret material.
 
@@ -66,13 +66,15 @@ All new records are tenant/visibility scoped per [ADR-0006](0006-storage-schema-
 
 ### Inputs and constraints
 
-- Explicit package list (canonical IDs or package name + ecosystem + version specifier), or
-- Workspace root with allowed manifest/lockfile paths within configured allowed roots.
+- Explicit package list (canonical IDs or package name + ecosystem + version specifier); or
+- Inline manifest/lockfile content: a bounded array of manifest/lockfile files, each with a relative path/file name, ecosystem, and raw text content. The shared API composition contract and MCP `resolve-composition` accept the same inline `manifests`/`lockfiles` shapes; CLI `composition resolve` reads local files or stdin into those shapes; web upload/paste uses the same API contract and never sends local paths; or
+- Workspace root with allowed manifest/lockfile paths within configured allowed roots (local/self-host only).
 - Hosted MCP and hosted API reject local workspace access with `workspace_path_denied` and never read a customer's local files. Local/self-host modes read only inside configured allowed roots and remain read-only.
+- Inline content is bounded by size/file-count/token limits, treats paths as relative labels only, rejects secret-bearing files (for example `.env`) and malformed/unsupported inputs with stable actionable errors (`invalid_manifest`, `payload_too_large`, `unsupported_ecosystem`), is tenant-scoped private request data, is never executed or installed, and is not persisted raw by default. Optional `workspace_compositions` metadata persistence stores only tenant-scoped/private hashes, provenance, edges, verdict, warnings, and citations.
 
 ### Processing rules
 
-1. Discover manifests, lockfiles, workspace members, dependency kinds, and declared runtime/engine constraints; record source file/line provenance and content hashes.
+1. Discover manifests, lockfiles, workspace members, dependency kinds, and declared runtime/engine constraints from inline content or an allowed workspace; record source file/line provenance and content hashes. Lockfile-resolved versions and provenance travel in the response in the same fields as workspace resolution.
 2. Build directed package edges with `from_package`, `to_package`, ecosystem, raw specifier, resolved version, dependency kind (`dependency|dev|optional|peer|workspace|override|runtime`), and source provenance.
 3. Resolve package aliases/names to canonical library IDs. Use lockfile resolved versions when present; otherwise retain the declared specifier with lower confidence and a warning.
 4. Parse and evaluate ranges with an ecosystem-aware parser (npm semver for npm/Bun). Do not extrapolate versions missing from the index.
@@ -176,21 +178,21 @@ Vessel has no apply command, apply endpoint, verification runner, rollback runne
 
 ### MCP
 
-- Direct tools remain read-only and preserve Context7-compatible tool names/arguments per [ADR-0003](0003-mcp-contract.md): `resolve-library-id`, `query-docs`, `search`, `resolve-composition`, `get-upgrade-guide`, read-only deterministic `plan-upgrade` preview (indexed evidence plus optional allowed workspace facts on local/self-host), and the opt-in source-code tools `grep-code`, `glob-code`, `read-code`, `find-symbol`, and `diff-code` over already-indexed source snapshots.
+- Direct tools remain read-only and preserve Context7-compatible tool names/arguments per [ADR-0003](0003-mcp-contract.md): `resolve-library-id`, `query-docs`, `search`, `resolve-composition` (explicit packages, bounded inline manifest/lockfile content, or optional allowed workspace facts on local/self-host), `get-upgrade-guide`, read-only deterministic `plan-upgrade` preview (indexed evidence plus optional allowed workspace facts on local/self-host), and the opt-in source-code tools `grep-code`, `glob-code`, `read-code`, `find-symbol`, and `diff-code` over already-indexed source snapshots.
 - MCP never ingests, controls jobs, writes workspace/plan files, stores/uses model keys, or applies edits. Hosted MCP denies local workspace access with `workspace_path_denied`.
 - Code mode exposes only `docs`/`search` discovery and sandboxed `execute` over allowlisted read-only methods (including `vessel.grepCode`, `vessel.globCode`, `vessel.readCode`, `vessel.findSymbol`, and `vessel.diffCode` when enabled on the credential); no filesystem/network/environment/shell/mutation/apply. MCP source-code tools never trigger ingestion or auto-indexing.
 - Vessel-native responses use `VesselAnswer` schemaVersion `"1"` with citations, warnings, confidence/unknown, pagination/cursor, stable error codes, and markdown fallback.
 
 ### CLI
 
-- **User/agent scope:** `composition resolve`, `upgrade guide`, and `upgrade plan` (BYOK, writes plan file), with `--json` and non-interactive agent use. No apply, verify, or rollback command.
-- **Tenant-private ingestion scope:** paid tenants may submit/status/read private ingestion jobs and refresh private sources where their plan permits; free tier cannot create private ingestion jobs.
+- **User/agent scope:** `composition resolve` (explicit packages, inline `--manifest`/`--lockfile` files or stdin, or allowed-root workspace), `upgrade guide`, and `upgrade plan` (BYOK, writes plan file), with `--json` and non-interactive agent use. No apply, verify, or rollback command.
+- **Tenant-private ingestion scope:** paid-plan and active-trial tenants may submit/status/read private ingestion jobs and refresh private sources where their plan permits; the free tier cannot create private ingestion jobs.
 - **Operator/admin scope:** shared public-catalog ingestion, queue pause/resume/drain, bulk-cancel/retry, hard-cap/deep-profile overrides, global worker/job diagnostics, and deployment operations. Regular users do not use or need these controls.
 - **Never:** source/manifest/lockfile mutation, plan application, verification runner, or rollback runner.
 
 ### API, web, and admin
 
-- Expose the same agent-first domain contracts for auth/tenancy, read/search/composition/upgrade-guide/plan metadata; web/admin are clients of the same contracts.
+- Expose the same agent-first domain contracts for auth/tenancy, read/search/composition (including inline manifest/lockfile input), upgrade-guide/plan metadata; web/admin are clients of the same contracts.
 - Hosted API does not read local customer workspaces, never receives, holds, or proxies any user BYOK key, and has no apply endpoints.
 - Web/admin must not introduce a human-UI-only capability; all capabilities must have agent-callable contract coverage.
 

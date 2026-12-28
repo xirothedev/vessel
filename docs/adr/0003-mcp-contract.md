@@ -37,14 +37,14 @@ and are summarized in
 
 Direct mode exposes individual read-only tools:
 
-| Tool                  | Required arguments         | Optional arguments                                                   | Role                                                                                                                                                                                                                          |
-| --------------------- | -------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `resolve-library-id`  | `query`, `libraryName`     | `version`, `ecosystem`                                               | Context7-compatible library resolution with slash IDs and candidates                                                                                                                                                          |
-| `query-docs`          | `libraryId`, `query`       | `version`, `language`, `cursor`                                      | Context7-compatible cited documentation snippets                                                                                                                                                                              |
-| `search`              | `query`                    | `libraries`, `version`, `language`, `workspace`, `include`, `cursor` | Stable one-shot aggregator returning `VesselAnswer`                                                                                                                                                                           |
-| `resolve-composition` | `packages` or `workspace`  | `query`, `ecosystem`, `language`, `include`                          | Package version/edge/constraint/conflict/recipe resolution                                                                                                                                                                    |
-| `get-upgrade-guide`   | `libraryId`, `fromVersion` | `toVersion`, `page`, `language`                                      | Cited generic upgrade guidance and change events                                                                                                                                                                              |
-| `plan-upgrade`        | `libraryId`, `fromVersion` | `toVersion`, `languages`, `workspace`                                | Read-only deterministic upgrade-plan preview from indexed evidence plus optional local workspace facts; never writes files, calls a model, or applies edits. Hosted MCP denies workspace access with `workspace_path_denied`. |
+| Tool                  | Required arguments                                         | Optional arguments                                                   | Role                                                                                                                                                                                                                          |
+| --------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `resolve-library-id`  | `query`, `libraryName`                                     | `version`, `ecosystem`                                               | Context7-compatible library resolution with slash IDs and candidates                                                                                                                                                          |
+| `query-docs`          | `libraryId`, `query`                                       | `version`, `language`, `cursor`                                      | Context7-compatible cited documentation snippets                                                                                                                                                                              |
+| `search`              | `query`                                                    | `libraries`, `version`, `language`, `workspace`, `include`, `cursor` | Stable one-shot aggregator returning `VesselAnswer`                                                                                                                                                                           |
+| `resolve-composition` | `packages`, inline `manifests`/`lockfiles`, or `workspace` | `query`, `ecosystem`, `language`, `include`                          | Package version/edge/constraint/conflict/recipe resolution over explicit packages, bounded inline manifest/lockfile content, or allowed local workspace facts; hosted rejects `workspace` with `workspace_path_denied`.       |
+| `get-upgrade-guide`   | `libraryId`, `fromVersion`                                 | `toVersion`, `page`, `language`                                      | Cited generic upgrade guidance and change events                                                                                                                                                                              |
+| `plan-upgrade`        | `libraryId`, `fromVersion`                                 | `toVersion`, `languages`, `workspace`                                | Read-only deterministic upgrade-plan preview from indexed evidence plus optional local workspace facts; never writes files, calls a model, or applies edits. Hosted MCP denies workspace access with `workspace_path_denied`. |
 
 Direct mode also exposes the read-only Context7-compatible source-code tools
 `grep-code`, `glob-code`, `read-code`, `find-symbol`, and `diff-code` when
@@ -72,6 +72,12 @@ and [Per-credential tool exposure](#per-credential-tool-exposure)).
   job management use the API, CLI, web, and admin surfaces; this clarifies the
   direct-mode wording in ADR-0002. Read-only MCP calls return `preparing` with
   `retryAfterSeconds` when the indexed data is not ready.
+- Inline `manifests`/`lockfiles` for `resolve-composition` carry bounded raw
+  text with relative path/file name and ecosystem, are tenant-scoped private
+  request data, are never executed or retained raw by default, and reject
+  secret-bearing or oversized content with actionable errors. Hosted MCP
+  accepts inline content but denies local workspace paths with
+  `workspace_path_denied`.
 - No feedback tool is added in v1.
 - Tool descriptions and contracts are generated from one shared schema source
   so direct tools and code-mode declarations cannot drift.
@@ -337,11 +343,12 @@ argument/output contracts, but are tuned separately:
   `version_not_found` follow the same actionable non-error semantics with
   next steps/candidates. True failures use `isError: true` with stable codes
   such as `invalid_library_id`, `invalid_arguments`,
-  `unsupported_ecosystem`, `index_not_ready` when a request cannot be served
-  even as `preparing`, `source_not_searchable`, `code_search_unavailable`,
-  `tool_disabled`, `rate_limited`, `workspace_path_denied`, malformed
-  arguments, and upstream/internal errors. Code-mode failures add stable
-  sandbox/method codes and never charge credits.
+  `unsupported_ecosystem`, `invalid_manifest`, `payload_too_large`,
+  `index_not_ready` when a request cannot be served even as `preparing`,
+  `source_not_searchable`, `code_search_unavailable`, `tool_disabled`,
+  `rate_limited`, `workspace_path_denied`, malformed arguments, and
+  upstream/internal errors. Code-mode failures add stable sandbox/method codes
+  and never charge credits.
 - Failed calls, discovery calls, and disabled-tool calls do not consume
   credits. Successful billable calls use the same per-method constants as
   ADR-0002.

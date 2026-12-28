@@ -19,9 +19,11 @@ plan and credit entitlements rather than self-host license keys.
 - Private data includes private packages, internal documentation, private
   OpenAPI specs, private sources, aliases, job history, and credential metadata.
   Raw secrets are not stored in tenant private rows.
-- Onboarding is a public waitlist/application form followed by operator
-  approval, a manual order/invoice, and manual provisioning. Provisioning
-  issues tenant-scoped credentials, API tokens, and MCP connection credentials.
+- Onboarding is a public waitlist/application form at `/apply` followed by
+  operator approval, a manual order/invoice, and manual provisioning.
+  Provisioning issues tenant-scoped credentials, API tokens, and MCP connection
+  credentials; hosted sign-in is at `/sign-in` and account/trial state is at
+  `/account` per [ADR-0009](0009-web-surfaces-design-system-tools-seo.md).
 - Self-service signup, customer SSO/OAuth, custom domains, and team invites are
   not in v1.
 
@@ -73,10 +75,11 @@ plan and credit entitlements rather than self-host license keys.
   non-metered account operations continue. The per-credit top-up price is
   higher than the bundled subscription rate; exact prices are TBD.
 - The 30-day trial requires manual approval and no card. It grants starter
-  credits and full paid features, including private data, MCP direct mode, and
-  code mode. At the end of the trial the account either converts to a paid plan
-  or downgrades to the free tier. Abuse controls use email, organization, and
-  audit checks.
+  credits and full paid features, including private data, private sources, MCP
+  direct mode, and code mode. At the end of the trial the account either
+  converts to a paid plan or downgrades to the free tier; `/account` shows
+  trial status, entitlements, conversion/downgrade state, and next steps. Abuse
+  controls use email, organization, and audit checks.
 - The free tier is read-only against the shared public catalog: it receives a
   limited monthly credit grant for public-catalog queries and cannot create
   private data or private sources. It is waitlisted/approved, has no SLA, and

@@ -111,11 +111,14 @@ from them.
 ### Global navigation and access
 
 - Primary navigation: **Search**, **Libraries**, **Composition**, **Upgrade**,
-  **Sources** (paid tenant private ingestion only; gated when signed out/free),
-  **Connect**, **Account**. Public help covers search, library/version pages,
-  upgrade guides, and Connect/install instructions. Signed-in hosted users get
-  account, credential, billing, and paid tenant source management; the free
-  tier is read-only against the public catalog with a waitlist link and no
+  **Sources** (private ingestion for paid-plan or active-trial tenants only;
+  gated when signed out/free), **Connect**, **Account**. Public help covers
+  search, library/version pages, upgrade guides, Connect/install instructions,
+  and API quickstart. Hosted onboarding starts at the public `/apply`
+  waitlist/application form, then hosted sign-in at `/sign-in` after operator
+  approval and manual provisioning. Paid-plan and active-trial tenants get
+  private sources and account/credit/billing management; the free tier is
+  read-only against the public catalog with a waitlist link and no
   self-service signup. Self-host/local uses a single-owner implicit session.
 - Desktop uses a compact top navigation plus a global header search input;
   mobile uses a drawer/sheet with 100% navigation reachability below 1024px.
@@ -124,17 +127,19 @@ from them.
 
 ### Routes and flows
 
-| Route                                              | Behavior                                                                                                                                                                                                                                                                                                                                                                                                   |
-| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/search?q=&library=&ecosystem=&version=&cursor=`  | Global header and page search. Renders cited answer preview, ranked snippets, facets (`library`, `ecosystem`, `version`), cursor load-more, and loading/empty/error states. No raw JSON response view and no model call. Ambiguous/missing versions show candidates, warnings, and next steps.                                                                                                             |
-| `/libraries`                                       | Public catalog index with pagination and ecosystem/version filters; links to canonical library and version pages.                                                                                                                                                                                                                                                                                          |
-| `/libraries/<ecosystem>/<name>`                    | Versionless canonical library page. Alias paths redirect (308) to the canonical path. Shows overview, latest stable snapshot metadata, and tabs `Docs`, `Composition`, `Upgrades`, `Used by` when the selected version is available.                                                                                                                                                                       |
-| `/libraries/<ecosystem>/<name>/versions/<version>` | Immutable version snapshot page (Q15): canonical self URL, active snapshot/provenance metadata (snapshot ID, source commit/ref, extraction/chunker versions, completeness, timestamps), docs reader, tabs `Docs`, `Composition`, `Upgrades`, `Used by`; version switcher warns on closest/latest fallback. Partial/preparing snapshots show an explicit warning and are not indexed.                       |
-| `/composition`                                     | Explicit package list by default; optional manifest/lockfile upload or paste. Self-host/local may use an allowed-root workspace path; hosted rejects path input with `workspace_path_denied` instead of uploading/reading local files. Read-only verdict, packages, documentation snapshots, edges, constraints, conflicts, recipes, citations. No install, solver execution, manifest mutation, or apply. |
-| `/upgrade` and library `Upgrades`                  | Filters by range/library. Breaking tri-state/category/date timeline with cited release, migration, and codemod text (as untrusted data) and matching recipes. Deterministic `plan-upgrade` preview with `applyAvailable: false`. Plan file generation is only via CLI BYOK handoff; no model/secret/apply/verify/rollback UI.                                                                              |
-| `/sources`                                         | Gated paid tenant private ingestion: submit/status/refresh private sources, inspect snapshot/job status, warnings, and provenance; free tier shows upgrade/waitlist guidance and cannot create private jobs.                                                                                                                                                                                               |
-| `/connect`                                         | Public install command for the CLI/MCP curl bootstrap and `vessel setup`, agent adapter checklist (Claude Code, Codex, OpenCode, Cursor, VS Code/Copilot, Antigravity CLI), stdio vs hosted Streamable HTTP configuration, and links to docs.                                                                                                                                                              |
-| `/account`                                         | Hosted account plan/credits, usage ledger, invoices, PayPal hosted links, top-up status, and credentials. Credential create/revoke is scoped per MCP mode and displays the secret once; only hash/metadata remain stored. Credential detail includes per-credential tool allowlist and experimental-tool switches with server-side effect.                                                                 |
+| Route                                              | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/search?q=&library=&ecosystem=&version=&cursor=`  | Global header and page search. Renders cited answer preview, ranked snippets, facets (`library`, `ecosystem`, `version`), cursor load-more, and loading/empty/error states. No raw JSON response view and no model call. Ambiguous/missing versions show candidates, warnings, and next steps.                                                                                                                                                                                                                                                                                                       |
+| `/libraries`                                       | Public catalog index with pagination and ecosystem/version filters; links to canonical library and version pages.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `/libraries/<ecosystem>/<name>`                    | Versionless canonical library page. Alias paths redirect (308) to the canonical path. Shows overview, latest stable snapshot metadata, and tabs `Docs`, `Composition`, `Upgrades`, `Used by` when the selected version is available.                                                                                                                                                                                                                                                                                                                                                                 |
+| `/libraries/<ecosystem>/<name>/versions/<version>` | Immutable version snapshot page (Q15): canonical self URL, active snapshot/provenance metadata (snapshot ID, source commit/ref, extraction/chunker versions, completeness, timestamps), docs reader, tabs `Docs`, `Composition`, `Upgrades`, `Used by`; version switcher warns on closest/latest fallback. Partial/preparing snapshots show an explicit warning and are not indexed.                                                                                                                                                                                                                 |
+| `/composition`                                     | Explicit package list by default; optional manifest/lockfile upload/paste sends bounded inline content through the shared composition API contract (same contract as API/CLI/MCP inline inputs). Self-host/local may use an allowed-root workspace path; hosted rejects path input with `workspace_path_denied` instead of reading local files. Read-only verdict, packages, documentation snapshots, edges, constraints, conflicts, recipes, citations. No install, solver execution, manifest mutation, or apply; inline content is tenant-scoped request data and is not retained raw by default. |
+| `/upgrade` and library `Upgrades`                  | Filters by range/library. Breaking tri-state/category/date timeline with cited release, migration, and codemod text (as untrusted data) and matching recipes. Deterministic `plan-upgrade` preview with `applyAvailable: false`. Plan file generation is only via CLI BYOK handoff; no model/secret/apply/verify/rollback UI.                                                                                                                                                                                                                                                                        |
+| `/sources`                                         | Gated private ingestion for paid-plan or active-trial tenants: submit/status/refresh private sources, inspect snapshot/job status, warnings, and provenance; the free tier shows upgrade/waitlist guidance and cannot create private jobs.                                                                                                                                                                                                                                                                                                                                                           |
+| `/connect`                                         | API onboarding (hosted API base URL, session and scoped API token authentication, curl/REST examples, OpenAPI/docs links) plus public install command for the CLI/MCP curl bootstrap and `vessel setup`, agent adapter checklist (Claude Code, Codex, OpenCode, Cursor, VS Code/Copilot, Antigravity CLI), stdio vs hosted Streamable HTTP configuration, and links to docs.                                                                                                                                                                                                                         |
+| `/apply`                                           | Public hosted waitlist/application form (email, organization, intended use, requested plan/trial/free tier, abuse checks) with a confirmation reference ID; no self-service account creation. Operator approval, manual invoice, and provisioning follow ADR-0002.                                                                                                                                                                                                                                                                                                                                   |
+| `/sign-in`                                         | Hosted user sign-in through the Blood API auth contract with safe return paths; self-host/local skips hosted sign-in for the implicit single-owner session.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `/account`                                         | Hosted plan/trial lifecycle (trial active, conversion pending, paid, or downgraded to free, with next steps), credits, usage ledger, invoices, PayPal hosted links, and top-up status. Create/revoke API tokens with stable/versioned scopes and MCP credentials scoped per mode; secrets show once and only hash/metadata remain stored. MCP credential detail includes per-credential tool allowlist and experimental-tool switches with server-side effect.                                                                                                                                       |
 
 Search and library pages use Linear-style URL filters, a peek/preview panel
 that preserves the result list, keyboard navigation, and a command palette for
@@ -144,28 +149,66 @@ copies its stable ID and provenance.
 
 ## Admin web information architecture and workflows
 
-- Layout: desktop sidebar; mobile topbar plus drawer. A persistent environment
-  banner identifies profile (`local-sqlite`, `self-host-postgres`, hosted),
-  environment, and release/update status. Signed-in hosted admin uses the
-  shared auth contract; local/self-host single-owner mode has an implicit
-  operator session.
-- Sections: **Overview**, **Sources**, **Libraries**, **Aliases**, **Jobs**,
+- **Base path and ownership:** admin is mounted under the `/admin` base path
+  (for example `/admin`, `/admin/sources`); its Next config sets
+  `basePath: '/admin'`, while web and docs have no basePath. Hosted and
+  self-host reverse proxies route `/admin/*` to the admin process;
+  `/api/admin/*` stays on the API process. If hosted uses a dedicated admin
+  origin, the same `/admin` base path and auth contract apply. Admin sign-in is
+  `/admin/sign-in`; local/self-host single-owner mode has an implicit operator
+  session and skips it.
+- **Layout:** desktop sidebar; mobile topbar plus drawer. A persistent
+  environment banner identifies profile (`local-sqlite`, `self-host-postgres`,
+  hosted), environment, and release/update status. Signed-in hosted admin uses
+  the shared auth contract.
+- **Routes:** `/admin` Overview; `/admin/sources`, `/admin/sources/new`,
+  `/admin/sources/[id]` Sources; `/admin/libraries` and
+  `/admin/libraries/<ecosystem>/<name>` (with
+  `/versions/<version>` snapshot views) Libraries; `/admin/aliases` Aliases;
+  `/admin/jobs`, `/admin/jobs/[id]` Jobs; `/admin/diagnostics` Diagnostics;
+  `/admin/audit` Audit; `/admin/settings` Settings. Filter/tab/selection
+  state lives in URL query parameters.
+- **Sections:** **Overview**, **Sources**, **Libraries**, **Aliases**, **Jobs**,
   **Diagnostics**, **Audit**, **Settings**.
 - Every capability is built on the admin API/CLI contract; admin web adds no
   UI-only path. Mutations require operator scope and produce append-only audit
   events with actor, scope/tenant, target, reason when required, timestamp,
   result, and sanitized error code.
 
-| Section     | Workflow                                                                                                                                                                                                                                                                                                                                                            |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Overview    | Readiness/health summary, queue/job counts, worker activity, sidecar health, recent diagnostics, backup age, and links to actionable sections.                                                                                                                                                                                                                      |
-| Sources     | Shared route editor for `/sources/new` and `/sources/[id]`: source kind (`registry`, `docs_site`, `git`, `openapi`, `local_dir`), locator/crawl profile, verify/test action before enable, refresh/submit job, status icon plus label, warnings, and destructive confirmations.                                                                                     |
-| Libraries   | Read-only library/version/snapshot inspection: canonical IDs, aliases, active/partial snapshots, provenance, extraction/index metadata, completeness, and citation preview.                                                                                                                                                                                         |
-| Aliases     | Alias CRUD/search with provenance, confidence, precedence, versioning, and audit records; canonical IDs are never silently overridden and alias changes are auditable.                                                                                                                                                                                              |
-| Jobs        | Queue/job list and detail with filters in URL state. Controls: estimate, pause, resume, drain, cancel, bulk-cancel, retry, and hard-cap/deep-profile overrides. `drain` keeps queued jobs; `retry` creates a new job with `retry_of`; queued cancel is immediate and running cancel is cooperative; confirmations show affected counts/states and require a reason. |
-| Diagnostics | Panels for readiness, workers/leases/heartbeats, circuit breaker, `embedding_pending`, migrations/schema, backups, sidecars, resources/cache, recent sanitized errors. Reproducible URL state for time range, filters, selected panel/tab. Never exposes secrets, raw private documents, or unsanitized paths/URLs.                                                 |
-| Audit       | Append-only operator audit table with filters in URL state, actor/target/reason/result/error code; export/list via admin API/CLI.                                                                                                                                                                                                                                   |
-| Settings    | Read-only filtered effective configuration (`vessel.json` + `VESSEL_*` env + defaults), validation warnings, update/auto-update state, and runtime tenant policy caps. No editing of `vessel.json`; runtime changes go through admin API/CLI and DB. Deploy/update/restore status is status-only in admin UI; CLI/scripts execute those operations.                 |
+| Section     | Workflow                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Overview    | Readiness/health summary, queue/job counts, worker activity, sidecar health, recent diagnostics, backup age, hosted waitlist/onboarding and trial status summaries, and links to actionable sections.                                                                                                                                                                                                                                                             |
+| Sources     | List/read/create/update/enable/disable sources via shared route editor at `/admin/sources/new` and `/admin/sources/[id]`: source kind (`registry`, `docs_site`, `git`, `openapi`, `local_dir`), locator/crawl profile, verify/test action before enable, refresh/submit job, status icon plus label, warnings, and destructive confirmations.                                                                                                                     |
+| Libraries   | Library/version/snapshot provenance inspection: canonical IDs, aliases, active/partial snapshots, extraction/index metadata, completeness, and citation preview. Operator-scope destructive/archival actions: archive/remove library from catalog, activate/retire candidate snapshots, purge superseded snapshots; snapshots stay immutable (pointer/archival/GC, not mutation) and each action shows affected counts/states, requires a reason, and is audited. |
+| Aliases     | Alias CRUD/search with provenance, confidence, documented global resolution precedence, append-only revision history (`library_alias_revisions`), and audit records; canonical IDs are never silently overridden and per-alias precedence is not editable.                                                                                                                                                                                                        |
+| Jobs        | Queue/job list and detail with filters in URL state. Controls: estimate, pause, resume, drain, cancel, bulk-cancel, retry, and hard-cap/deep-profile overrides. `drain` keeps queued jobs; `retry` creates a new job with `retry_of`; queued cancel is immediate and running cancel is cooperative; confirmations show affected counts/states and require a reason.                                                                                               |
+| Diagnostics | Panels for readiness, workers/leases/heartbeats, circuit breaker, `embedding_pending`, migrations/schema, backups, sidecars, resources/cache, recent sanitized errors. Reproducible URL state for time range, filters, selected panel/tab. Never exposes secrets, raw private documents, or unsanitized paths/URLs.                                                                                                                                               |
+| Audit       | Append-only operator audit table with filters in URL state, actor/target/reason/result/error code; export/list via admin API/CLI.                                                                                                                                                                                                                                                                                                                                 |
+| Settings    | Read-only filtered effective configuration (`vessel.json` + `VESSEL_*` env + defaults), validation warnings, update/auto-update state, and runtime tenant policy caps. No editing of `vessel.json`; runtime changes go through admin API/CLI and DB. Deploy/update/restore status is status-only in admin UI; CLI/scripts execute those operations.                                                                                                               |
+
+- Hosted waitlist/application review, approval, manual invoice/provisioning,
+  trial start/conversion/downgrade, and tenant policy changes are operator
+  actions through admin API/CLI with audit; v1 admin web shows status summaries
+  and read-only caps, while tenant-management screens remain v1.1.
+
+## Docs app information architecture and routes
+
+`apps/docs` is a hosted-only, separate-origin documentation site built with the
+full Fumadocs structure/features and `perfect-docs` rules. Routes relative to
+the hosted docs origin:
+
+| Route                         | Behavior                                                                                                                                                                      |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`                           | Docs landing page with quick starts and links to main sections.                                                                                                               |
+| `/docs/<slug...>`             | Fumadocs pages for quick starts, Learn/Guides/Concepts, CLI/API/MCP reference, and OpenAPI-generated endpoint reference. Stable heading anchors and answer-first SSR content. |
+| `/docs/<slug...>.md`          | Per-page Markdown representation matching the canonical docs page, with canonical HTML as the primary URL.                                                                    |
+| `/llms.txt`                   | Curated machine-readable index of public docs and key links.                                                                                                                  |
+| `/api/search`                 | Typed/versioned docs search API using all enabled Fumadocs search features; excludes admin and private pages.                                                                 |
+| `/sitemap.xml`, `/robots.txt` | Generated for public docs only; canonical URLs and `lastmod` from doc/content metadata, not crawl time.                                                                       |
+
+Redirects cover moved docs URLs. The docs app contains no admin, account,
+private tenant, or tenant API/MCP routes; those remain on their owning
+surfaces.
 
 ## Design system, accessibility, and copy
 
@@ -234,14 +277,16 @@ copies its stable ID and provenance.
    job with `retry_of`; queued cancel is immediate and running cancel is
    cooperative; confirmations show affected counts/states and require a reason.
 8. **Versioned alias override and audit** — alias CRUD carries provenance,
-   confidence, precedence, versioning, and audit; canonical IDs win silently
-   only through documented resolution rules.
+   confidence, the documented global resolution precedence, append-only
+   revision history, and audit; canonical IDs win through documented rules and
+   per-alias precedence is not editable.
 9. **Reproducible diagnostics and audit URL state** — time range, filters,
    tabs, and selection live in the URL; copy/share links faithfully reproduce
    the view; secrets and private content stay redacted.
 10. **Source onboarding verify/test** — validate/test a source before enabling
     it, show status as icon plus label, surface actionable warnings/errors, and
-    require confirmation for destructive source/library actions.
+    require confirmation, affected counts/states, mandatory reason, and audit
+    for destructive source/library actions.
 11. **Cross-cutting accessibility and responsive behavior** — focus order,
     keyboard paths, `aria-live`, forced colors, reduced motion, and
     drawer/stack-card responsive layouts apply to every workflow above.
@@ -254,10 +299,10 @@ records the product/UI side:
 - Vessel v1 adds Context7-compatible read-only source-code tools `grep-code`,
   `glob-code`, `read-code`, `find-symbol`, and `diff-code`; `get-upgrade-guide`
   already exists and stays stable. Source tools operate only on already-indexed
-  source snapshots (Git-backed library/version snapshots); MCP never triggers
-  ingestion or auto-indexing. Missing source snapshots return actionable
-  `preparing`/`source_not_indexed` responses with next steps through
-  API/CLI/web ingestion.
+  source snapshots for Git-backed libraries/versions and standalone indexed Git
+  sources; MCP never triggers ingestion or auto-indexing. Missing source
+  snapshots return actionable `preparing`/`source_not_indexed` responses with
+  next steps through API/CLI/web ingestion.
 - Direct mode and code mode are optimized separately while sharing one schema
   source. Direct mode exposes individual tools filtered by the credential's
   allowlist with compact Context7-compatible markdown responses and per-tool

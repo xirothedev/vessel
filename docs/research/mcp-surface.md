@@ -588,14 +588,22 @@ Arguments:
     "manifestPaths": ["package.json"],
     "lockfilePaths": ["bun.lock"]
   },
+  "manifests": [
+    { "path": "package.json", "ecosystem": "npm", "content": "..." }
+  ],
+  "lockfiles": [{ "path": "bun.lock", "ecosystem": "npm", "content": "..." }],
   "include": ["resolved", "constraints", "conflicts", "recipes"]
 }
 ```
 
-- Either `packages` or `workspace` must provide enough input to resolve a
-  composition; `query` is optional explanatory context.
+- `packages`, bounded inline `manifests`/`lockfiles`, or `workspace` must
+  provide enough input to resolve a composition; `query` is optional
+  explanatory context. Inline content is tenant-scoped private request data,
+  is never executed or retained raw by default, and rejects secret-bearing or
+  oversized payloads with actionable errors.
 - Workspace paths are constrained to configured roots; return
-  `workspace_path_denied` outside them.
+  `workspace_path_denied` outside them or when hosted denies local workspace
+  access. Hosted MCP still accepts inline manifest/lockfile content.
 - Read manifests/lockfiles, evaluate ecosystem-aware ranges, and return
   `unknown` rather than guessing when evidence is missing.
 

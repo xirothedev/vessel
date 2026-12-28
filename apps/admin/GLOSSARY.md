@@ -3,7 +3,7 @@
 Resolved domain terms for this context. Keep definitions free of implementation details.
 
 - **Source management**: Operator workflows for creating, updating, enabling, disabling, refreshing, and inspecting indexed sources.
-- **Resolver alias override**: An operator-managed alias record with provenance, confidence, and precedence rules, distinct from canonical library IDs.
+- **Resolver alias override**: An operator-managed alias record with provenance, confidence, append-only revision history, and audit under the documented global resolution precedence, distinct from canonical library IDs.
 - **Queue control**: Operator actions over ingestion jobs and worker leasing, including pause, resume, drain, cancel, bulk-cancel, retry, and overrides.
 - **Drain**: Queue control that stops claiming new work while preserving already queued jobs.
 - **Operator diagnostic**: Read-only health, queue, worker, sidecar, migration, backup, and resource information available to authorized operators, excluding secrets and raw private data.

@@ -107,11 +107,13 @@ capabilities.
 ### User web (`apps/web`)
 
 - Global nav: Search, Libraries, Composition, Upgrade, Sources, Connect,
-  Account. Public help covers search, libraries, upgrade guides, and Connect;
-  signed-in hosted users get account/credentials/billing and paid tenant
-  private sources; free tier is public-catalog read-only with a waitlist link
-  and no self-service signup; self-host/local uses an implicit single-owner
-  session.
+  Account. Public help covers search, libraries, upgrade guides, Connect, and
+  API quickstart. Hosted onboarding has a public waitlist/application at
+  `/apply`, hosted sign-in at `/sign-in`, and a manual-approval 30-day trial
+  with paid-plan entitlements (including private data and MCP direct/code
+  modes); paid-plan and active-trial tenants get private sources, while the
+  free tier is public-catalog read-only with a waitlist link and no
+  self-service signup. Self-host/local uses an implicit single-owner session.
 - Shell: global header search plus Vessel shell `@vessel/ui`; library snapshot
   documentation renders through the **Fumadocs UI 17.x reader layer** from the
   Blood API only. Catalog/search/composition/upgrade/connect/account/sources
@@ -127,25 +129,41 @@ capabilities.
   - `/libraries/<ecosystem>/<name>/versions/<version>` — immutable version
     page with tab set Docs, Composition, Upgrades, Used by; snapshot/provenance
     metadata; closest/latest warning; partial/preparing warning and not indexed.
-  - `/composition` — explicit package list default, optional manifest/lockfile
-    upload/paste, self-host allowed-root workspace path only (hosted rejects
-    path input with `workspace_path_denied`); read-only verdict, packages,
+  - `/composition` — explicit package list default; optional manifest/lockfile
+    upload/paste sends bounded inline content through the shared composition API
+    contract (the same input contract as API/CLI/MCP inline inputs); self-host/
+    local may use an allowed-root workspace path, while hosted rejects path
+    input with `workspace_path_denied`; read-only verdict, packages,
     documentation snapshots, edges, constraints, conflicts, recipes, citations;
-    no install/solve/apply.
+    no install/solve/apply. Inline content is tenant-scoped request data and is
+    not retained raw by default.
   - `/upgrade` and library `Upgrades` — range/library filters, tri-state
     breaking/category/date timeline with cited release, migration, and codemod
     text as untrusted data plus recipes; deterministic `plan-upgrade` preview
     with `applyAvailable: false`; plan file only via CLI BYOK handoff; no
     model/secret/apply/verify/rollback UI.
-  - `/sources` — gated paid tenant private ingestion (submit/status/refresh
-    private sources, job/snapshot status, warnings/provenance); free tier sees
-    upgrade/waitlist guidance and cannot create private jobs.
-  - `/connect` — curl install command + `vessel setup`, agent adapter checklist
-    (Claude Code, Codex, OpenCode, Cursor, VS Code/Copilot, Antigravity CLI),
-    stdio/hosted Streamable HTTP config, docs links.
-  - `/account` — plan/credits, usage ledger, invoices, PayPal links/top-up
-    status, credentials with create/revoke scoped per mode (secret shown once),
-    and per-credential tool allowlist/experimental-tool switches with
+  - `/sources` — gated private ingestion for paid-plan or active-trial tenants
+    (submit/status/refresh private sources, job/snapshot status,
+    warnings/provenance); the free tier sees upgrade/waitlist guidance and
+    cannot create private jobs.
+  - `/connect` — API onboarding (hosted API base URL, session and scoped API
+    token authentication, curl/REST examples, OpenAPI/docs links), CLI/MCP curl
+    install command + `vessel setup`, agent adapter checklist (Claude Code,
+    Codex, OpenCode, Cursor, VS Code/Copilot, Antigravity CLI), stdio/hosted
+    Streamable HTTP config, and docs links.
+  - `/apply` — hosted public waitlist/application form (email, organization,
+    intended use, requested plan/trial/free tier, abuse checks) with a
+    confirmation reference ID; no self-service account creation; operator
+    approval, manual invoice, and provisioning follow ADR-0002.
+  - `/sign-in` — hosted user sign-in through the Blood API auth contract with
+    safe return paths; self-host/local skips hosted sign-in for the implicit
+    single-owner session.
+  - `/account` — hosted plan/trial lifecycle (trial active, conversion pending,
+    paid, or downgraded to free, with next steps), credits, usage ledger,
+    invoices, PayPal links/top-up status, and credentials. Create/revoke API
+    tokens with stable/versioned scopes and MCP credentials scoped per mode;
+    secrets show once and only hash/metadata are stored. MCP credential detail
+    includes per-credential tool allowlist and experimental-tool switches with
     server-side effect.
 - Search uses Linear-style URL filters, peek/preview without losing results,
   keyboard navigation, and command palette. Citations open the exact
@@ -153,23 +171,43 @@ capabilities.
 
 ### Admin web (`apps/admin`)
 
+- Mounted under the `/admin` base path (Next `basePath: '/admin'`; for example
+  `/admin`, `/admin/sources`) on the deployment origin; hosted and self-host
+  reverse proxies route `/admin/*` to the admin process while `/api/admin/*`
+  stays on the API process. If hosted uses a dedicated admin origin, the same `/admin`
+  base path and auth contract apply. Admin sign-in is `/admin/sign-in`; local
+  implicit operator session skips it.
 - Based on `references/next-shadcn-admin-dashboard` (read template first,
   reuse maximally, customize gaps). Desktop sidebar, mobile topbar + drawer,
   persistent environment/profile/release banner, shared hosted sign-in or
   local implicit operator session.
-- Sections: **Overview**, **Sources**, **Libraries**, **Aliases**, **Jobs**,
-  **Diagnostics**, **Audit**, **Settings**.
-- Workflows: source route editor (verify/test before enable, status icon +
-  label, refresh/submit, destructive confirmations); read-only library/
-  snapshot/provenance inspection; alias CRUD with provenance, confidence,
-  precedence, versioning, and audit; queue/job controls (`drain` keeps queued
-  jobs, `retry` creates a new job with `retry_of`, queued cancel immediate,
-  running cancel cooperative, confirmations show affected counts/states and
-  mandatory reason, overrides); diagnostics panels (readiness, workers,
-  circuit breaker, `embedding_pending`, migrations, backups, sidecars,
-  resources, errors) with reproducible URL state; append-only audit table with
-  URL state; read-only effective `vessel.json`/env config, validation warnings,
-  update state, and tenant policy caps.
+- Sections and routes: `/admin` Overview; `/admin/sources`,
+  `/admin/sources/new`, `/admin/sources/[id]` Sources; `/admin/libraries`
+  and `/admin/libraries/<ecosystem>/<name>` (including
+  `/versions/<version>` snapshot views) Libraries; `/admin/aliases` Aliases;
+  `/admin/jobs`, `/admin/jobs/[id]` Jobs; `/admin/diagnostics` Diagnostics;
+  `/admin/audit` Audit; `/admin/settings` Settings. Filter/tab/selection
+  state lives in URL query parameters.
+- Workflows: source list/read/create/update/enable/disable with verify/test
+  before enable, crawl-profile selection, refresh/submit, status icon + label,
+  actionable warnings, and destructive confirmations; library/snapshot
+  provenance inspection plus operator-scope destructive/archival actions
+  (archive/remove library from catalog, activate/retire candidate snapshot,
+  purge superseded snapshots) with affected counts/states, mandatory reason,
+  and audit; alias CRUD/search with provenance, confidence, the documented
+  global resolution precedence, append-only revision history, and audit;
+  queue/job controls (`drain` keeps queued jobs, `retry` creates a new job
+  with `retry_of`, queued cancel immediate, running cancel cooperative,
+  confirmations show affected counts/states and mandatory reason, overrides);
+  diagnostics panels (readiness, workers, circuit breaker,
+  `embedding_pending`, migrations, backups, sidecars, resources, errors) with
+  reproducible URL state; append-only audit table with URL state; read-only
+  effective `vessel.json`/env config, validation warnings, update state, and
+  tenant policy caps.
+- Hosted waitlist/application review, approval, manual invoice/provisioning,
+  trial start/conversion/downgrade, and tenant policy caps are operator actions
+  through admin API/CLI with audit; v1 admin web shows status summaries and
+  read-only caps where relevant, while tenant-management screens remain v1.1.
 - Deploy/update/restore are status-only in admin UI; CLI/scripts execute them.
   No `vessel.json` editing UI; runtime data changes go through admin API/CLI
   with audit. Admin is API/CLI-first; no UI-only flows.
@@ -183,6 +221,13 @@ capabilities.
 - Provides HTML, Markdown output, `llms.txt`, and docs search API in v1; SEO/
   GEO rules apply. Not included in Docker Compose/self-host bundles. Analytics,
   unanswered questions, and WebMCP are deferred beyond v1.
+- Routes relative to the hosted docs origin: `/` landing; `/docs/<slug...>`
+  for quick starts, Learn/Guides/Concepts, and CLI/API/MCP reference (including
+  OpenAPI-generated endpoints); `/llms.txt`; docs search API `/api/search`;
+  per-page Markdown representations under the docs route convention (for
+  example `/docs/<slug...>.md`); `/sitemap.xml`; `/robots.txt`. Redirects
+  cover moved docs URLs. Admin, account, private, and tenant API/MCP routes
+  are not part of this app.
 
 ### Context7 parity roadmap (v1.1; not v1)
 
@@ -213,8 +258,10 @@ stays per ADR-0002.
 7. **Vessel queue semantics** — drain keeps queued jobs; retry creates a new
    job with `retry_of`; queued cancel immediate/running cooperative;
    confirmation shows affected counts/states and requires a reason.
-8. **Versioned alias override + audit** — provenance, confidence, precedence,
-   versioning, and audit; canonical resolution is documented.
+8. **Versioned alias override + audit** — provenance, confidence, the
+   documented global resolution precedence, append-only revision history, and
+   audit; canonical IDs win through documented rules and per-alias precedence
+   is not editable.
 9. **Reproducible diagnostics/audit URL state** — time range/filter/tab/
    selection in URL; shareable; secrets/private data redacted.
 10. **Source onboarding verify/test** — validate/test before enabling, status
@@ -242,37 +289,38 @@ stays per ADR-0002.
 
 ### Canonical term table
 
-| Concept                    | Canonical term                      | User web / docs label              | Admin console label  | Avoid / notes                               |
-| -------------------------- | ----------------------------------- | ---------------------------------- | -------------------- | ------------------------------------------- |
-| Canonical library identity | Library                             | Library                            | Library              | Repo/repository only for Git source context |
-| Versioned docs snapshot    | Library version / Snapshot          | Version                            | Snapshot             | Build/release copy                          |
-| Indexed origin             | Source                              | Source                             | Source               | Feed/crawler                                |
-| Dependency context         | Composition                         | Composition                        | Composition          | Install plan/solve                          |
-| Cited guidance             | Recipe                              | Recipe                             | Recipe               | Script/codemod runner                       |
-| Upgrade guidance           | Upgrade guide                       | Upgrade guide                      | Upgrade guide        | Migration script/apply plan                 |
-| Deterministic preview      | Plan preview                        | Plan preview                       | Plan preview         | Plan file/patch                             |
-| Persisted output           | Plan file                           | Plan file                          | Plan file            | Patch/codemod                               |
-| Source evidence            | Citation                            | Citation                           | Citation             | Reference (use citation)                    |
-| Compatibility result       | Verdict                             | Verdict                            | Verdict              | Status (reserve for jobs)                   |
-| Breaking change            | Breaking change                     | Breaking change                    | Breaking change      | Major bump/guess                            |
-| Workspace context          | Workspace                           | Workspace                          | Workspace            | Project folder (unless folder path)         |
-| MCP credential             | Credential                          | Credential                         | Credential           | Token/API key as canonical term             |
-| Tool exposure setting      | Tool allowlist / Experimental tools | Enabled tools / Experimental tools | Tool exposure policy | Client-side feature flag                    |
-| Ingestion work             | Job                                 | Job                                | Ingestion job        | Task (reserve Task for v1.1 Tasklist)       |
-| Queue control              | Drain                               | Drain (admin)                      | Drain                | Flush                                       |
-| Operator action record     | Audit event                         | Audit event                        | Audit event          | Log line                                    |
-| Diagnostic information     | Diagnostics                         | Diagnostics                        | Diagnostics          | Debug dump                                  |
-| Alias override             | Alias override                      | Alias                              | Alias override       | Redirect (use redirect only for HTTP)       |
-| Vessel documentation       | Vessel docs                         | Docs                               | Docs                 | Docs7                                       |
+| Concept                    | Canonical term                      | User web / docs label              | Admin console label  | Avoid / notes                                                              |
+| -------------------------- | ----------------------------------- | ---------------------------------- | -------------------- | -------------------------------------------------------------------------- |
+| Canonical library identity | Library                             | Library                            | Library              | Repo/repository only for Git source context                                |
+| Versioned docs snapshot    | Library version / Snapshot          | Version                            | Snapshot             | Build/release copy                                                         |
+| Indexed origin             | Source                              | Source                             | Source               | Feed/crawler                                                               |
+| Dependency context         | Composition                         | Composition                        | Composition          | Install plan/solve                                                         |
+| Cited guidance             | Recipe                              | Recipe                             | Recipe               | Script/codemod runner                                                      |
+| Upgrade guidance           | Upgrade guide                       | Upgrade guide                      | Upgrade guide        | Migration script/apply plan                                                |
+| Deterministic preview      | Plan preview                        | Plan preview                       | Plan preview         | Plan file/patch                                                            |
+| Persisted output           | Plan file                           | Plan file                          | Plan file            | Patch/codemod                                                              |
+| Source evidence            | Citation                            | Citation                           | Citation             | Reference (use citation)                                                   |
+| Compatibility result       | Verdict                             | Verdict                            | Verdict              | Status (reserve for jobs)                                                  |
+| Breaking change            | Breaking change                     | Breaking change                    | Breaking change      | Major bump/guess                                                           |
+| Workspace context          | Workspace                           | Workspace                          | Workspace            | Project folder (unless folder path)                                        |
+| Credential                 | Credential                          | Credential                         | Credential           | API token and MCP credential are kinds; avoid Key/Token as canonical terms |
+| Tool exposure setting      | Tool allowlist / Experimental tools | Enabled tools / Experimental tools | Tool exposure policy | Client-side feature flag                                                   |
+| Ingestion work             | Job                                 | Job                                | Ingestion job        | Task (reserve Task for v1.1 Tasklist)                                      |
+| Queue control              | Drain                               | Drain (admin)                      | Drain                | Flush                                                                      |
+| Operator action record     | Audit event                         | Audit event                        | Audit event          | Log line                                                                   |
+| Diagnostic information     | Diagnostics                         | Diagnostics                        | Diagnostics          | Debug dump                                                                 |
+| Alias override             | Alias override                      | Alias                              | Alias override       | Redirect (use redirect only for HTTP)                                      |
+| Vessel documentation       | Vessel docs                         | Docs                               | Docs                 | Docs7                                                                      |
 
 ## SEO and GEO rules
 
 - Public indexable URLs: canonical `/libraries/<ecosystem>/<name>` and
   `/libraries/<ecosystem>/<name>/versions/<version>` plus `/libraries`,
-  public docs pages, and `/connect`; aliases 308-redirect; `/search?...` and
-  filtered results are `noindex,follow`; admin, account, credentials, API/MCP,
-  audit, private tenant data, and partial/preparing snapshots are
-  `noindex`/disallowed. Self-host defaults to noindex unless configured public.
+  public docs pages, `/connect`, and `/apply`; aliases 308-redirect;
+  `/search?...` and filtered results are `noindex,follow`; `/sign-in`,
+  account, admin, credentials, API/MCP, audit, private tenant data, and
+  partial/preparing snapshots are `noindex`/disallowed. Self-host defaults to
+  noindex unless configured public.
 - Render primary content in initial server HTML; answer-first summaries,
   semantic landmarks/headings/stable anchors, visible snapshot/version/source/
   commit/provenance and last-updated dates, primary-source citations, tables/

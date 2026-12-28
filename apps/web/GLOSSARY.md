@@ -7,7 +7,7 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Snapshot**: Immutable indexed representation of a library version's documentation and optional source-code context.
 - **Alias**: Alternate name or path that resolves to a canonical library ID.
 - **Source**: Indexed origin (registry, documentation site, Git repository, OpenAPI spec, or local directory) plus its provenance.
-- **Composition**: Read-only description of an explicit package set or allowed workspace: resolved libraries and versions, edges, constraints, conflicts, recipes, verdict, and citations.
+- **Composition**: Read-only description of an explicit package set, inline manifest/lockfile content, or allowed workspace: resolved libraries and versions, edges, constraints, conflicts, recipes, verdict, and citations.
 - **Recipe**: Cited, non-executable guidance for composing or configuring packages.
 - **Upgrade guide**: Cited generic change guidance for a library version range.
 - **Plan preview**: Read-only deterministic upgrade-plan preview assembled from indexed evidence and optional allowed workspace facts.
@@ -16,7 +16,7 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Citation**: Stable reference to an indexed source and version/path/section with an ID that can be copied and opened.
 - **Breaking change**: Cited change that affects compatibility; evidence determines the tri-state `yes|no|unknown`.
 - **Used by**: Reverse dependency view showing indexed libraries that depend on the selected library or version.
-- **Credential**: Scoped MCP/API access record used to authenticate a client and select its effective tool exposure.
+- **Credential**: Scoped access record issued as an API token (stable/versioned scopes) or MCP credential (mode and effective tool exposure), used to authenticate a client.
 - **Workspace path denial**: Actionable error when a hosted request asks for local workspace access or a path falls outside allowed roots.
 - **Search answer preview**: Cited summary with ranked snippets, facets, pagination, and warnings derived from a VesselAnswer.
-- **Tenant-private source**: A paid tenant's private indexed origin scoped to that tenant.
+- **Tenant-private source**: A private indexed origin scoped to a paid-plan or active-trial tenant; the free tier cannot create private sources.
