@@ -228,6 +228,12 @@ flowchart LR
 - Postgres backup/restore (`backup/pg.blood`): `Backup.Pg` runs `pg_dump --format=custom` (excluding `search_cache` rows) as the owner role with connection settings in the child's environment only, writes a metadata sidecar of schema version and migration checksums, and verifies with `pg_restore --list`. `restore` verifies first, restores with `--clean --single-transaction`, migrates forward, re-grants and rebuilds derived indexes (`REINDEX`). Managed-snapshot and PITR hooks are operator argv commands; unconfigured they return `StoreError.Unsupported` and never silently succeed. Dumps carry credential hashes only.
 - Cache providers (`packages/search`): `CacheAdapter` is a pure trait for the in-process LRU; networked caches are the `CacheStore` service with layers `CacheStore.Redis` (Redis/Valkey, `SET .. EX`, `SCAN`-based scoped invalidation) and `CacheStore.Pg` (`search_cache` under RLS, explicit `now + ttl` expiry). Keys always start with the tenant scope, and an unscoped key is rejected. Backend errors count in `CacheStats.errors` and surface as `CacheGet.Error`/`false`/`0`, so `retrieve_stored` and `cached_or_load_store` fall back to the database. `scripts/test-pg.sh` runs the suites against a throwaway database, roles and Redis.
 
+### Search stack and benchmark outcome (implementation)
+
+- Selected stacks: FTS5 `bm25()` on SQLite, generated `tsvector` + GIN with `pg_trgm` on Postgres, optional RRF (k = 60) over fixed-point embeddings stored as blobs on both backends (the BLOB fallback ADR-0006 names; no `sqlite-vec` or `pgvector` dependency). No external search engine, extra tokenizer, or alternative lexical stack remains in `packages/*`; `docs/research/storage-retrieval.md` is the only record of the rejected candidates.
+- `docs/research/storage-benchmarks.md` records the ADR-0004/0008 gate run (`scripts/bench-storage.sh`, generator in `packages/store/bench`): at 27,002 chunks / 100 libraries the SQLite core measured 12 MB idle RSS, 14 MB peak, 30-50 ms process cold start, and p95 12.5 ms (31.7 ms beside a committing worker) inside `taskset -c 0` and a 512 MiB cgroup. Postgres (one connection per operation, no pool) measured p95 189 ms. All gates pass; ranking constants are unchanged.
+- SQLite handles wait and retry on lock contention (`Busy`) so readers and the single writer coexist under WAL; a reader never sees a partial snapshot because the active pointer swaps in one transaction.
+
 ## Capability flows
 
 ### Documentation lookup and search

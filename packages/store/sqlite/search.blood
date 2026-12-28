@@ -63,7 +63,7 @@ pub fn search_conditions(q: SearchQuery, mut params: Vec<str>) -> Vec<str> fails
 
 /// IDs of the active snapshots a query reads. Cache keys include them, so activating a new snapshot
 /// changes the key and stale entries are never served.
-pub fn sq_active_ids(cfg: SqliteConfig, q: SearchQuery) -> Vec<i64> needs { std.sys.Fs, FtsSeam } fails { StoreError } {
+pub fn sq_active_ids(cfg: SqliteConfig, q: SearchQuery) -> Vec<i64> needs { std.sys.Fs, std.sys.Clock, FtsSeam } fails { StoreError } {
     let params: Vec<str> = []
     let keys = bind_list(mut params, readable_keys(q.scope))
     let conds = snapshot_conditions(q, keys, mut params)?
@@ -107,7 +107,7 @@ priv fn release_number(date: Option<str>) -> u64 {
     std.num.parse_u64(digits) ?? 0
 }
 
-priv fn load_candidate(mut db: bsqlite.Database, pid: i64, score: f64, terms: Vec<str>) -> Option<Candidate> needs { std.sys.Fs } fails { StoreError } {
+priv fn load_candidate(mut db: bsqlite.Database, pid: i64, score: f64, terms: Vec<str>) -> Option<Candidate> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let chunk = pid % PAIR_SHIFT
     let snap = pid / PAIR_SHIFT
     let rs = sq_query(mut db, "SELECT c.document_id, c.heading_path, c.text, c.language, c.page_kind, c.ordinal, c.content_hash, d.url_or_path, d.title, v.raw_version, v.release_date, s.source_set_key, s.library_id, l.canonical_id FROM chunks c JOIN documents d ON d.id = c.document_id JOIN snapshots s ON s.id = ?2 JOIN library_versions v ON v.id = s.version_id JOIN libraries l ON l.id = s.library_id WHERE c.id = ?1", [vi(chunk), vi(snap)])?
@@ -138,7 +138,7 @@ pub fn sq_seam_rows(cfg: SqliteConfig, sql: str, params: Vec<str>, cap: u64) -> 
 
 /// BM25 candidates from active snapshots, best first, at most `pool`. Ranking runs in SQLite FTS5
 /// through the read-only seam; rows are then described through the bsqlite reader.
-pub fn sq_search_chunks(cfg: SqliteConfig, q: SearchQuery) -> Vec<Candidate> needs { std.sys.Fs, FtsSeam } fails { StoreError } {
+pub fn sq_search_chunks(cfg: SqliteConfig, q: SearchQuery) -> Vec<Candidate> needs { std.sys.Fs, std.sys.Clock, FtsSeam } fails { StoreError } {
     if fts_match_expression(q.text.lower()).is_empty() { return [] }
     let params: Vec<str> = []
     let sql = ranked_sql(q, mut params)?
@@ -159,7 +159,7 @@ pub fn search_terms(text: str) -> Vec<str> {
 
 /// Describe chunk/snapshot pairs (from `vector_candidates`) as candidates with bm25 0. Pairs whose chunk
 /// the scope may not see are dropped.
-pub fn sq_describe_pairs(cfg: SqliteConfig, scope: core.TenantScope, pairs: Vec<i64>, text: str) -> Vec<Candidate> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_describe_pairs(cfg: SqliteConfig, scope: core.TenantScope, pairs: Vec<i64>, text: str) -> Vec<Candidate> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     let terms = search_terms(text)

@@ -1,0 +1,43 @@
+namespace vessel_bench
+
+/// Write the deterministic corpus (`libs` libraries, one active completed snapshot each) plus the
+/// private tenant fixture. Returns the number of chunks stored.
+pub fn ingest_corpus(libs: u64, docs: u64, sections: u64, words: u64) -> u64 needs { store.Store } fails { store.StoreError } {
+    let _ = store.Store.migrate(store.Store.migrations())?
+    let ps = core.TenantScope.Public
+    let chunks: u64 = 0
+    for i in 0..libs {
+        let lib = store.Store.put_library(ps, store.LibraryInput {
+            canonical_id: lib_canonical(i), ecosystem: lib_ecosystem(i), package_name: "lib$i", display_name: "Lib $i",
+        })?
+        let ver = store.Store.put_version(ps, store.version_input(lib, lib_version(i)))?
+        let snap = store.snapshot_input(lib, ver, store.Completeness.Completed, lib_docs(i, docs, sections, words))
+        let receipt = store.Store.commit_snapshot(ps, snap)?
+        let _ = store.Store.activate_snapshot(ps, receipt.snapshot_id, false)?
+        chunks += receipt.chunks_new
+    }
+    let t = core.TenantScope.Tenant { id: TENANT.clone() }
+    store.Store.put_tenant(core.TenantScope.Public, TENANT, "Acme")?
+    let lib = store.Store.put_library(t, store.LibraryInput {
+        canonical_id: "/acme/internal", ecosystem: "npm", package_name: "internal", display_name: "Internal",
+    })?
+    let ver = store.Store.put_version(t, store.version_input(lib, "1.0.0"))?
+    let receipt = store.Store.commit_snapshot(t, store.snapshot_input(lib, ver, store.Completeness.Completed, tenant_docs()))?
+    let _ = store.Store.activate_snapshot(t, receipt.snapshot_id, false)?
+    chunks + receipt.chunks_new
+}
+
+/// One more version (`1.x.round`) and snapshot of library `i` with document 0 rewritten (copy-on-write: the other documents
+/// are reused), activated atomically. This is the worker write that runs beside readers.
+pub fn rewrite_snapshot(i: u64, round: u64, docs: u64, sections: u64, words: u64) -> u64 needs { store.Store } fails { store.StoreError } {
+    let ps = core.TenantScope.Public
+    let .Some(row) = store.Store.find_library(ps, lib_canonical(i))? else { fail store.StoreError.NotFound { what: "library ${lib_canonical(i)}" } }
+    let ver = store.Store.put_version(ps, store.version_input(row.id, "1.${i % 5}.$round"))?
+    let all = lib_docs(i, docs, sections, words)
+    let first = all[0].clone()
+    let body = "${first.content}\nRevision $round adds a line.\n"
+    all[0] = store.DocInput { content: body.clone(), chunks: ingest.chunk_markdown(body), ..first }
+    let receipt = store.Store.commit_snapshot(ps, store.snapshot_input(row.id, ver, store.Completeness.Completed, all))?
+    let _ = store.Store.activate_snapshot(ps, receipt.snapshot_id, false)?
+    receipt.chunks_new
+}

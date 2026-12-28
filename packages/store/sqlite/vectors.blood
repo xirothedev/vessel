@@ -82,7 +82,7 @@ pub fn sq_enqueue_embedding(cfg: SqliteConfig, scope: core.TenantScope, chunk_id
     created
 }
 
-pub fn sq_pending_embeddings(cfg: SqliteConfig, scope: core.TenantScope, model_revision: str, limit: u64) -> Vec<PendingEmbedding> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_pending_embeddings(cfg: SqliteConfig, scope: core.TenantScope, model_revision: str, limit: u64) -> Vec<PendingEmbedding> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     let rs = sq_query(mut db, "SELECT id, chunk_id, content_hash, model_revision, attempts FROM embedding_pending WHERE scope_key = ?1 AND model_revision = ?2 ORDER BY id LIMIT ${limit}", [vt(scope.key()), vt(model_revision)])?
@@ -94,7 +94,7 @@ pub fn sq_pending_embeddings(cfg: SqliteConfig, scope: core.TenantScope, model_r
 
 /// Chunks of active snapshots ranked by cosine similarity to `vector`, same filters as lexical search.
 /// Only embeddings of `model_revision` count, so a stale model never mixes into the ranking.
-pub fn sq_vector_candidates(cfg: SqliteConfig, q: SearchQuery, model_revision: str, vector: Vec<f64>, limit: u64) -> Vec<VectorCandidate> needs { std.sys.Fs, FtsSeam } fails { StoreError } {
+pub fn sq_vector_candidates(cfg: SqliteConfig, q: SearchQuery, model_revision: str, vector: Vec<f64>, limit: u64) -> Vec<VectorCandidate> needs { std.sys.Fs, std.sys.Clock, FtsSeam } fails { StoreError } {
     let params: Vec<str> = [model_revision.clone()]
     let conds = search_conditions(q, mut params)?
     let sql = "SELECT (a.snapshot_id * $PAIR_SHIFT + c.id), e.id FROM chunks c ${search_joins()} JOIN embeddings e ON e.chunk_id = c.id AND e.scope_key = c.scope_key JOIN embedding_models m ON m.id = e.model_id WHERE m.revision = ?1 AND ${std.text.join(conds, " AND ")} ORDER BY 1 LIMIT 10000"

@@ -6,6 +6,7 @@ Workspace {
         "apps/worker",
         "packages/core",
         "packages/store",
+        "packages/store/bench",
         "packages/ingest",
         "packages/resolver",
         "packages/search",

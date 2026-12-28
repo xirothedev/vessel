@@ -24,7 +24,7 @@ pub fn current_stamp(input: CodeIndexInput) -> CodeIndexStamp {
     }
 }
 
-priv fn insert_symbols(mut db: bsqlite.Database, scope: core.TenantScope, index_id: i64, file_id: i64, language: str, f: CodeFileInput) -> Map<str, i64> needs { std.sys.Fs } fails { StoreError } {
+priv fn insert_symbols(mut db: bsqlite.Database, scope: core.TenantScope, index_id: i64, file_id: i64, language: str, f: CodeFileInput) -> Map<str, i64> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let ids: Map<str, i64> = Map.new()
     for s in f.symbols {
         let p = scope_params(scope)
@@ -39,7 +39,7 @@ priv fn insert_symbols(mut db: bsqlite.Database, scope: core.TenantScope, index_
     ids
 }
 
-priv fn insert_references(mut db: bsqlite.Database, scope: core.TenantScope, index_id: i64, file_id: i64, f: CodeFileInput, ids: Map<str, i64>) needs { std.sys.Fs } fails { StoreError } {
+priv fn insert_references(mut db: bsqlite.Database, scope: core.TenantScope, index_id: i64, file_id: i64, f: CodeFileInput, ids: Map<str, i64>) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     for r in f.references {
         let p = scope_params(scope)
         let enclosing: Option<i64> = match r.enclosing.clone() {
@@ -95,7 +95,7 @@ pub fn sq_commit_code_index(cfg: SqliteConfig, scope: core.TenantScope, input: C
     index_id
 }
 
-pub fn sq_code_stamp(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Option<CodeIndexStamp> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_code_stamp(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Option<CodeIndexStamp> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     sq_guard_ref(mut db, scope, "snapshots", snapshot_id)?
@@ -109,7 +109,7 @@ pub fn sq_code_stamp(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i6
     })
 }
 
-pub fn sq_unindexed_files(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<UnindexedFile> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_unindexed_files(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<UnindexedFile> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     sq_guard_ref(mut db, scope, "snapshots", snapshot_id)?
@@ -117,21 +117,21 @@ pub fn sq_unindexed_files(cfg: SqliteConfig, scope: core.TenantScope, snapshot_i
     [UnindexedFile { path: cell_str(rs, k, 0), reason: cell_str(rs, k, 1), bytes: cell_i64(rs, k, 2).to_u64() } for k in 0..rs.len()]
 }
 
-priv fn hashes_of(mut db: bsqlite.Database, snapshot_id: i64) -> Map<str, str> needs { std.sys.Fs } fails { StoreError } {
+priv fn hashes_of(mut db: bsqlite.Database, snapshot_id: i64) -> Map<str, str> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let rs = sq_query(mut db, "SELECT f.path, f.content_hash FROM code_files f JOIN code_indexes i ON i.id = f.code_index_id WHERE i.snapshot_id = ?1 AND f.indexable = 1", [vi(snapshot_id)])?
     let m: Map<str, str> = Map.new()
     for k in 0..rs.len() { m.insert(cell_str(rs, k, 0), cell_str(rs, k, 1)) }
     m
 }
 
-priv fn symbols_of(mut db: bsqlite.Database, snapshot_id: i64, paths: Set<str>) -> Vec<SymbolFact> needs { std.sys.Fs } fails { StoreError } {
+priv fn symbols_of(mut db: bsqlite.Database, snapshot_id: i64, paths: Set<str>) -> Vec<SymbolFact> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let rs = sq_query(mut db, "SELECT f.path, s.qualified_name, s.kind, s.fingerprint FROM code_symbols s JOIN code_files f ON f.id = s.file_id JOIN code_indexes i ON i.id = s.code_index_id WHERE i.snapshot_id = ?1 ORDER BY f.path, s.qualified_name, s.id", [vi(snapshot_id)])?
     [SymbolFact { path: cell_str(rs, k, 0), qualified_name: cell_str(rs, k, 1), kind: cell_str(rs, k, 2), fingerprint: cell_str(rs, k, 3) } for k in 0..rs.len() if paths.contains(cell_str(rs, k, 0))]
 }
 
 /// File and symbol facts that differ between two indexed snapshots. The diff itself is derived by the
 /// caller on demand from these and the snapshot content; nothing diff-shaped is stored.
-pub fn sq_diff_inputs(cfg: SqliteConfig, scope: core.TenantScope, from: i64, to: i64) -> DiffInputs needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_diff_inputs(cfg: SqliteConfig, scope: core.TenantScope, from: i64, to: i64) -> DiffInputs needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let a = sq_code_stamp(cfg, scope, from)?
     let b = sq_code_stamp(cfg, scope, to)?
     let .Some(fs) = a else { fail StoreError.NotFound { what: "code index of snapshot $from" } }

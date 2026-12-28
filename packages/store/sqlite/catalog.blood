@@ -7,7 +7,7 @@ pub fn scope_params(scope: core.TenantScope) -> Vec<bsqlite.OwnedVal> {
 }
 
 /// Tenant scopes write only while their tenant row exists and is active.
-pub fn sq_require_tenant(mut db: bsqlite.Database, scope: core.TenantScope) needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_require_tenant(mut db: bsqlite.Database, scope: core.TenantScope) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let key = match scope {
         core.TenantScope.Public => return
         core.TenantScope.Tenant { id } => id.clone()
@@ -29,7 +29,7 @@ pub fn sq_open_write(cfg: SqliteConfig, scope: core.TenantScope) -> bsqlite.Data
 }
 
 /// Query-only handle for a read operation.
-pub fn sq_open_read(cfg: SqliteConfig) -> bsqlite.Database needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_open_read(cfg: SqliteConfig) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_reader(cfg)?
     errdefer bsqlite.Database.close(move db)
     sq_require_schema(mut db)?
@@ -37,13 +37,13 @@ pub fn sq_open_read(cfg: SqliteConfig) -> bsqlite.Database needs { std.sys.Fs } 
 }
 
 /// Owning scope key of row `id` in `table` (an internal table name, never caller input).
-pub fn sq_owner(mut db: bsqlite.Database, table: str, id: i64) -> Option<str> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_owner(mut db: bsqlite.Database, table: str, id: i64) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let rs = sq_query(mut db, "SELECT scope_key FROM $table WHERE id = ?1", [vi(id)])?
     if rs.len() == 0 { .None } else { .Some(cell_str(rs, 0, 0)) }
 }
 
 /// Fail unless row `id` of `table` exists and is visible to `scope`.
-pub fn sq_guard_ref(mut db: bsqlite.Database, scope: core.TenantScope, table: str, id: i64) needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_guard_ref(mut db: bsqlite.Database, scope: core.TenantScope, table: str, id: i64) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let .Some(owner) = sq_owner(mut db, table, id)? else { fail StoreError.NotFound { what: "$table $id" } }
     guard_reference(scope, owner, "$table $id")?
 }
@@ -69,7 +69,7 @@ pub fn sq_put_library(cfg: SqliteConfig, scope: core.TenantScope, input: Library
     sq_insert(mut db, "INSERT INTO libraries (tenant_id, visibility, scope_key, canonical_id, ecosystem, package_name, display_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", p)?
 }
 
-pub fn sq_find_library(cfg: SqliteConfig, scope: core.TenantScope, canonical_id: str) -> Option<LibraryRow> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_find_library(cfg: SqliteConfig, scope: core.TenantScope, canonical_id: str) -> Option<LibraryRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let canonical = canonical_or_fail(canonical_id)?
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)

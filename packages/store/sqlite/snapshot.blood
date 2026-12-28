@@ -6,7 +6,7 @@ pub fn doc_key(d: DocInput) -> str {
     ingest.content_hash("v${core.EXTRACTOR_VERSION}\n${d.url_or_path}\n${d.page_kind}\n${d.language}\n${d.title}\n${d.content}")
 }
 
-priv fn sq_insert_document(mut db: bsqlite.Database, scope: core.TenantScope, d: DocInput, key: str) -> i64 needs { std.sys.Fs } fails { StoreError } {
+priv fn sq_insert_document(mut db: bsqlite.Database, scope: core.TenantScope, d: DocInput, key: str) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let p = scope_params(scope)
     let vals = [vt(key), vt(d.url_or_path), vt(d.title), vt(d.language), vt(d.page_kind), vt(ingest.content_hash(d.content)), vt(d.content), vu(core.EXTRACTOR_VERSION)]
     for v in vals { p.push(v.clone()) }
@@ -14,7 +14,7 @@ priv fn sq_insert_document(mut db: bsqlite.Database, scope: core.TenantScope, d:
 }
 
 /// Insert a new document's chunks, skipping exact duplicates already stored for this snapshot.
-priv fn sq_insert_chunks(mut db: bsqlite.Database, scope: core.TenantScope, doc_id: i64, d: DocInput, mut seen: Set<str>) -> u64 needs { std.sys.Fs } fails { StoreError } {
+priv fn sq_insert_chunks(mut db: bsqlite.Database, scope: core.TenantScope, doc_id: i64, d: DocInput, mut seen: Set<str>) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let n: u64 = 0
     for ch in d.chunks {
         if !seen.insert(ch.hash.clone()) { continue }
@@ -30,7 +30,7 @@ priv fn sq_insert_chunks(mut db: bsqlite.Database, scope: core.TenantScope, doc_
     n
 }
 
-priv fn sq_count(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> u64 needs { std.sys.Fs } fails { StoreError } {
+priv fn sq_count(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let rs = sq_query(mut db, sql, params)?
     cell_i64(rs, 0, 0).to_u64()
 }
@@ -113,7 +113,7 @@ pub fn sq_activate_snapshot(cfg: SqliteConfig, scope: core.TenantScope, snapshot
 }
 
 /// The pointer a query reads: the scope's own pointer, else the public one.
-pub fn sq_active_snapshot(cfg: SqliteConfig, scope: core.TenantScope, library_id: i64, version_id: i64) -> Option<i64> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_active_snapshot(cfg: SqliteConfig, scope: core.TenantScope, library_id: i64, version_id: i64) -> Option<i64> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     let keys = readable_params(scope)
@@ -123,7 +123,7 @@ pub fn sq_active_snapshot(cfg: SqliteConfig, scope: core.TenantScope, library_id
     if rs.len() == 0 { .None } else { .Some(cell_i64(rs, 0, 0)) }
 }
 
-pub fn sq_snapshot_chunks(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<ChunkRow> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_snapshot_chunks(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<ChunkRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     sq_guard_ref(mut db, scope, "snapshots", snapshot_id)?

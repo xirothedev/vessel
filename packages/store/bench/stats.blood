@@ -1,0 +1,44 @@
+namespace vessel_bench
+
+/// Nearest-rank percentile of `xs` (`pct` in 1..=100). Returns 0 for an empty list.
+pub fn percentile(xs: Vec<u64>, pct: u64) -> u64 {
+    if xs.is_empty() { return 0 }
+    let sorted = xs.clone()
+    sorted.sort()
+    let rank = (sorted.len() * pct + 99) / 100
+    sorted[std.num.max(rank, 1) - 1]
+}
+
+/// Nanoseconds as milliseconds with three decimals.
+pub fn fmt_ms(ns: u64) -> str {
+    let frac = (ns / 1000) % 1000
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    "${ns / 1000000}.$pad$frac"
+}
+
+/// A kB field of `/proc/self/status` (`VmRSS` current, `VmHWM` peak). 0 where /proc is missing.
+pub fn proc_kb(field: str) -> u64 needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text("/proc/self/status")
+    let text = read ?? ""
+    for line in text.lines() {
+        if !line.starts_with("$field:") { continue }
+        let digits = line.replace("$field:", "").replace("kB", "").trim().clone()
+        return (std.num.parse_u64(digits)) ?? 0
+    }
+    0
+}
+
+/// One result line: `BENCH <backend> <name> <value>`.
+pub fn emit(backend: str, name: str, value: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str("BENCH $backend $name $value\n")) catch { _ => std.sys.Stdio.eprintln("bench: cannot write the result line") }
+}
+
+test "percentiles use the nearest rank" {
+    let xs: Vec<u64> = [5, 1, 4, 2, 3, 10, 9, 8, 7, 6]
+    assert percentile(xs, 50) == 5
+    assert percentile(xs, 95) == 10
+    assert percentile(xs, 100) == 10
+    assert percentile([], 95) == 0
+    assert fmt_ms(1234567) == "1.234"
+    assert fmt_ms(3005000) == "3.005"
+}

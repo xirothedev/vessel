@@ -18,3 +18,5 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Retrieval page**: One cursor window over the cached, fully ranked result list of a query.
 - **Cache provider**: A networked cache layer (Redis/Valkey or Postgres-backed) behind the cache-store contract; backend errors degrade to database reads and never raise.
 - **Scoped invalidation**: Removing cache entries by tenant-scope prefix, optionally narrowed to one snapshot, without touching other tenants' entries.
+- **Search stack**: The lexical retrieval implementation a backend ships: FTS5 BM25 on SQLite, full-text plus trigram on Postgres, with optional RRF over vectors. No other engine is part of the product.
+- **Planted fact**: A token, phrase, or heading the benchmark corpus places in one known chunk so recall can be checked against a known expected hit.

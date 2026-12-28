@@ -6,7 +6,7 @@ priv fn io_failure(what: str) -> StoreError {
 
 /// Check a database file without modifying it. Unreadable files and failed integrity checks are
 /// `Corrupt`; a newer schema is `SchemaTooNew`; an edited released migration is `ChecksumMismatch`.
-pub fn sq_verify(path: str) -> VerifyReport needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_verify(path: str) -> VerifyReport needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let present = try { std.sys.Fs.exists(path)? } catch { _ => fail io_failure("cannot stat backup") }
     if !present { fail StoreError.NotFound { what: "backup file" } }
     let cfg = SqliteConfig { path: path.clone(), read_only: true }

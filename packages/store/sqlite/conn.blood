@@ -16,37 +16,94 @@ pub fn backend_error(e: bsqlite.Error) -> StoreError {
     }
 }
 
+/// A reader or writer that meets another connection's lock waits and retries (the way SQLite's busy
+/// timeout does) for up to `BUSY_RETRIES` x 20 ms before it reports `database is busy`.
+pub const BUSY_RETRIES: u64 = 250
+
+priv fn busy_pause() needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(20))
+}
+
 /// Writer handle with foreign keys on and the SQL clock set to now (UTC).
 pub fn sq_writer(cfg: SqliteConfig) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     if cfg.read_only { fail StoreError.ReadOnly }
-    let db = try { bsqlite.Database.open_rw_trusted(cfg.path)? } catch { e => fail backend_error(e) }
-    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
-    db
+    loop (n: u64 = 0) {
+        let got = try bsqlite.Database.open_rw_trusted(cfg.path)
+        match got {
+            .Ok(db) => {
+                db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+                return db
+            }
+            .Err(e) => {
+                if e is bsqlite.Error.Busy && n < BUSY_RETRIES {
+                    busy_pause()
+                    continue(n + 1)
+                }
+                fail backend_error(e)
+            }
+        }
+    }
 }
 
 /// Query-only reader handle (bsqlite readers cannot write).
-pub fn sq_reader(cfg: SqliteConfig) -> bsqlite.Database needs { std.sys.Fs } fails { StoreError } {
-    let db = try { bsqlite.Database.open(cfg.path)? } catch { e => fail backend_error(e) }
-    db
+pub fn sq_reader(cfg: SqliteConfig) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    loop (n: u64 = 0) {
+        let got = try bsqlite.Database.open(cfg.path)
+        match got {
+            .Ok(db) => return db
+            .Err(e) => {
+                if e is bsqlite.Error.Busy && n < BUSY_RETRIES {
+                    busy_pause()
+                    continue(n + 1)
+                }
+                fail backend_error(e)
+            }
+        }
+    }
 }
 
-pub fn sq_exec(mut db: bsqlite.Database, sql: str) needs { std.sys.Fs } fails { StoreError } {
-    let _ = try { db.exec(sql)? } catch { e => fail backend_error(e) }
+pub fn sq_exec(mut db: bsqlite.Database, sql: str) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    loop (n: u64 = 0) {
+        match try db.exec(sql) {
+            .Ok(_) => return
+            .Err(bsqlite.Error.Busy) if n < BUSY_RETRIES => {
+                busy_pause()
+                continue(n + 1)
+            }
+            .Err(e) => fail backend_error(e)
+        }
+    }
 }
 
 /// Run one parameterized write; returns the number of changed rows.
-pub fn sq_run(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 needs { std.sys.Fs } fails { StoreError } {
-    try { db.exec_params(sql, params.view_of())? } catch { e => fail backend_error(e) }
+pub fn sq_run(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    loop (n: u64 = 0) {
+        match try db.exec_params(sql, params.view_of()) {
+            .Ok(changed) => return changed
+            .Err(bsqlite.Error.Busy) if n < BUSY_RETRIES => {
+                busy_pause()
+                continue(n + 1)
+            }
+            .Err(e) => fail backend_error(e)
+        }
+    }
 }
 
 /// Insert a row and return its new `id`.
-pub fn sq_insert(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_insert(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let _ = sq_run(mut db, sql, params)?
     db.last_insert_rowid()
 }
 
-pub fn sq_query(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet needs { std.sys.Fs } fails { StoreError } {
-    try { db.query_params(sql, params.view_of())? } catch { e => fail backend_error(e) }
+pub fn sq_query(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    loop (n: u64 = 0) {
+        let r = try db.query_params(sql, params.view_of())
+        if r is .Err(bsqlite.Error.Busy) && n < BUSY_RETRIES {
+            busy_pause()
+            continue(n + 1)
+        }
+        return try { r? } catch { e => fail backend_error(e) }
+    }
 }
 
 pub fn vt(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }

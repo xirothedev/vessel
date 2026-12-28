@@ -18,7 +18,7 @@ priv fn decode_after(token: str) -> i64 fails { StoreError } {
 /// Dependents of a library over `package_relations`. Rows are ordered by relation ID, so a cursor is
 /// the last ID returned and pages never repeat or skip. Both the edge and its dependent library must
 /// be visible to the scope: a public query never reads a private edge.
-pub fn sq_dependents(cfg: SqliteConfig, q: DependentQuery) -> DependentPage needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_dependents(cfg: SqliteConfig, q: DependentQuery) -> DependentPage needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let canonical = canonical_or_fail(q.target)?
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)

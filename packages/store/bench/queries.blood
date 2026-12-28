@@ -1,0 +1,75 @@
+namespace vessel_bench
+
+/// One benchmark query and what a correct answer looks like.
+@derive(Eq)
+pub struct Spec {
+    pub kind: str
+    pub text: str
+    pub scope: core.TenantScope
+    pub library_ids: Vec<str>
+    pub version: Option<str>
+    pub language: Option<str>
+    /// The document path a correct answer must list in the top 10, with its library.
+    pub expect: Option<ExpectedHit>
+    /// The answer must be empty (isolation, wrong version, empty query).
+    pub expect_empty: bool
+}
+
+@derive(Eq)
+pub struct ExpectedHit {
+    pub library: str
+    pub path: str
+}
+
+priv fn spec(kind: str, text: str) -> Spec {
+    Spec {
+        kind: kind.clone(), text: text.clone(), scope: core.TenantScope.Public, library_ids: [], version: .None, language: .None,
+        expect: .None, expect_empty: false,
+    }
+}
+
+priv fn expecting(s: Spec, lib: u64, d: u64) -> Spec {
+    Spec { expect: .Some(ExpectedHit { library: lib_canonical(lib), path: doc_path(d) }), ..s.clone() }
+}
+
+/// The fixed query set for a corpus of `libs` libraries. Every query is derived from the planted
+/// facts in `corpus.blood`, so the expected hit is known without running any backend.
+pub fn query_set(libs: u64) -> Vec<Spec> {
+    let out: Vec<Spec> = []
+    let step = std.num.max(libs / 20, 1)
+    for k in 0..20 {
+        let i = (k * step + 3) % libs
+        out.push(expecting(spec("identifier", ident_of(i)), i, IDENT_DOC))
+        out.push(expecting(spec("prose", phrase_of(i)), i, PHRASE_DOC))
+        out.push(expecting(spec("section", heading_of(i)), i, HEADING_DOC))
+        let versioned = Spec { version: .Some(lib_version(i)), ..expecting(spec("version", ident_of(i)), i, IDENT_DOC) }
+        out.push(versioned)
+        let scoped = Spec { library_ids: [lib_canonical(i)], ..expecting(spec("filter", ident_of(i)), i, IDENT_DOC) }
+        out.push(scoped)
+        let wrong = Spec { version: .Some("9.9.9"), expect_empty: true, ..spec("wrong-version", ident_of(i)) }
+        out.push(wrong)
+        let de = (i / 10) * 10
+        if de < libs {
+            out.push(Spec { language: .Some("de"), ..expecting(spec("multilingual", german_of(de)), de, GERMAN_DOC) })
+        }
+    }
+    let t = core.TenantScope.Tenant { id: TENANT.clone() }
+    out.push(Spec {
+        scope: t,
+        expect: .Some(ExpectedHit { library: "/acme/internal", path: "docs/internal.md" }),
+        ..spec("tenant", TENANT_TOKEN)
+    })
+    out.push(Spec { expect_empty: true, ..spec("tenant-isolation", TENANT_TOKEN) })
+    out.push(Spec { expect_empty: true, ..spec("empty", "") })
+    out.push(spec("ambiguous", "the"))
+    out.push(spec("ambiguous", "handle release"))
+    out.push(spec("ambiguous", "bake mola"))
+    out
+}
+
+test "query set is fixed and self-describing" {
+    let q = query_set(100)
+    assert q.len() > 100 && q.len() < 200
+    assert query_set(100) == q
+    assert q[0].kind == "identifier" && q[0].expect is .Some(_)
+}

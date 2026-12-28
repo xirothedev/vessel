@@ -16,3 +16,4 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 
 - **Chunk**: The retrievable unit of text with its heading path, offsets, token estimate, and content hash; chunks never overlap and stay within the 512-token ceiling.
 - **Unindexed reason**: The recorded cause (vendor, binary, generated, or oversized) for listing a source file without indexing its content.
+- **Benchmark corpus**: The deterministic synthetic documentation set (about 270 chunks per library) the storage benchmark generates through the production chunker, so chunking changes show up in benchmark numbers.

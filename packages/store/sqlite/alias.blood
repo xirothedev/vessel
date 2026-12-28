@@ -29,7 +29,7 @@ priv fn state_at(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<resolver.Alia
     .Some(resolver.AliasState { library_id: cell_str(rs, row, col), kind: kind_of(kind), active: cell_i64(rs, row, col + 2) == 1 })
 }
 
-priv fn sq_history(mut db: bsqlite.Database, scope_key: str, alias: str) -> Vec<resolver.AliasRevision> needs { std.sys.Fs } fails { StoreError } {
+priv fn sq_history(mut db: bsqlite.Database, scope_key: str, alias: str) -> Vec<resolver.AliasRevision> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let sql = "SELECT r.revision, r.action, pl.canonical_id, r.prev_kind, r.prev_active, nl.canonical_id, r.next_kind, r.next_active FROM library_alias_revisions r LEFT JOIN libraries pl ON pl.id = r.prev_library_id LEFT JOIN libraries nl ON nl.id = r.next_library_id WHERE r.scope_key = ?1 AND r.alias = ?2 ORDER BY r.revision"
     let rs = sq_query(mut db, sql, [vt(scope_key), vt(alias)])?
     [resolver.AliasRevision {
@@ -39,7 +39,7 @@ priv fn sq_history(mut db: bsqlite.Database, scope_key: str, alias: str) -> Vec<
 }
 
 /// Library row ID for a canonical ID visible to `scope` (own private first).
-priv fn sq_library_id(mut db: bsqlite.Database, scope: core.TenantScope, canonical: str) -> i64 needs { std.sys.Fs } fails { StoreError } {
+priv fn sq_library_id(mut db: bsqlite.Database, scope: core.TenantScope, canonical: str) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let keys = readable_params(scope)
     let p: Vec<bsqlite.OwnedVal> = [vt(canonical_or_fail(canonical)?)]
     for k in keys { p.push(k.clone()) }
@@ -48,7 +48,7 @@ priv fn sq_library_id(mut db: bsqlite.Database, scope: core.TenantScope, canonic
     cell_i64(rs, 0, 0)
 }
 
-priv fn state_params(mut db: bsqlite.Database, scope: core.TenantScope, s: Option<resolver.AliasState>) -> Vec<bsqlite.OwnedVal> needs { std.sys.Fs } fails { StoreError } {
+priv fn state_params(mut db: bsqlite.Database, scope: core.TenantScope, s: Option<resolver.AliasState>) -> Vec<bsqlite.OwnedVal> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     match s {
         .Some(st) => [vi(sq_library_id(mut db, scope, st.library_id)?), vt(kind_text(st.kind)), vb(st.active)]
         .None => [bsqlite.OwnedVal.Null, bsqlite.OwnedVal.Null, bsqlite.OwnedVal.Null]
@@ -56,7 +56,7 @@ priv fn state_params(mut db: bsqlite.Database, scope: core.TenantScope, s: Optio
 }
 
 /// Upsert the alias's current-state row and return its ID.
-priv fn sq_alias_row(mut db: bsqlite.Database, scope: core.TenantScope, rev: resolver.AliasRevision) -> i64 needs { std.sys.Fs } fails { StoreError } {
+priv fn sq_alias_row(mut db: bsqlite.Database, scope: core.TenantScope, rev: resolver.AliasRevision) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let key = scope.key()
     let rs = sq_query(mut db, "SELECT id FROM library_aliases WHERE scope_key = ?1 AND alias = ?2", [vt(key), vt(rev.alias)])?
     let shown = match rev.next.clone() {
@@ -99,13 +99,13 @@ pub fn sq_append_alias_revision(cfg: SqliteConfig, scope: core.TenantScope, chan
     rev
 }
 
-pub fn sq_alias_history(cfg: SqliteConfig, scope: core.TenantScope, alias: str) -> Vec<resolver.AliasRevision> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_alias_history(cfg: SqliteConfig, scope: core.TenantScope, alias: str) -> Vec<resolver.AliasRevision> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     sq_history(mut db, scope.key(), resolver.normalize_alias(alias))?
 }
 
-pub fn sq_alias_rows(cfg: SqliteConfig, scope: core.TenantScope) -> Vec<resolver.AliasEntry> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_alias_rows(cfg: SqliteConfig, scope: core.TenantScope) -> Vec<resolver.AliasEntry> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     let keys = readable_params(scope)

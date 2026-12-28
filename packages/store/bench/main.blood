@@ -1,0 +1,69 @@
+namespace vessel_bench
+
+priv fn arg_u64(args: Vec<str>, at: u64, fallback: u64) -> u64 {
+    if args.len() > at { std.num.parse_u64(args[at].clone()) ?? fallback } else { fallback }
+}
+
+priv fn run(cmd: str, backend: str, libs: u64, n: u64, started_ns: u64) -> u8 needs { store.Store, std.sys.Fs, std.sys.Stdio } fails { store.StoreError } {
+    if cmd == "ingest" { cmd_ingest(backend, libs)?; return 0 }
+    if cmd == "query" { cmd_query(backend, libs, n, started_ns)?; return 0 }
+    if cmd == "write" { cmd_write(backend, libs, n)?; return 0 }
+    std.sys.Stdio.eprintln("unknown command '$cmd'")
+    2
+}
+
+/// Fresh schema for a Postgres ingest run (the database itself is created by `scripts/bench-storage.sh`).
+priv fn reset_schema(url: str, schema: str) needs { store.PgHost } fails { store.StoreError } {
+    let c = store.pg_open(url, "")?
+    defer store.pg_close(move c)
+    store.pg_exec(mut c, "DROP SCHEMA IF EXISTS $schema CASCADE")?
+    store.pg_exec(mut c, "CREATE SCHEMA $schema")?
+}
+
+priv fn pg_config(schema: str) -> store.PgConfig needs { std.sys.Env } {
+    let url = std.sys.Env.var("VESSEL_TEST_PG_URL") ?? ""
+    let app = std.sys.Env.var("VESSEL_TEST_PG_APP_URL") ?? url.clone()
+    let role = std.sys.Env.var("VESSEL_TEST_PG_APP_ROLE") ?? ""
+    store.PgConfig { url: app, migrate_url: url, app_role: role, schema: schema.clone() }
+}
+
+/// `vessel-bench <sqlite|pg> <ingest|query|write> <target> [libs] [rounds|seconds]`
+/// `target` is the SQLite file, or the Postgres schema name (the server comes from VESSEL_TEST_PG_URL).
+pub fn main() -> u8 {
+    let started = std.perf.now_ns()
+    provide { std.sys.Host, store.FtsSeam } {
+        let args = std.os.args()
+        if args.len() < 3 {
+            std.sys.Stdio.eprintln("usage: vessel-bench <sqlite|pg> <ingest|query|write> <target> [libs] [rounds|seconds]")
+            return 2
+        }
+        let backend = args[0].clone()
+        let cmd = args[1].clone()
+        let libs = arg_u64(args, 3, 100)
+        let n = arg_u64(args, 4, 5)
+        let outcome: Result<u8, store.StoreError> = if backend == "sqlite" {
+            let cfg = store.SqliteConfig { path: args[2].clone(), read_only: false }
+            try { provide { store.Store.Sqlite(move cfg) } { run(cmd, backend, libs, n, started)? } }
+        } else if backend == "pg" {
+            let cfg = pg_config(args[2].clone())
+            if cfg.migrate_url.is_empty() {
+                std.sys.Stdio.eprintln("SKIPPED: pg benchmark needs VESSEL_TEST_PG_URL (see scripts/bench-storage.sh)")
+                return 0
+            }
+            try {
+                if cmd == "ingest" { reset_schema(cfg.migrate_url, cfg.schema)? }
+                provide { store.Store.Pg(move cfg) } { run(cmd, backend, libs, n, started)? }
+            }
+        } else {
+            std.sys.Stdio.eprintln("unknown backend '$backend'")
+            return 2
+        }
+        match outcome {
+            .Ok(code) => code
+            .Err(e) => {
+                std.sys.Stdio.eprintln("bench failed: ${e.code()}: ${e}")
+                1
+            }
+        }
+    }
+}

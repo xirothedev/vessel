@@ -24,7 +24,7 @@ priv fn known_table(table: str) -> Table fails { StoreError } {
     tb
 }
 
-pub fn sq_count_rows(cfg: SqliteConfig, table: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_count_rows(cfg: SqliteConfig, table: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let tb = known_table(table)?
     let db = sq_reader(cfg)?
     defer bsqlite.Database.close(move db)
@@ -48,7 +48,7 @@ pub fn sq_bypass_mutation(cfg: SqliteConfig, table: str, m: Mutation) -> bool ne
     accepted
 }
 
-pub fn sq_health(cfg: SqliteConfig) -> bool needs { std.sys.Fs } {
+pub fn sq_health(cfg: SqliteConfig) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let r = try {
         let db = sq_reader(cfg)?
         defer bsqlite.Database.close(move db)

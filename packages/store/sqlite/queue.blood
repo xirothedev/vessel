@@ -18,7 +18,7 @@ priv fn job_at(rs: bsqlite.RowSet, k: u64) -> JobRow {
 }
 
 /// A job visible to `scope` by ID. Jobs belong to the scope that enqueued them.
-priv fn load_job(mut db: bsqlite.Database, scope: core.TenantScope, id: i64) -> JobRow needs { std.sys.Fs } fails { StoreError } {
+priv fn load_job(mut db: bsqlite.Database, scope: core.TenantScope, id: i64) -> JobRow needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let rs = sq_query(mut db, "SELECT ${job_columns()} FROM ingestion_jobs WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key())])?
     if rs.len() == 0 { fail StoreError.NotFound { what: "job $id" } }
     job_at(rs, 0)
@@ -72,7 +72,7 @@ pub fn sq_claim_job(cfg: SqliteConfig, scope: core.TenantScope, owner: str, leas
     .Some(job)
 }
 
-priv fn close_attempt(mut db: bsqlite.Database, job: JobRow, outcome: str, error: Option<str>, now: u64) needs { std.sys.Fs } fails { StoreError } {
+priv fn close_attempt(mut db: bsqlite.Database, job: JobRow, outcome: str, error: Option<str>, now: u64) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let _ = sq_run(mut db, "UPDATE ingestion_job_attempts SET outcome = ?3, error = ?4, finished_at = ?5 WHERE job_id = ?1 AND attempt = ?2", [vi(job.id), vu(job.attempt), vt(outcome), vot(error), vt(pad_time(now))])?
 }
 
@@ -133,14 +133,14 @@ pub fn sq_cancel_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, reason
     state
 }
 
-pub fn sq_get_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> Option<JobRow> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_get_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> Option<JobRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     let rs = sq_query(mut db, "SELECT ${job_columns()} FROM ingestion_jobs WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key())])?
     if rs.len() == 0 { .None } else { .Some(job_at(rs, 0)) }
 }
 
-pub fn sq_job_attempts(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> Vec<JobAttempt> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_job_attempts(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> Vec<JobAttempt> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     let rs = sq_query(mut db, "SELECT attempt, worker, outcome, error FROM ingestion_job_attempts WHERE job_id = ?1 AND scope_key = ?2 ORDER BY attempt", [vi(id), vt(scope.key())])?

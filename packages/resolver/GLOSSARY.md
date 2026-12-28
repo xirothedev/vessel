@@ -15,3 +15,4 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 
 - **Alias revision**: One append-only record of an alias create, update, disable, or delete, linking its previous and next state; history is never rewritten.
 - **Candidate**: A ranked fuzzy suggestion for an unresolved name; it never resolves a library on its own.
+- **Resolution precedence**: The fixed global order for resolving a name: canonical ID, then exact active alias or package name, then ranked candidates; fuzzy matches never auto-resolve. Storage-backed alias rows are read through the same order in every backend.

@@ -1,0 +1,67 @@
+namespace vessel_bench
+
+/// What one pass over the query set measured.
+pub struct Pass {
+    pub latencies_ns: Vec<u64>
+    pub expected: u64
+    pub found: u64
+    /// Sum of 1/rank in basis points over the queries that expect a hit (MRR numerator).
+    pub rr_bp: u64
+    pub failures: Vec<str>
+}
+
+priv fn filter_of(s: Spec) -> search.SearchFilter {
+    let f = search.SearchFilter.open(s.scope)
+    search.SearchFilter { library_ids: s.library_ids.clone(), version: s.version.clone(), language: s.language.clone(), ..f }
+}
+
+priv fn request(s: Spec) -> search.RetrieveRequest {
+    search.RetrieveRequest {
+        filter: filter_of(s), query: s.text.clone(), cursor: .None, cursor_key: "bench-cursor-key",
+        limit: core.TOP_K, vector: .None, ttl: 300,
+    }
+}
+
+priv fn retrieve_once(mut cache: search.LruCache, s: Spec) -> search.Page needs { store.Store } fails { store.StoreError } {
+    search.retrieve(mut cache, request(s), 0) catch {
+        store.StoreError.Backend { detail } => fail store.StoreError.Backend { detail: detail.clone() }
+        store.StoreError.NotMigrated { needed, found } => fail store.StoreError.NotMigrated { needed, found }
+        _ => fail store.StoreError.Backend { detail: "retrieve failed" }
+    }
+}
+
+/// Run every query once through `search.retrieve`. A fresh cache per query measures the uncached path;
+/// pass a shared `cache` and `fresh = false` for the warm path.
+pub fn run_pass(specs: Vec<Spec>, mut cache: search.LruCache, fresh: bool) -> Pass needs { store.Store } fails { store.StoreError } {
+    let pass = Pass { latencies_ns: [], expected: 0, found: 0, rr_bp: 0, failures: [] }
+    for s in specs {
+        let started = std.perf.now_ns()
+        let page = if fresh {
+            let c = search.LruCache.new(64, 4000000)
+            retrieve_once(mut c, s)?
+        } else {
+            retrieve_once(mut cache, s)?
+        }
+        pass.latencies_ns.push(std.perf.now_ns() - started)
+        if s.expect_empty && page.hits.len() > 0 { pass.failures.push("${s.kind}: expected no hits for '${s.text}'") }
+        if s.expect.clone() is .Some(want) {
+            pass.expected += 1
+            let rank: u64 = 0
+            for k in 0..page.hits.len() {
+                let h = page.hits[k].candidate.clone()
+                if rank == 0 && h.canonical_id == want.library && h.url_or_path == want.path { rank = k + 1 }
+            }
+            if rank > 0 { pass.found += 1 }
+            if rank > 0 { pass.rr_bp += 10000 / rank } else { pass.failures.push("${s.kind}: missed '${s.text}'") }
+        }
+    }
+    pass
+}
+
+/// Mean of a list of nanosecond samples.
+pub fn mean(xs: Vec<u64>) -> u64 {
+    if xs.is_empty() { return 0 }
+    let sum: u64 = 0
+    for x in xs.clone() { sum += x }
+    sum / xs.len()
+}

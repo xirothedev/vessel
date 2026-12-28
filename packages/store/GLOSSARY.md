@@ -29,3 +29,5 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Row-level security context**: The per-transaction scope key and tenant ID a Postgres session sets so database policies confine every statement to public rows plus that scope's own rows, even without the application filter.
 - **Application role**: The non-owner, non-bypass database role Store operations connect as; the owner role runs migrations, index rebuilds, and dumps.
 - **Operator hook**: An operator-configured command (managed snapshot, point-in-time marker) that reports unsupported until configured instead of silently succeeding.
+- **Busy wait**: The bounded retry (20 ms steps, about five seconds) a SQLite handle makes when another connection holds a lock, before reporting that the database is busy.
+- **Self-host resource gate**: The ADR-0004/0008 limits for the SQLite core (idle RSS, cold start, p95 query latency, one vCPU and 512 MB) that the storage benchmark must meet without relaxing.

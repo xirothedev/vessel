@@ -1,17 +1,17 @@
 namespace store
 
-priv fn sq_has_table(mut db: bsqlite.Database, name: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+priv fn sq_has_table(mut db: bsqlite.Database, name: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let rs = sq_query(mut db, "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?1", [vt(name)])?
     rs.len() > 0
 }
 
-priv fn sq_read_applied(mut db: bsqlite.Database) -> Vec<AppliedMigration> needs { std.sys.Fs } fails { StoreError } {
+priv fn sq_read_applied(mut db: bsqlite.Database) -> Vec<AppliedMigration> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     if !sq_has_table(mut db, "schema_migrations")? { return [] }
     let rs = sq_query(mut db, "SELECT version, name, checksum FROM schema_migrations ORDER BY version", [])?
     [AppliedMigration { version: cell_i64(rs, k, 0).to_u64(), name: cell_str(rs, k, 1), checksum: cell_str(rs, k, 2) } for k in 0..rs.len()]
 }
 
-pub fn sq_applied(cfg: SqliteConfig) -> Vec<AppliedMigration> needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_applied(cfg: SqliteConfig) -> Vec<AppliedMigration> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let exists = try { std.sys.Fs.exists(cfg.path)? } catch { _ => fail StoreError.Backend { detail: "cannot stat database path" } }
     if !exists { return [] }
     let db = sq_reader(cfg)?
@@ -21,7 +21,7 @@ pub fn sq_applied(cfg: SqliteConfig) -> Vec<AppliedMigration> needs { std.sys.Fs
 
 /// Pre-migration backup: checkpoint the WAL into the main file, then copy it next to the database.
 /// Restore validation and the full backup contract live in the backup module.
-priv fn sq_backup_before(mut db: bsqlite.Database, path: str, from: u64) -> str needs { std.sys.Fs } fails { StoreError } {
+priv fn sq_backup_before(mut db: bsqlite.Database, path: str, from: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     sq_exec(mut db, "PRAGMA wal_checkpoint(TRUNCATE)")?
     let target = "$path.pre-migrate-v$from.bak"
     let bytes = try { std.sys.Fs.read(path)? } catch { _ => fail StoreError.Backend { detail: "pre-migration backup read failed" } }
@@ -29,7 +29,7 @@ priv fn sq_backup_before(mut db: bsqlite.Database, path: str, from: u64) -> str 
     target
 }
 
-priv fn sq_apply_one(mut db: bsqlite.Database, m: Migration) needs { std.sys.Fs } fails { StoreError } {
+priv fn sq_apply_one(mut db: bsqlite.Database, m: Migration) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     sq_exec(mut db, "BEGIN IMMEDIATE")?
     for s in m.statements { sq_exec(mut db, s)? }
     let _ = sq_run(mut db, "INSERT INTO schema_migrations (version, name, checksum) VALUES (?1, ?2, ?3)", [vu(m.version), vt(m.name), vt(m.checksum())])?
@@ -59,7 +59,7 @@ pub fn sq_migrate(cfg: SqliteConfig, known: Vec<Migration>) -> MigrateReport nee
 
 /// Per-operation schema guard: the recorded version must equal this binary's. Full checksum
 /// validation runs in `sq_migrate`, which every process calls at startup.
-pub fn sq_require_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { StoreError } {
+pub fn sq_require_schema(mut db: bsqlite.Database) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     if !sq_has_table(mut db, "schema_migrations")? { fail StoreError.NotMigrated { needed: LATEST_MIGRATION, found: 0 } }
     let rs = sq_query(mut db, "SELECT max(version) FROM schema_migrations", [])?
     let found = cell_i64(rs, 0, 0).to_u64()
