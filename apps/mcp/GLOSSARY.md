@@ -32,17 +32,14 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Code-mode sandbox**: An isolated execution environment that runs allowlisted
   read-only code-mode method calls without filesystem, network, environment,
   shell, module-loading, or mutation access.
-- **Source-code tools**: Opt-in read-only Context7-compatible tools
-  `grep-code`, `glob-code`, `read-code`, `find-symbol`, and `diff-code` over
-  already-indexed source snapshots; `diff-code` requires the source-search pack.
-- **Tool exposure configuration**: Server-side per-credential MCP mode, tool
-  allowlist, experimental tool flags, and optional `all_experimental` flag,
-  constrained by tenant policy caps; MCP clients need no client-side flags.
-- **Indexed-only source access**: Source-code tools query active indexed
-  snapshots only; MCP never triggers ingestion or auto-indexing, and missing
-  snapshots return actionable `source_not_indexed`/`preparing` responses.
-- **Tool-disabled outcome**: Stable error returned for a disabled tool/method
-  in direct or code mode; it consumes no credits.
-- **Mode-specific response budget**: Versioned benchmarked limits for
-  direct-mode tool responses and code-mode method/output/call budgets, tuned
-  separately while sharing one schema source.
+- **Source-code tools**: Read-only Context7-compatible MCP tools for search,
+  globbing, reading, symbol lookup, and diffing indexed source snapshots.
+- **Tool exposure configuration**: Credential and tenant-policy metadata that
+  determines the effective MCP tool allowlist and experimental flags across
+  direct and code modes.
+- **Indexed-only source access**: The property that source-code tools operate
+  only on active indexed source snapshots and never trigger ingestion.
+- **Tool-disabled outcome**: Stable error outcome returned when a credential
+  calls a disabled tool or method.
+- **Mode-specific response budget**: Separate versioned response limits for
+  direct-mode tool responses and code-mode methods and output.

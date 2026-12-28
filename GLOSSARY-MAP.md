@@ -1,6 +1,6 @@
 # Glossary Map
 
-Vessel uses multiple bounded contexts. Read the glossary for each context that touches your task. System-wide decisions live in `docs/adr/`.
+Vessel uses multiple bounded contexts. Read the glossary for each context that touches your task. System-wide decisions live in `docs/adr/`. UI/UX design, tokens, icons, copy, and information architecture live in [DESIGN.md](./DESIGN.md).
 
 | Context                                  | Glossary                         | Context ADRs                   |
 | ---------------------------------------- | -------------------------------- | ------------------------------ |

@@ -177,7 +177,7 @@ capabilities.
 ### Docs app (`apps/docs`)
 
 - Separate hosted-only Next.js app using latest Fumadocs full structure/
-  features for all Vessel documentation, with `@perfect-docs` rules and all
+  features for all Vessel documentation, with `perfect-docs` rules and all
   Fumadocs search features enabled. API/MCP reference uses Fumadocs OpenAPI
   integration (Scalar only later if needed).
 - Provides HTML, Markdown output, `llms.txt`, and docs search API in v1; SEO/
@@ -191,7 +191,7 @@ Library public flow, public Tasklist, additional source connectors/onboarding
 flows, and documentation feedback are planned for v1.1. v1 keeps the admin IA
 above plus credential tool configuration under `/account`. Any write-capable
 MCP/admin parity would require a new ADR; MCP stays read-only, and pricing
-stays per ADR-0002/0008.
+stays per ADR-0002.
 
 ## Adopted UX principles
 
@@ -287,7 +287,7 @@ stays per ADR-0002/0008.
 - `apps/docs` adds Markdown, `llms.txt`, and docs search API; public library/
   version pages provide Markdown/content-negotiation representations with
   canonical HTML as primary. Performance targets and Lighthouse thresholds are
-  enforced in rendered-page QA.
+  enforced in CI and rendered-page QA.
 
 ## Verification and quality gates
 
@@ -301,6 +301,7 @@ stays per ADR-0002/0008.
   `next/dynamic` when not needed for first paint and verify LCP priority on
   above-the-fold media.
 - CI gates: `lint:icons`, `lint:tokens`, icon shared-key tests, typecheck/
-  lint/test, metadata/JSON-LD/sitemap checks, and docs build/OpenAPI-reference
-  drift checks. Check both 375px and desktop layouts for stack cards/drawers
-  and confirm no leaked secrets or raw private content in UI/errors.
+  lint/test, metadata/JSON-LD/sitemap checks, Lighthouse/Core Web Vitals
+  budgets, and docs build/OpenAPI-reference drift checks. Check both 375px and
+  desktop layouts for stack cards/drawers and confirm no leaked secrets or raw
+  private content in UI/errors.

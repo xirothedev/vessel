@@ -272,7 +272,7 @@ records the product/UI side:
   `resolve-library-id` and `query-docs` are always-on; Vessel's existing
   read-only tools are default-on and configurable; source-code tools are
   opt-in/experimental and off by default, with `diff-code` requiring the
-  source-search pack. Tenant policy caps (v1 runtime config via admin API/CLI,
+  source-code pack. Tenant policy caps (v1 runtime config via admin API/CLI,
   shown read-only in admin Settings) can disable experimental tools; the full
   Policies UI is v1.1. MCP clients need no flags or config changes.
 - Changes apply within about 60 seconds or on reconnect for remote Streamable
@@ -368,7 +368,7 @@ and to be citable by generative answer engines.
 Vessel v1 implements the tools and web/admin/docs surfaces above. Remaining
 Context7-like features are planned for **v1.1** as separately scoped
 implementation tickets, without weakening plan-only or MCP read-only
-boundaries. Pricing and plans remain governed by ADR-0002/ADR-0008.
+boundaries. Pricing and plans remain governed by [ADR-0002](0002-v1-cloud-subscription.md).
 
 | Context7-like area                                                                                                              | Vessel v1                                                      | Vessel v1.1 roadmap                                                                                 |
 | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -398,7 +398,7 @@ boundaries. Pricing and plans remain governed by ADR-0002/ADR-0008.
   sandbox/tool-config constants are benchmarked and versioned; tests must
   assert schema parity, allowlist filtering, tool-disabled errors, credit
   accounting, no MCP auto-index, and no client-flag dependency.
-- The first implementation wave adds `THIRD_PARTY_NOTICES.md`, per-app/package
+- This decision record adds `THIRD_PARTY_NOTICES.md`, per-app/package
   `AGENTS.md` files, research notes in `docs/research/`, glossary entries, and
   updated README/architecture maps. Rendered-page QA verifies responsive,
   accessibility, SEO/GEO metadata/JSON-LD, and performance targets at 375, 768,

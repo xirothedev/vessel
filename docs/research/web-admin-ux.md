@@ -71,7 +71,7 @@
 - Pricing observed: Free 1,000 calls/month (+20/day blocked); Pro $10/seat/month
   with 2,000 calls/seat, $5 per 1K excess, private repo parsing $5/1M tokens;
   Enterprise SSO/SOC-2/self-hosted. **Vessel pricing/plans are unchanged** and
-  remain governed by ADR-0002/ADR-0008.
+  remain governed by ADR-0002.
 
 ## What Vessel adopts in v1
 
@@ -116,9 +116,10 @@
   via CLI; no model/secret/apply/verify/rollback UI.
 - Connect: curl install + `vessel setup`; agent adapter checklist (Claude Code,
   Codex, OpenCode, Cursor, VS Code/Copilot, Antigravity CLI); stdio/hosted HTTP
-  config; credential create/revoke scoped per mode with secret shown once.
+  config and effective tool setup steps.
 - Account: plan/credits/usage ledger/invoices/PayPal links/top-up status;
-  credentials with tool allowlist/experimental switches server-side.
+  credential create/revoke scoped per mode with secret shown once, plus
+  server-side tool allowlist/experimental switches.
 - Sources: gated paid tenant private ingestion (submit/status/refresh); free tier
   cannot create private jobs.
 
@@ -209,7 +210,7 @@
 - **Plan apply/verify/rollback UI or BYOK key storage** — rejected.
 - **Self-service signup** — waitlist/manual onboarding in v1 (ADR-0002).
 - **Copying npmx.dev/JSR code** — UX references only.
-- **Pricing model changes** — none; ADR-0002/0008 remain authoritative.
+- **Pricing model changes** — none; ADR-0002 remains authoritative.
 
 ## Sources
 
