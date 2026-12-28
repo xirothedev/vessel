@@ -1,6 +1,6 @@
 # Vessel
 
-Vessel is a resource-light documentation, package-composition, and codemod context engine for AI agents. The core is written in Blood. The web and admin surfaces use Next.js 16 under Turborepo and Bun.
+Vessel is a resource-light documentation, package-composition, and upgrade-context engine for AI agents. The core is written in Blood. The web and admin surfaces use Next.js 16 under Turborepo and Bun.
 
 Read `GLOSSARY-MAP.md` before working in a context. Read `ARCHITECTURE.md` before changing or reviewing the system. Read `DESIGN.md` before working on `apps/web` or `apps/admin`. Read `docs/agents/domain.md`, `docs/agents/issue-tracker.md`, and `docs/agents/triage-labels.md` for repo conventions. Run `blood guide` or `blood guide std` when writing Blood.
 

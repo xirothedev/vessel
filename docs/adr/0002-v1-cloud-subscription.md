@@ -94,9 +94,11 @@ plan and credit entitlements rather than self-host license keys.
   Constants are versioned in code/config. Any change to a constant requires a
   CHANGELOG entry with its effective date and a constants-version bump.
 - Variable-size operations use fixed per-unit constants: crawl per page,
-  embedding per chunk, codemod per file, storage per MB-month, and
-  query/resolve/composition/upgrade methods per call. Exact constant values and
-  rounding rules are set with the benchmarked constants.
+  embedding per chunk, storage per MB-month, and
+  query/resolve/composition/upgrade-guide methods per call. Vessel v1 has no
+  codemod-execution or per-file apply unit per
+  [ADR-0007](0007-package-composition-upgrade-plan.md). Exact constant values
+  and rounding rules are set with the benchmarked constants.
 - In v1 credits are only consumed through the usage ledger; plan grants, trial
   starter credits, and top-up packs are recorded against the same ledger so
   entitlements stay reconstructable.
@@ -119,8 +121,8 @@ clients; the ledger records the mode used.
    charge credits.
 2. **Direct mode:** the surface exposes individual read-only tools,
    including Context7-compatible `resolve-library-id` and `query-docs` plus
-   Vessel-native documentation search, composition, upgrade guidance, and
-   dry-run planning tools.
+   Vessel-native documentation search, composition, upgrade guidance, and a
+   read-only deterministic plan preview.
    Ingestion is handled through the API, CLI, web, and admin surfaces, not
    MCP v1. Each billable call uses the same per-method constants as inside
    `execute`, with no sandbox base fee. Discovery-only operations such as

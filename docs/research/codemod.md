@@ -4,7 +4,7 @@
 - Date: 2026-12-26
 - Scope: Vessel v1 codemod package (`packages/codemod`), release-change extraction,
   compatibility modelling, composition-to-codemod suggestions, and Blood orchestration
-- Status: research complete; recommendation for decision ticket #13
+- Status: research complete; recommendation for decision ticket #13; execution, dry-run, apply, and codemod-engine recommendations superseded by [ADR-0007](../adr/0007-package-composition-upgrade-plan.md) (Vessel v1 is plan-only and executes no codemod engines, dry-run/apply/verify/rollback, or apply records)
 
 ## Executive recommendation
 

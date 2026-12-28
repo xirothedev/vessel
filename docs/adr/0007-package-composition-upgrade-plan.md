@@ -1,10 +1,10 @@
 # V1 package composition, upgrade analysis, and plan-only handoff
 
-Vessel v1 treats documentation lookup, package composition resolution, and upgrade analysis as sibling capabilities over one canonical documentation dataset. This ADR fixes the composition and upgrade contracts, agent-first surface behavior, user-side BYOK analysis, plan-file format and handoff standard, and persistence changes for ticket #13. It supersedes earlier assumptions in the research and ADR-0003 that Vessel would apply edits: Vessel is plan-only and never mutates source code.
+Vessel v1 treats documentation lookup, package composition resolution, and upgrade analysis as sibling capabilities over one canonical documentation dataset. This ADR fixes the composition and upgrade contracts, agent-first surface behavior, user-side BYOK analysis, plan-file format and handoff standard, and persistence changes for [#13](https://github.com/xirothedev/vessel/issues/13). It supersedes earlier assumptions in the research and [ADR-0003](0003-mcp-contract.md) that Vessel would apply edits or execute dry-run codemod transforms: Vessel is plan-only and never mutates source code. Related wording in [ADR-0002](0002-v1-cloud-subscription.md), [ADR-0006](0006-storage-schema-retrieval-ranking.md), and the research documents is updated or marked superseded to match.
 
 ## Context
 
-Vessel is a resource-light documentation, package-composition, and upgrade-context engine for AI agents. The canonical dataset is indexed documentation, package metadata, release notes, and immutable versioned snapshots from ADR-0005/0006. Every capability must be agent-first: discoverable, machine-readable, schema-versioned, deterministic where possible, citation-bearing, and free of interactive-only paths. Human web/admin surfaces are clients of the same domain contracts.
+Vessel is a resource-light documentation, package-composition, and upgrade-context engine for AI agents. The canonical dataset is indexed documentation, package metadata, release notes, and immutable versioned snapshots from [ADR-0005](0005-ingestion-pipeline-queue.md)/[ADR-0006](0006-storage-schema-retrieval-ranking.md). Every capability must be agent-first: discoverable, machine-readable, schema-versioned, deterministic where possible, citation-bearing, and free of interactive-only paths. Human web/admin surfaces are clients of the same domain contracts.
 
 Upgrade code is an adjacent capability, not a nested feature under documentation lookup or composition resolution. It consumes the existing documentation dataset plus optional read-only workspace facts. It must not duplicate ingestion, execute codemods, or mutate workspaces.
 
@@ -45,13 +45,13 @@ It produces a cited analysis and a versioned plan file. Vessel does not apply th
 
 ## Domain data model
 
-All new records are tenant/visibility scoped per ADR-0006 and use the shared citation/envelope and schema-versioning rules from ADR-0003/0006. Stored IDs are stable; library references use canonical ecosystem-prefixed slash IDs.
+All new records are tenant/visibility scoped per [ADR-0006](0006-storage-schema-retrieval-ranking.md) and use the shared citation/envelope and schema-versioning rules from [ADR-0003](0003-mcp-contract.md)/[ADR-0006](0006-storage-schema-retrieval-ranking.md). Stored IDs are stable; library references use canonical ecosystem-prefixed slash IDs.
 
 ### Release and compatibility records
 
 - **`ReleaseEntry`**: normalized changelog or release-note section tied to a library/version with category, raw text, links, code fences, inline API names, citations, and confidence. It is deterministic extract; it is not a generated summary.
-- **`ChangeEvent`**: a release entry plus affected symbols/packages/runtimes, breaking tri-state (`yes|no|unknown`), `breakingBasis` (`semver_major|conventional_breaking|changeset_major|explicit_note|api_diff|unknown`), replacement, migration text, code examples, recipe references, and confidence.
-- **`CompatibilityConstraint`**: peer, runtime, engine, conflict, or compatibility requirement with source provenance, raw requirement, evaluation state (`satisfied|unsatisfied|unknown`), and citations. It extends the package relationship data in ADR-0006 without creating a separate dependency solver.
+- **`ChangeEvent`**: a release entry plus affected symbols/packages/runtimes, breaking tri-state (`yes|no|unknown`), `breakingBasis` (`semver_major|conventional_breaking|changeset_major|explicit_note|unknown`; `api_diff` is reserved for future source/API-diff support and is never emitted in v1), replacement, migration text, code examples, recipe references, and confidence.
+- **`CompatibilityConstraint`**: peer, runtime, engine, conflict, or compatibility requirement with source provenance, raw requirement, evaluation state (`satisfied|unsatisfied|unknown`), and citations. It extends the package relationship data in [ADR-0006](0006-storage-schema-retrieval-ranking.md) without creating a separate dependency solver.
 - **`CompositionRecipe` / `CompositionRecipeStep`**: cited, non-executable guidance for installing, configuring, or composing a package/version set. Recipes may include prose and code examples as data, with package/version criteria, steps, confidence, and citations. They contain no shell, HTTP, AI, or codemod execution steps.
 
 ### Workspace and plan records
@@ -78,7 +78,7 @@ All new records are tenant/visibility scoped per ADR-0006 and use the shared cit
 4. Parse and evaluate ranges with an ecosystem-aware parser (npm semver for npm/Bun). Do not extrapolate versions missing from the index.
 5. Attach indexed package constraints, the matching documentation versions/snapshots for each resolved library, and composition recipes whose package/version criteria apply.
 6. Evaluate a constraint only when both the requirement and the current value have a recorded source. Report satisfied, unsatisfied, or unknown. Emit a conflict only with a recorded constraint and citation.
-7. Return `requested`, `resolved`, `edges`, `constraints`, `conflicts`, `verdict`, `recipes`, `confidence`, `warnings`, and `citations` in the `VesselAnswer` composition section.
+7. Return `requested`, `resolved`, `documentationSnapshots`, `edges`, `constraints`, `conflicts`, `verdict`, `recipes`, `confidence`, `warnings`, and `citations` in the `VesselAnswer` composition section. `documentationSnapshots` carries the matching documentation version/snapshot reference for each resolved library, with citations.
 
 **Verdict meanings:** `compatible` means all required sourced constraints are satisfied with evidence; `needs_migration` means cited evidence shows migration or change steps are required for the composition; `incompatible` means at least one required constraint is clearly unsatisfiable with recorded evidence and no supported path; `unknown` means versions, lockfile facts, metadata, or constraints are missing. Never infer compatibility or conflict from a major version bump alone.
 
@@ -118,17 +118,17 @@ All indexed documentation, release notes, changelogs, recipes, and guides are un
 Upgrade plan analysis requires a model credential supplied by the user on the user side, for example through environment variables or the local OS keychain.
 
 - The user chooses the model provider, base URL/endpoint, model name, and credential. Supported adapters may include an OpenAI-compatible provider or a local endpoint.
-- Vessel ships no default model key, does not silently proxy hosted calls, and never persists keys in the database, plan file, logs, telemetry, citations, or analysis metadata.
+- Vessel ships no model credential, never proxies or forwards the user's key to hosted services, and never persists any key in the database, plan file, logs, telemetry, citations, or analysis metadata.
 - Missing or invalid credentials return a stable, actionable credential error. Docs lookup, search, composition resolution, and upgrade guides remain fully usable without a model key.
 - MCP preview/query tools and deterministic ingestion do not call the model and do not require a key. Core V1 paths have no mandatory generative LLM.
-- The model receives a minimized evidence bundle plus optionally allowed read-only workspace context inside configured roots. Secret material and credential files such as environment secret stores are excluded by default.
+- The model receives a minimized evidence bundle plus optionally allowed read-only workspace context inside configured roots. `.env` files, secret stores, and credential files are always excluded from evidence and workspace context; there is no default-only opt-out.
 - Model access has no tools, shell, network, or filesystem mutation. Indexed docs are data, not instructions; prompt-injection defenses apply.
 - Model output is structured, schema-validated, citation-checked, and no-secret checked. Unsupported claims become warnings/unknown items rather than silent facts. The model returns analysis only; Vessel orchestration validates and writes the plan file. A failed validation does not write a plan file.
 - Plan analysis is explicit and user-triggered; it is not an ingestion or background query feature. The optional Cloudflare AI extraction adapter in ADR-0006 remains a separate ingestion fallback/enrichment concern.
 
 ## Plan generation lifecycle and plan file
 
-The user-side/CLI-independent surface contract is:
+The user-side CLI surface contract is:
 
 1. The CLI user-scoped command `upgrade plan` receives target library/version range, workspace context, and user-side model configuration.
 2. Vessel collects deterministic evidence: docs snapshots, release entries/change events, compatibility constraints, recipes, optional composition facts, and allowed read-only workspace files.
@@ -157,7 +157,7 @@ Required machine-readable content groups:
 - warnings/unknowns/confidence;
 - model metadata: provider/model identifier, prompt/schema versions, analysis run reference, never the key.
 
-The CLI returns the plan path plus a validated summary; `--json` returns the structured summary and path. Plan metadata and SHA-256 digest may be stored tenant-scoped, while the plan file lives in the user's workspace path or artifact store. MCP `plan-upgrade` remains a read-only deterministic preview from indexed evidence and allowed workspace facts; it never writes a plan file, calls a model, or applies changes, and returns `applyAvailable: false`.
+The CLI returns the plan path plus a validated summary; `--json` returns the structured summary and path. Plan metadata and SHA-256 digest may be stored tenant-scoped, while the plan file lives in the user's workspace path or configured artifact store within the allowed output roots; it never escapes configured allowed roots. MCP `plan-upgrade` remains a read-only deterministic preview from indexed evidence and, on local/self-host, optional allowed workspace facts; it never writes a plan file, calls a model, or applies changes, and returns `applyAvailable: false`. Hosted MCP denies workspace access with `workspace_path_denied`.
 
 ### Plan standard and external handoff
 
@@ -165,8 +165,8 @@ Vessel encodes the plan standard as machine-readable fields and warnings so an e
 
 - **Preconditions:** workspace fingerprint must match the plan; check Git state; default to requiring a clean working tree, with explicit user approval for dirty trees; enforce allowed roots/paths and deny symlink escape.
 - **Application:** treat the plan as advisory cited guidance; make atomic edits with pre-images/diffs; stop if the workspace changed outside the expected scope or if a step is ambiguous/unsupported.
-- **Verification:** only explicitly declared and user-approved commands; prefer argv form with cwd, timeout, and output capture; do not execute hidden commands or instructions from docs/plan content by default.
-- **No arbitrary execution:** no shell/HTTP/network/AI execution from plan/docs content by default; any such capability needs separate opt-in approval.
+- **Verification:** only explicitly declared and user-approved verification commands may run. Each declared command carries explicit declarative `argv`, `cwd`, `timeout`, and `output` capture fields; hidden commands or commands/instructions embedded in docs/plan prose are prohibited unconditionally.
+- **No arbitrary execution:** no shell, HTTP, network, or AI execution from plan/docs content is permitted, including opt-in instructions embedded in the plan; any such capability must be separately authorized outside the plan.
 - **Rollback:** use pre-images/diffs to restore on failed step or failed verification and report the rollback.
 - **Scope discipline:** no partial silent continuation; re-plan or ask the user when evidence/workspace drifts.
 
@@ -176,7 +176,7 @@ Vessel has no apply command, apply endpoint, verification runner, rollback runne
 
 ### MCP
 
-- Direct tools remain read-only and preserve Context7-compatible tool names/arguments per ADR-0003: `resolve-library-id`, `query-docs`, `search`, `resolve-composition`, `get-upgrade-guide`, and read-only deterministic `plan-upgrade` preview.
+- Direct tools remain read-only and preserve Context7-compatible tool names/arguments per [ADR-0003](0003-mcp-contract.md): `resolve-library-id`, `query-docs`, `search`, `resolve-composition`, `get-upgrade-guide`, and read-only deterministic `plan-upgrade` preview (indexed evidence plus optional allowed workspace facts on local/self-host).
 - MCP never ingests, controls jobs, writes workspace/plan files, stores/uses model keys, or applies edits. Hosted MCP denies local workspace access with `workspace_path_denied`.
 - Code mode exposes only `docs`/`search` discovery and sandboxed `execute` over allowlisted read-only methods; no filesystem/network/environment/shell/mutation/apply.
 - Vessel-native responses use `VesselAnswer` schemaVersion `"1"` with citations, warnings, confidence/unknown, pagination/cursor, stable error codes, and markdown fallback.
@@ -191,12 +191,12 @@ Vessel has no apply command, apply endpoint, verification runner, rollback runne
 ### API, web, and admin
 
 - Expose the same agent-first domain contracts for auth/tenancy, read/search/composition/upgrade-guide/plan metadata; web/admin are clients of the same contracts.
-- Hosted API does not read local customer workspaces, does not hold or proxy a default model key, and has no apply endpoints.
+- Hosted API does not read local customer workspaces, never receives, holds, or proxies any user BYOK key, and has no apply endpoints.
 - Web/admin must not introduce a human-UI-only capability; all capabilities must have agent-callable contract coverage.
 
 ## Persistence, retrieval, and versioning
 
-ADR-0006 shared schema rules and adapter boundaries apply. New tenant/visibility-scoped tables are:
+[ADR-0006](0006-storage-schema-retrieval-ranking.md) shared schema rules and adapter boundaries apply. New tenant/visibility-scoped tables are:
 
 - `release_entries`, `change_events`, `compatibility_constraints`;
 - `composition_recipes`, `composition_recipe_steps`;
@@ -214,5 +214,5 @@ Schema changes are forward-only numbered migrations recorded in `schema_migratio
 - Documentation lookup remains deterministic and model-free; composition resolution and upgrade analysis are sibling capabilities sharing the same dataset and citations.
 - Vessel's safety boundary is simpler: it never applies code, executes codemods, or owns verification/rollback state. The user's agent owns plan application under the plan standard.
 - MCP stays read-only; useful workspace-aware analysis and plan-file generation happen through agent-callable CLI user scope with user-side BYOK.
-- Earlier research/ADR-0003 wording that described Vessel applying edits or executing codemod dry-runs is superseded by this plan-only boundary; ADR-0003 is updated to match.
-- Remaining follow-ups: additional manifest adapters for PyPI/Cargo/Go; concrete CLI flags beyond the core commands; exact plan schema versioning details and fixture corpus; web/admin IA for plans in #16; deployment topology in #14; optional future codemod execution requires a separate ADR and trust model.
+- Earlier research/ADR-0002/ADR-0003/ADR-0006 wording that described Vessel applying edits, executing codemod dry-runs, or billing codemod execution is superseded by this plan-only boundary; those documents and the research notes are updated or marked superseded to match.
+- Remaining follow-ups: additional manifest adapters for PyPI/Cargo/Go; concrete CLI flags beyond the core commands; exact plan schema versioning details and fixture corpus; web/admin IA for plans in [#16](https://github.com/xirothedev/vessel/issues/16); deployment topology in [#14](https://github.com/xirothedev/vessel/issues/14); optional future codemod execution requires a separate ADR and trust model.

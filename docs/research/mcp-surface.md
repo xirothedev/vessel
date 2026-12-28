@@ -3,7 +3,7 @@
 - Ticket: [#7](https://github.com/xirothedev/vessel/issues/7)
 - Date: 2026-12-26
 - Scope: Vessel v1 MCP tool surface, Context7 compatibility, single-tool search and code-mode patterns, and response shapes for package docs, package composition, and codemod guidance
-- Status: research complete; input to contract decision [#10](https://github.com/xirothedev/vessel/issues/10)
+- Status: research complete; input to contract decision [#10](https://github.com/xirothedev/vessel/issues/10); dry-run/apply/workspace-diff and `includeDiff` recommendations superseded by [ADR-0003](../adr/0003-mcp-contract.md) and [ADR-0007](../adr/0007-package-composition-upgrade-plan.md) (MCP v1 is a read-only deterministic preview that never dry-runs, applies, writes plans, or calls models)
 
 ## Executive recommendation
 
@@ -21,7 +21,7 @@ Recommended v1 surface:
 | Stable       | `search`              | One-shot single-tool aggregator returning the unified envelope |
 | Stable       | `resolve-composition` | Package versions, edges, constraints, conflicts, recipes       |
 | Stable       | `get-upgrade-guide`   | Context7-compatible name and arguments; cited upgrade guidance |
-| Stable       | `plan-upgrade`        | Read-only workspace dry-run plan; never applies edits          |
+| Stable       | `plan-upgrade`        | Read-only deterministic upgrade-plan preview; never applies    |
 | Experimental | `code`                | Cloudflare-style code-mode wrapper over allowlisted methods    |
 
 Key decisions:
@@ -40,9 +40,11 @@ Key decisions:
    Context7-compatible tools, keep the familiar single markdown block and test
    structured-content additions against target clients before advertising an
    output schema.
-5. Make `plan-upgrade` read-only and dry-run only. Do not expose apply/write
-   operations through MCP v1; apply belongs to the CLI/API with explicit
-   approval, clean-Git checks, verification, and rollback.
+5. Make `plan-upgrade` read-only and deterministic preview only. Do not
+   expose apply/write operations through MCP v1; Vessel has no apply path at
+   all per ADR-0007 — the user's external agent applies plan files under the
+   plan standard with explicit approval, clean-Git checks, verification, and
+   rollback.
 6. Ship `code` only behind a flag/experimental label until a sandbox satisfies
    the resource gates and security constraints. It must allowlist Vessel
    methods, deny arbitrary filesystem/network access, enforce time and output
@@ -792,10 +794,11 @@ Response fields in `upgrades`:
 - Preserve tri-state breaking evidence and confidence; do not mark a change
   breaking only from a major version bump when note evidence is missing.
 
-#### `plan-upgrade` (Vessel-native, read-only dry-run)
+#### `plan-upgrade` (Vessel-native, read-only deterministic preview)
 
-Purpose: instantiate a playbook against a concrete workspace/composition and
-return a plan and optional overlay diff. Never apply edits through MCP v1.
+Purpose: return a deterministic preview from indexed evidence and optional
+local allowed workspace facts. Never writes files, calls a model, or applies
+edits through MCP v1.
 
 Arguments:
 
@@ -809,8 +812,7 @@ Arguments:
     "manifestPaths": ["package.json"],
     "lockfilePaths": ["bun.lock"]
   },
-  "languages": ["typescript"],
-  "includeDiff": true
+  "languages": ["typescript"]
 }
 ```
 

@@ -31,14 +31,14 @@ behavior and the two-mode requirement come from
 
 Direct mode exposes individual read-only tools:
 
-| Tool                  | Required arguments                      | Optional arguments                                                   | Role                                                                                              |
-| --------------------- | --------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `resolve-library-id`  | `query`, `libraryName`                  | `version`, `ecosystem`                                               | Context7-compatible library resolution with slash IDs and candidates                              |
-| `query-docs`          | `libraryId`, `query`                    | `version`, `language`, `cursor`                                      | Context7-compatible cited documentation snippets                                                  |
-| `search`              | `query`                                 | `libraries`, `version`, `language`, `workspace`, `include`, `cursor` | Stable one-shot aggregator returning `VesselAnswer`                                               |
-| `resolve-composition` | `packages` or `workspace`               | `query`, `ecosystem`, `language`, `include`                          | Package version/edge/constraint/conflict/recipe resolution                                        |
-| `get-upgrade-guide`   | `libraryId`, `fromVersion`              | `toVersion`, `page`, `language`                                      | Cited generic upgrade guidance and change events                                                  |
-| `plan-upgrade`        | `libraryId`, `fromVersion`, `workspace` | `toVersion`, `languages`                                             | Read-only deterministic upgrade-plan preview; never writes files, calls a model, or applies edits |
+| Tool                  | Required arguments         | Optional arguments                                                   | Role                                                                                                                                                                                                                          |
+| --------------------- | -------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `resolve-library-id`  | `query`, `libraryName`     | `version`, `ecosystem`                                               | Context7-compatible library resolution with slash IDs and candidates                                                                                                                                                          |
+| `query-docs`          | `libraryId`, `query`       | `version`, `language`, `cursor`                                      | Context7-compatible cited documentation snippets                                                                                                                                                                              |
+| `search`              | `query`                    | `libraries`, `version`, `language`, `workspace`, `include`, `cursor` | Stable one-shot aggregator returning `VesselAnswer`                                                                                                                                                                           |
+| `resolve-composition` | `packages` or `workspace`  | `query`, `ecosystem`, `language`, `include`                          | Package version/edge/constraint/conflict/recipe resolution                                                                                                                                                                    |
+| `get-upgrade-guide`   | `libraryId`, `fromVersion` | `toVersion`, `page`, `language`                                      | Cited generic upgrade guidance and change events                                                                                                                                                                              |
+| `plan-upgrade`        | `libraryId`, `fromVersion` | `toVersion`, `languages`, `workspace`                                | Read-only deterministic upgrade-plan preview from indexed evidence plus optional local workspace facts; never writes files, calls a model, or applies edits. Hosted MCP denies workspace access with `workspace_path_denied`. |
 
 - Context7-compatible tools preserve the exact Context7 tool names and
   canonical argument names, plus this normative alias map:
@@ -46,7 +46,7 @@ Direct mode exposes individual read-only tools:
   - `query-docs`: `context7CompatibleLibraryID`, `libraryID`, and
     `libraryName` normalize to `libraryId`; `userQuery` and `question`
     normalize to `query`.
-    Normalized arguments are echoed in structured output where practical.
+- Normalized arguments are echoed in structured output where practical.
 - Optional `cursor` on `query-docs` is a Vessel extension outside the
   Context7 default path; when a truncated response returns a cursor, callers
   pass it back to continue.
@@ -214,7 +214,7 @@ runtime meets them, the contract must return to the user before changing.
 - Ranking/confidence thresholds and storage schema stay with
   [#12](https://github.com/xirothedev/vessel/issues/12); ingestion pipeline and
   queue semantics stay with [#11](https://github.com/xirothedev/vessel/issues/11);
-  composition/codemod content stays with
+  composition/upgrade-plan content stays with
   [#13](https://github.com/xirothedev/vessel/issues/13); sandbox runtime and
   deployment topology stay with [#14](https://github.com/xirothedev/vessel/issues/14);
   web/admin IA stays with [#16](https://github.com/xirothedev/vessel/issues/16).

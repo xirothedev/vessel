@@ -1,6 +1,6 @@
 # Vessel
 
-Vessel is a fast, resource-light documentation, package-composition, and codemod context engine for AI agents. The core is written in [Blood](https://github.com/anomalyco/blood); the user and admin surfaces use Next.js 16 with Turborepo and Bun.
+Vessel is a fast, resource-light documentation, package-composition, and upgrade-context engine for AI agents. The core is written in [Blood](https://github.com/anomalyco/blood); the user and admin surfaces use Next.js 16 with Turborepo and Bun.
 
 ## Repository layout
 
