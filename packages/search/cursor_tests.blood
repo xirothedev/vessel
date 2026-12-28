@@ -1,0 +1,28 @@
+namespace search
+
+priv fn cur() -> Cursor {
+    Cursor { offset: 20, scope: "t:a", query_fp: "fp1" }
+}
+
+priv fn exp(scope: str, fp: str) -> Cursor {
+    Cursor { offset: 0, scope: scope.clone(), query_fp: fp.clone() }
+}
+
+test "cursor round trips" {
+    let t = encode_cursor(cur(), "k")
+    assert decode_cursor(t, "k", exp("t:a", "fp1"))? == cur()
+}
+
+test "tampered or foreign cursors are rejected" {
+    let t = encode_cursor(cur(), "k")
+    assert (try decode_cursor(t, "other-key", exp("t:a", "fp1"))).is_err()
+    assert (try decode_cursor(t, "k", exp("t:b", "fp1"))).is_err()
+    assert (try decode_cursor(t, "k", exp("t:a", "fp2"))).is_err()
+    let forged = encode_cursor(Cursor { offset: 99, scope: "t:a", query_fp: "fp1" }, "k")
+    let parts = t.split(".")
+    let fparts = forged.split(".")
+    let spliced = "${parts[0]}.${fparts[1]}.${parts[2]}"
+    assert (try decode_cursor(spliced, "k", exp("t:a", "fp1"))).is_err()
+    assert (try decode_cursor("garbage", "k", exp("t:a", "fp1"))).is_err()
+    assert (try decode_cursor("v1.zz.00", "k", exp("t:a", "fp1"))).is_err()
+}

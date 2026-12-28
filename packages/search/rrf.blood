@@ -1,0 +1,55 @@
+namespace search
+
+/// Ranked ids from the vector index, tagged with the embedding model revision that produced them.
+pub struct VectorList {
+    pub model_revision: str
+    pub ids: Vec<str>
+}
+
+pub struct Fused {
+    pub ids: Vec<str>
+    pub used_vectors: bool
+    /// Vectors were dropped because their model revision is not the current one.
+    pub dropped_stale: bool
+}
+
+priv struct Row {
+    id: str
+    score: u64
+    lex_rank: u64
+}
+
+priv fn by_row(a: Row, b: Row) -> Ordering {
+    if a.score != b.score { return if a.score > b.score { Ordering.Less } else { Ordering.Greater } }
+    if a.lex_rank != b.lex_rank { return if a.lex_rank < b.lex_rank { Ordering.Less } else { Ordering.Greater } }
+    if a.id < b.id { Ordering.Less } else if a.id > b.id { Ordering.Greater } else { Ordering.Equal }
+}
+
+priv fn add(mut rows: Vec<Row>, id: str, rank: u64, lexical: bool) {
+    let part = 1_000_000_000 / (core.RRF_K + rank)
+    for i in 0..rows.len() {
+        if rows[i].id == id {
+            rows[i].score += part
+            if lexical { rows[i].lex_rank = rank }
+            return
+        }
+    }
+    rows.push(Row { id: id.clone(), score: part, lex_rank: if lexical { rank } else { std.u64.MAX } })
+}
+
+/// Reciprocal rank fusion with k = 60. Ties go to the lexical ranking. With no vector list, or a
+/// list from a stale model revision, the lexical (BM25) order is returned unchanged.
+pub fn fuse(lexical: Vec<str>, vector: Option<VectorList>, current_revision: str) -> Fused {
+    let usable = match vector.clone() {
+        .Some(v) => v.model_revision == current_revision
+        .None => false
+    }
+    let stale = vector.is_some() && !usable
+    if !usable { return Fused { ids: lexical.clone(), used_vectors: false, dropped_stale: stale } }
+    let rows: Vec<Row> = []
+    for i in 0..lexical.len() { add(mut rows, lexical[i].clone(), i + 1, true) }
+    let vl = vector ?? VectorList { model_revision: "", ids: [] }
+    for i in 0..vl.ids.len() { add(mut rows, vl.ids[i].clone(), i + 1, false) }
+    rows.sort_by { a, b => by_row(a, b) }
+    Fused { ids: [r.id.clone() for r in rows], used_vectors: true, dropped_stale: false }
+}

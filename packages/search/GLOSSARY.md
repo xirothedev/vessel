@@ -10,3 +10,7 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Cache adapter**: A replaceable derived, non-authoritative cache with tenant/snapshot invalidation, bounded size/TTL, metrics, and database fallback.
 - **Reciprocal Rank Fusion (RRF)**: A rank-fusion method combining lexical and optional vector rankings without cross-score calibration.
 - **Resolution confidence**: The versioned threshold/margin policy deciding whether exact or fuzzy library matches auto-resolve or return candidates.
+
+- **Candidate pool**: The fixed-size set of top lexical hits (50) that final ranking and optional fusion reorder before the top results are returned.
+- **Opaque cursor**: A signed pagination token bound to one tenant scope and one query, rejected when altered or reused elsewhere.
+- **Scope key (cache)**: See core; every cache key starts with it so invalidation by tenant is a prefix match.

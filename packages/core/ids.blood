@@ -1,0 +1,58 @@
+namespace core
+
+/// A canonical library identity `/owner/name`, optionally ecosystem-prefixed (`npm:/owner/name`).
+@derive(Eq)
+pub struct CanonicalId {
+    pub ecosystem: str
+    pub owner: str
+    pub name: str
+}
+
+priv fn segment_ok(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '@'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Parse `/owner/name` or `ecosystem:/owner/name`.
+pub fn parse_canonical_id(input: str) -> CanonicalId fails { CoreError } {
+    let rest = input.clone()
+    let eco = ""
+    if input.contains(":") {
+        let at = input.find(":") catch { NotFound => fail CoreError.InvalidId { input: input.clone() } }
+        eco = input[0..at].clone()
+        rest = input[at + 1..input.len()].clone()
+        if !segment_ok(eco) { fail CoreError.InvalidId { input: input.clone() } }
+    }
+    if !rest.starts_with("/") { fail CoreError.InvalidId { input: input.clone() } }
+    let parts = rest[1..rest.len()].clone().split("/")
+    if parts.len() != 2 { fail CoreError.InvalidId { input: input.clone() } }
+    if !segment_ok(parts[0]) || !segment_ok(parts[1]) { fail CoreError.InvalidId { input: input.clone() } }
+    CanonicalId { ecosystem: eco, owner: parts[0].clone(), name: parts[1].clone() }
+}
+
+/// Format an identity; lowercases owner and name.
+pub fn CanonicalId.format(id: CanonicalId) -> str {
+    let base = "/${id.owner.lower()}/${id.name.lower()}"
+    if id.ecosystem.is_empty() { base } else { "${id.ecosystem}:$base" }
+}
+
+test "parse and format canonical ids" {
+    let id = parse_canonical_id("/Vercel/Next.js")?
+    assert id.owner == "Vercel"
+    assert id.format() == "/vercel/next.js"
+    let e = parse_canonical_id("npm:/facebook/react")?
+    assert e.ecosystem == "npm"
+    assert e.format() == "npm:/facebook/react"
+}
+
+test "malformed canonical ids are rejected" {
+    assert (try parse_canonical_id("react")).is_err()
+    assert (try parse_canonical_id("/a")).is_err()
+    assert (try parse_canonical_id("/a/b/c")).is_err()
+    assert (try parse_canonical_id("/a b/c")).is_err()
+    assert (try parse_canonical_id("")).is_err()
+}

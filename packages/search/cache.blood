@@ -1,0 +1,66 @@
+namespace search
+
+/// Outcome of a cache read. `Error` makes callers fall back to the database.
+pub enum CacheGet {
+    Hit(str)
+    Miss
+    Error
+}
+
+/// Counters every cache adapter reports.
+@derive(Copy, Eq)
+pub struct CacheStats {
+    pub hits: u64
+    pub misses: u64
+    pub evictions: u64
+    pub errors: u64
+    pub entries: u64
+    pub bytes: u64
+}
+
+/// Pluggable cache contract (Blood LRU, Redis/Valkey, Postgres-backed). Time is passed in as `now`
+/// (seconds) so behavior is deterministic. Keys come from `cache_key` and always start with the scope key.
+pub trait CacheAdapter {
+    fn get(mut c: Self, key: str, now: u64) -> CacheGet;
+    /// Store a value for `ttl` seconds. Returns false when the adapter could not store it.
+    fn set(mut c: Self, key: str, value: str, ttl: u64, now: u64) -> bool;
+    fn delete(mut c: Self, key: str) -> bool;
+    /// Remove every key that starts with `prefix` and contains `needle` ("" matches all). Returns the count.
+    fn invalidate(mut c: Self, prefix: str, needle: str) -> u64;
+    fn stats(c: Self) -> CacheStats;
+}
+
+/// Everything a cached search result depends on (ADR-0006).
+pub fn cache_key(scope: core.TenantScope, query: str, filter: SearchFilter, snapshot_ids: Vec<str>, permission: str) -> str {
+    let snaps = std.text.join(snapshot_ids, ",")
+    let parts: Vec<str> = [
+        normalize_query(query),
+        filter_key(filter),
+        "snap:$snaps",
+        "rank:${core.RANKING_VERSION}",
+        "search:${core.SEARCH_VERSION}",
+        "schema:${core.SCHEMA_VERSION}",
+        "chunker:${core.CHUNKER_VERSION}",
+        "perm:$permission",
+    ]
+    core.scoped_key(scope, parts)
+}
+
+/// Prefix matching every key of one tenant scope.
+pub fn scope_prefix(scope: core.TenantScope) -> str {
+    "${scope.key()}|"
+}
+
+/// Read through the cache. A miss or cache error runs `load` (the database path) and stores the
+/// result; a store failure is ignored because the cache is never the source of truth.
+pub fn cached_or_load<C: CacheAdapter>(mut c: C, key: str, ttl: u64, now: u64, load: () -> str) -> str {
+    match c.get(key.clone(), now) {
+        CacheGet.Hit(v) => v
+        CacheGet.Miss => {
+            let v = load()
+            c.set(key.clone(), v.clone(), ttl, now)
+            v
+        }
+        CacheGet.Error => load()
+    }
+}

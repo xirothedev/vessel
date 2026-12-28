@@ -1,0 +1,49 @@
+namespace ingest
+
+test "code chunks split at declarations with leading comments" {
+    let src = "// header\n\n/// adds\npub fn add() {\n  1\n}\n\npub struct P {\n}\n"
+    let cs = chunk_code("src/a.blood", src)
+    assert cs.len() == 3
+    assert cs[0].symbol == ""
+    assert cs[1].symbol == "add"
+    assert cs[1].start_line == 3
+    assert cs[1].text.starts_with("/// adds")
+    assert cs[2].symbol == "P"
+    assert cs[2].language == "blood"
+    assert cs[2].end_line == 9
+}
+
+test "export and async modifiers are skipped" {
+    let cs = chunk_code("a.ts", "export async function load() {\n}\nexport class Box {\n}\n")
+    assert cs.len() == 2
+    assert cs[0].symbol == "load"
+    assert cs[1].symbol == "Box"
+    assert cs[0].language == "typescript"
+}
+
+test "declaration-free files fall back to size splits without gaps" {
+    let src = ""
+    for i in 0..400 { src.push("line of plain text number $i here\n") }
+    let cs = chunk_code("notes.txt", src)
+    assert cs.len() > 2
+    let pos: u64 = 0
+    for c in cs {
+        assert c.tokens <= core.CHUNK_MAX_TOKENS
+        assert c.start == pos
+        pos = c.end
+    }
+    assert pos == src.len()
+}
+
+test "code chunking is deterministic" {
+    let src = "fn a() {\n}\nfn b() {\n}\n"
+    let x = chunk_code("a.rs", src)
+    let y = chunk_code("a.rs", src)
+    assert x.len() == y.len()
+    assert x[1].hash == y[1].hash
+    assert x[0].hash != x[1].hash
+}
+
+test "empty source yields no chunks" {
+    assert chunk_code("a.rs", "").len() == 0
+}

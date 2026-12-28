@@ -1,0 +1,78 @@
+namespace ingest
+
+priv fn para(word: str, n: u64) -> str {
+    let s = ""
+    for i in 0..n {
+        s.push(word)
+        s.push(" ")
+    }
+    s.push("\n\n")
+    s
+}
+
+test "markdown chunks keep heading paths and offsets" {
+    let src = "# Guide\nintro\n\n## Install\nrun it\n\n## Use\nuse it\n"
+    let cs = chunk_markdown(src)
+    assert cs.len() == 3
+    assert cs[0].section_path == "Guide"
+    assert cs[1].section_path == "Guide > Install"
+    assert cs[2].section_path == "Guide > Use"
+    assert cs[1].start == 15
+    assert src[cs[1].start..cs[1].end].clone() == cs[1].text
+    assert cs[2].ordinal == 2
+}
+
+test "chunking is deterministic" {
+    let src = "# A\n${para("word", 400)}## B\n${para("tok", 300)}"
+    let a = chunk_markdown(src)
+    let b = chunk_markdown(src)
+    assert a.len() == b.len()
+    for i in 0..a.len() {
+        assert a[i].hash == b[i].hash
+        assert a[i].start == b[i].start
+    }
+}
+
+test "oversized sections split under the ceiling with no overlap and full coverage" {
+    let body = para("lorem ipsum dolor", 120)
+    let src = "# Big\n${body}${body}${body}${body}"
+    let cs = chunk_markdown(src)
+    assert cs.len() > 2
+    let pos: u64 = 0
+    for c in cs {
+        assert c.tokens <= core.CHUNK_MAX_TOKENS
+        assert c.start == pos
+        pos = c.end
+        assert c.heading_path[0] == "Big"
+    }
+    assert pos == src.len()
+}
+
+test "a single huge paragraph falls back to line and char splits" {
+    let src = "# H\n${para("x", 3000)}"
+    let cs = chunk_markdown(src)
+    assert cs.len() > 2
+    for c in cs { assert c.tokens <= core.CHUNK_MAX_TOKENS }
+}
+
+test "headings inside fenced code are ignored" {
+    let src = "# Top\n```\n# not a heading\n```\ntext\n"
+    let cs = chunk_markdown(src)
+    assert cs.len() == 1
+    assert cs[0].section_path == "Top"
+}
+
+test "preamble before the first heading has an empty path" {
+    let cs = chunk_markdown("hello\n\n# T\nbody\n")
+    assert cs.len() == 2
+    assert cs[0].heading_path.len() == 0
+    assert cs[1].section_path == "T"
+}
+
+test "identical text yields identical hash" {
+    let a = chunk_markdown("# A\nsame\n")
+    let b = chunk_markdown("# A\nsame\n")
+    assert a[0].hash == b[0].hash
+    let c = chunk_markdown("# A\nother\n")
+    assert a[0].hash != c[0].hash
+}

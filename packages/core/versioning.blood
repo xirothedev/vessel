@@ -1,0 +1,101 @@
+namespace core
+
+/// Where a release date came from. Deterministic sources outrank crawl-derived ones; never an LLM.
+@derive(Copy, Eq)
+pub enum DateSource {
+    Registry
+    GitTag
+    OpenApi
+    DocsMetadata
+    Crawl
+    Sitemap
+    HttpHeader
+    Mtime
+}
+
+/// Precedence rank: lower wins.
+pub fn DateSource.rank(s: DateSource) -> u64 {
+    match s {
+        DateSource.Registry => 0
+        DateSource.GitTag => 1
+        DateSource.OpenApi => 2
+        DateSource.DocsMetadata => 3
+        DateSource.Crawl => 4
+        DateSource.Sitemap => 5
+        DateSource.HttpHeader => 6
+        DateSource.Mtime => 7
+    }
+}
+
+/// True for registry/Git/OpenAPI/docs metadata dates.
+pub fn DateSource.is_deterministic(s: DateSource) -> bool {
+    s.rank() < 4
+}
+
+/// A release date (unix seconds) with its provenance.
+@derive(Copy, Eq)
+pub struct DateCandidate {
+    pub source: DateSource
+    pub at: u64
+}
+
+/// Choose the release date: best source rank, then the earliest timestamp. Empty input yields `.None`.
+pub fn pick_release_date(cands: Vec<DateCandidate>) -> Option<DateCandidate> {
+    let best: Option<DateCandidate> = .None
+    for c in cands {
+        let take = match best {
+            .None => true
+            .Some(b) => c.source.rank() < b.source.rank() || (c.source.rank() == b.source.rank() && c.at < b.at)
+        }
+        if take { best = .Some(c) }
+    }
+    best
+}
+
+/// Normalize a version label: trim, drop a leading `v`/`V` before a digit, drop a `+build` suffix, lowercase.
+pub fn normalize_version(v: str) -> str {
+    let t = v.trim().lower()
+    if t.len() > 1 && t.starts_with("v") && t.byte(1) >= '0' && t.byte(1) <= '9' {
+        t = t[1..t.len()].clone()
+    }
+    if t.contains("+") {
+        let at = t.find("+") ?? t.len()
+        t = t[0..at].clone()
+    }
+    t
+}
+
+test "deterministic sources beat crawl time" {
+    let c: Vec<DateCandidate> = [
+        DateCandidate { source: DateSource.Mtime, at: 10 },
+        DateCandidate { source: DateSource.Crawl, at: 20 },
+        DateCandidate { source: DateSource.Registry, at: 900 },
+        DateCandidate { source: DateSource.Sitemap, at: 5 },
+    ]
+    let p = pick_release_date(c) ?? DateCandidate { source: DateSource.Mtime, at: 0 }
+    assert p.source == DateSource.Registry
+    assert p.at == 900
+    assert p.source.is_deterministic()
+    assert !DateSource.HttpHeader.is_deterministic()
+}
+
+test "git beats openapi beats docs and ties pick earliest" {
+    let a: Vec<DateCandidate> = [
+        DateCandidate { source: DateSource.DocsMetadata, at: 1 },
+        DateCandidate { source: DateSource.OpenApi, at: 2 },
+        DateCandidate { source: DateSource.GitTag, at: 50 },
+        DateCandidate { source: DateSource.GitTag, at: 40 },
+    ]
+    let p = pick_release_date(a) ?? DateCandidate { source: DateSource.Mtime, at: 0 }
+    assert p.source == DateSource.GitTag
+    assert p.at == 40
+    let none: Vec<DateCandidate> = []
+    assert pick_release_date(none).is_none()
+}
+
+test "version normalization" {
+    assert normalize_version(" v1.2.3 ") == "1.2.3"
+    assert normalize_version("V2.0.0+build5") == "2.0.0"
+    assert normalize_version("vnext") == "vnext"
+    assert normalize_version("1.0.0-RC1") == "1.0.0-rc1"
+}

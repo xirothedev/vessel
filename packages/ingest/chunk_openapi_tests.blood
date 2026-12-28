@@ -1,0 +1,25 @@
+namespace ingest
+
+priv fn op(method: str, path: str, summary: str) -> OpenApiOperation {
+    OpenApiOperation { method: method.clone(), path: path.clone(), operation_id: "", summary: summary.clone(), description: "", parameters: [] }
+}
+
+test "one chunk per operation sorted by method and path" {
+    let ops: Vec<OpenApiOperation> = [op("post", "/b", "make b"), op("get", "/a", "get a")]
+    let cs = chunk_openapi("spec-v1", ops)
+    assert cs.len() == 2
+    assert cs[0].text.starts_with("GET /a")
+    assert cs[1].text.starts_with("POST /b")
+    assert cs[0].spec_hash == cs[1].spec_hash
+    assert cs[0].fingerprint != cs[1].fingerprint
+}
+
+test "fingerprint is stable across spec versions while content hash changes" {
+    let a: Vec<OpenApiOperation> = [op("get", "/a", "v1")]
+    let b: Vec<OpenApiOperation> = [op("get", "/a", "v2")]
+    let ca = chunk_openapi("s1", a)
+    let cb = chunk_openapi("s2", b)
+    assert ca[0].fingerprint == cb[0].fingerprint
+    assert ca[0].hash != cb[0].hash
+    assert ca[0].spec_hash != cb[0].spec_hash
+}

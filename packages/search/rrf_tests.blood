@@ -1,0 +1,33 @@
+namespace search
+
+priv fn ids(xs: Vec<str>) -> Vec<str> { xs.clone() }
+
+test "fusion promotes ids present in both lists" {
+    let v = VectorList { model_revision: "m1", ids: ids(["b", "c"]) }
+    let f = fuse(ids(["a", "b"]), .Some(v), "m1")
+    assert f.used_vectors
+    assert f.ids[0] == "b"
+    assert f.ids.len() == 3
+}
+
+test "equal scores go to the lexical ranking" {
+    let v = VectorList { model_revision: "m1", ids: ids(["x"]) }
+    let f = fuse(ids(["y"]), .Some(v), "m1")
+    assert f.ids[0] == "y"
+    assert f.ids[1] == "x"
+}
+
+test "stale model revision is dropped and bm25 order is kept" {
+    let v = VectorList { model_revision: "old", ids: ids(["z"]) }
+    let f = fuse(ids(["a", "b"]), .Some(v), "new")
+    assert !f.used_vectors
+    assert f.dropped_stale
+    assert f.ids == ids(["a", "b"])
+}
+
+test "missing vectors fall back to bm25" {
+    let f = fuse(ids(["a", "b"]), .None, "m")
+    assert !f.used_vectors
+    assert !f.dropped_stale
+    assert f.ids == ids(["a", "b"])
+}

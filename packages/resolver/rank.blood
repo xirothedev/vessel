@@ -1,0 +1,100 @@
+namespace resolver
+
+priv fn bigrams(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.len() < 2 { return out }
+    for i in 0..s.len() - 1 {
+        if s.is_char_boundary(i) && s.is_char_boundary(i + 2) { out.push(s[i..i + 2].clone()) }
+    }
+    out
+}
+
+/// Similarity of two normalized strings in basis points (0..=10000). Deterministic, no randomness.
+/// Equal is 10000; a prefix relation scores up to 9000 by length ratio; otherwise a bigram Dice
+/// coefficient scaled to at most 8000, so a fuzzy match can never reach an exact one.
+pub fn similarity_bp(q: str, a: str) -> u64 {
+    if q == a { return 10000 }
+    if q.is_empty() || a.is_empty() { return 0 }
+    let shorter = if q.len() < a.len() { q.len() } else { a.len() }
+    let longer = if q.len() < a.len() { a.len() } else { q.len() }
+    if q.starts_with(a) || a.starts_with(q) { return 9000 * shorter / longer }
+    let qb = bigrams(q)
+    let ab = bigrams(a)
+    if qb.len() == 0 || ab.len() == 0 { return 0 }
+    let used: Vec<bool> = Vec.filled(ab.len(), false)
+    let shared: u64 = 0
+    for x in qb.clone() {
+        for j in 0..ab.len() {
+            if !used[j] && ab[j] == x {
+                used[j] = true
+                shared += 1
+                break
+            }
+        }
+    }
+    8000 * 2 * shared / (qb.len() + ab.len())
+}
+
+priv fn by_id(a: Candidate, b: Candidate) -> Ordering {
+    if a.library_id < b.library_id { Ordering.Less } else if a.library_id > b.library_id { Ordering.Greater } else { Ordering.Equal }
+}
+
+priv fn by_score(a: Candidate, b: Candidate) -> Ordering {
+    if a.score_bp > b.score_bp { Ordering.Less } else if a.score_bp < b.score_bp { Ordering.Greater } else { by_id(a, b) }
+}
+
+/// Rank near rows: best score per library, below-threshold dropped, score desc then id asc.
+pub fn rank_candidates(q: str, rows: Vec<AliasEntry>) -> CandidateSet {
+    let best: Vec<Candidate> = []
+    for r in rows {
+        if !r.active { continue }
+        let s = similarity_bp(q, r.alias)
+        if s < core.CONFIDENCE_CANDIDATE_BP { continue }
+        let found = false
+        for i in 0..best.len() {
+            if best[i].library_id == r.library_id {
+                found = true
+                if s > best[i].score_bp { best[i] = Candidate { library_id: r.library_id.clone(), alias: r.alias.clone(), score_bp: s } }
+            }
+        }
+        if !found { best.push(Candidate { library_id: r.library_id.clone(), alias: r.alias.clone(), score_bp: s }) }
+    }
+    best.sort_by { a, b => by_score(a, b) }
+    let top = if best.len() > 0 { best[0].score_bp } else { 0 }
+    let second = if best.len() > 1 { best[1].score_bp } else { 0 }
+    let ambiguous = best.len() > 1 && top - second < core.AMBIGUITY_MARGIN_BP
+    CandidateSet { candidates: best, ambiguous, suggested: top >= core.CONFIDENCE_RESOLVE_BP && !ambiguous }
+}
+
+/// Fixed global precedence: canonical ID, then exact active alias or package name, then ranked candidates.
+/// Fuzzy matches never auto-resolve; an exact name shared by several libraries is returned as candidates.
+pub fn resolve<V: AliasView>(v: V, query: str) -> Resolution {
+    let q = query.trim()
+    if q.starts_with("/") || q.contains(":/") {
+        if (try core.parse_canonical_id(q)) is .Ok(id) {
+            let canon = id.format()
+            if v.has_canonical(canon.clone()) { return Resolution.Resolved { library_id: canon, via: "canonical" } }
+        }
+    }
+    let n = normalize_alias(q)
+    let hits: Vec<AliasEntry> = []
+    for e in v.exact(n.clone()) {
+        if e.active && e.alias == n { hits.push(e.clone()) }
+    }
+    let ids: Vec<str> = []
+    for h in hits.clone() {
+        if !ids.contains(h.library_id.clone()) { ids.push(h.library_id.clone()) }
+    }
+    if ids.len() == 1 {
+        let via = if hits[0].kind == AliasKind.PackageName { "package_name" } else { "alias" }
+        return Resolution.Resolved { library_id: ids[0].clone(), via: via.clone() }
+    }
+    if ids.len() > 1 {
+        let cs: Vec<Candidate> = []
+        for id in ids { cs.push(Candidate { library_id: id.clone(), alias: n.clone(), score_bp: 10000 }) }
+        cs.sort_by { a, b => by_id(a, b) }
+        return Resolution.Candidates(CandidateSet { candidates: cs, ambiguous: true, suggested: false })
+    }
+    let ranked = rank_candidates(n, v.near(n.clone()))
+    if ranked.candidates.len() == 0 { Resolution.NotFound } else { Resolution.Candidates(ranked) }
+}

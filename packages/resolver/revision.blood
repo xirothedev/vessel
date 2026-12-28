@@ -1,0 +1,74 @@
+namespace resolver
+
+/// Mutation recorded by an alias revision.
+@derive(Copy, Eq)
+pub enum RevisionOp {
+    Create
+    Update
+    Disable
+    Delete
+}
+
+/// The state of one alias at a point in history.
+@derive(Eq)
+pub struct AliasState {
+    pub library_id: str
+    pub kind: AliasKind
+    pub active: bool
+}
+
+/// One append-only row of `library_alias_revisions`. Rows are never updated or removed.
+@derive(Eq)
+pub struct AliasRevision {
+    pub alias: str
+    pub revision: u64
+    pub op: RevisionOp
+    pub previous: Option<AliasState>
+    pub next: Option<AliasState>
+}
+
+/// State after the last revision; `None` when never created or deleted.
+pub fn current_state(history: Vec<AliasRevision>) -> Option<AliasState> {
+    if history.len() == 0 { return .None }
+    history[history.len() - 1].next.clone()
+}
+
+/// Build the next revision row for `alias`. `state` is the new state for Create/Update and ignored
+/// otherwise. Fails with `Conflict` when the operation does not fit the current state.
+pub fn next_revision(alias: str, history: Vec<AliasRevision>, op: RevisionOp, state: Option<AliasState>) -> AliasRevision fails { core.CoreError } {
+    let current = current_state(history)
+    let number = history.len() + 1
+    let next: Option<AliasState> = match op {
+        RevisionOp.Create => {
+            if current.is_some() { fail core.CoreError.Conflict { detail: "alias '$alias' already exists" } }
+            state.clone()
+        }
+        RevisionOp.Update => {
+            if current.is_none() { fail core.CoreError.NotFound { what: "alias '$alias'" } }
+            state.clone()
+        }
+        RevisionOp.Disable => {
+            let .Some(cur) = current.clone() else { fail core.CoreError.NotFound { what: "alias '$alias'" } }
+            .Some(AliasState { library_id: cur.library_id.clone(), kind: cur.kind, active: false })
+        }
+        RevisionOp.Delete => {
+            if current.is_none() { fail core.CoreError.NotFound { what: "alias '$alias'" } }
+            .None
+        }
+    }
+    if (op == RevisionOp.Create || op == RevisionOp.Update) && next.is_none() {
+        fail core.CoreError.Conflict { detail: "alias '$alias' needs a target state" }
+    }
+    AliasRevision { alias: alias.clone(), revision: number, op, previous: current, next }
+}
+
+/// Check that a history is contiguous and chained: revision numbers 1..n and each `previous`
+/// equals the prior row's `next`.
+pub fn validate_history(history: Vec<AliasRevision>) -> bool {
+    for i in 0..history.len() {
+        if history[i].revision != i + 1 { return false }
+        let expect: Option<AliasState> = if i == 0 { .None } else { history[i - 1].next.clone() }
+        if history[i].previous != expect { return false }
+    }
+    true
+}

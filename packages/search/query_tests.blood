@@ -1,0 +1,35 @@
+namespace search
+
+test "query normalization collapses whitespace and case" {
+    assert normalize_query("  Hello   WORLD ") == "hello world"
+    assert tokens(" A  b ").len() == 2
+}
+
+test "glob semantics" {
+    assert glob_match("src/*.ts", "src/a.ts")
+    assert !glob_match("src/*.ts", "src/x/a.ts")
+    assert glob_match("src/**/a.ts", "src/x/y/a.ts")
+    assert glob_match("**/*.md", "docs/a/b.md")
+    assert glob_match("a?c", "abc")
+    assert !glob_match("a?c", "a/c")
+}
+
+test "excludes win over includes" {
+    let f = SearchFilter.open(core.TenantScope.Public)
+    f.include_globs = ["docs/**"]
+    f.exclude_globs = ["docs/internal/**"]
+    assert path_allowed(f, "docs/a.md")
+    assert !path_allowed(f, "docs/internal/a.md")
+    assert !path_allowed(f, "src/a.md")
+    assert path_allowed(SearchFilter.open(core.TenantScope.Public), "anything")
+}
+
+test "filter key ignores list order" {
+    let a = SearchFilter.open(core.TenantScope.Public)
+    a.library_ids = ["/b/b", "/a/a"]
+    let b = SearchFilter.open(core.TenantScope.Public)
+    b.library_ids = ["/a/a", "/b/b"]
+    assert filter_key(a) == filter_key(b)
+    b.language = .Some("ts")
+    assert filter_key(a) != filter_key(b)
+}

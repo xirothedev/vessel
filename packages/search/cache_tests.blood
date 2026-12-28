@@ -1,0 +1,66 @@
+namespace search
+
+priv fn key(scope: core.TenantScope, q: str, snap: str) -> str {
+    cache_key(scope, q, SearchFilter.open(scope), [snap.clone()], "p")
+}
+
+test "keys are tenant scoped and depend on snapshot and versions" {
+    let a = core.TenantScope.Tenant { id: "a" }
+    let b = core.TenantScope.Tenant { id: "b" }
+    assert key(a, "Q  x", "s1") == key(a, "q x", "s1")
+    assert key(a, "q", "s1") != key(b, "q", "s1")
+    assert key(a, "q", "s1") != key(a, "q", "s2")
+    assert key(a, "q", "s1").starts_with(scope_prefix(a))
+    assert key(a, "q", "s1").contains("rank:1")
+}
+
+test "lru evicts the least recently used entry" {
+    let c = LruCache.new(2, 1000)
+    assert c.set("a", "1", 100, 0)
+    assert c.set("b", "2", 100, 0)
+    assert c.get("a", 1) is CacheGet.Hit(v) && v == "1"
+    assert c.set("c", "3", 100, 2)
+    assert c.get("b", 3) is CacheGet.Miss
+    assert c.get("a", 3) is CacheGet.Hit(v) && v == "1"
+    let s = c.stats()
+    assert s.evictions == 1
+    assert s.entries == 2
+    assert s.hits == 2
+    assert s.misses == 1
+}
+
+test "ttl expiry and byte bound" {
+    let c = LruCache.new(10, 20)
+    assert c.set("k", "v", 5, 0)
+    assert c.get("k", 4) is CacheGet.Hit(v) && v == "v"
+    assert c.get("k", 5) is CacheGet.Miss
+    assert c.stats().entries == 0
+    assert !c.set("big", "xxxxxxxxxxxxxxxxxxxxxxxxx", 5, 0)
+    assert c.set("k1", "aaaaaaaa", 5, 0)
+    assert c.set("k2", "bbbbbbbb", 5, 0)
+    assert c.set("k3", "cccccccc", 5, 0)
+    assert c.stats().bytes <= 20
+    assert c.stats().evictions == 1
+}
+
+test "invalidate by tenant prefix leaves other tenants" {
+    let a = core.TenantScope.Tenant { id: "a" }
+    let b = core.TenantScope.Tenant { id: "b" }
+    let c = LruCache.new(10, 100000)
+    c.set(key(a, "q", "s1"), "ra", 100, 0)
+    c.set(key(a, "q2", "s2"), "ra2", 100, 0)
+    c.set(key(b, "q", "s1"), "rb", 100, 0)
+    assert c.invalidate(scope_prefix(a), "snap:s1") == 1
+    assert c.invalidate(scope_prefix(a), "") == 1
+    assert c.get(key(b, "q", "s1"), 1) is CacheGet.Hit(v) && v == "rb"
+    assert c.get(key(a, "q", "s1"), 1) is CacheGet.Miss
+}
+
+test "cached_or_load stores and reuses" {
+    let c = LruCache.new(10, 1000)
+    assert cached_or_load(mut c, "k", 10, 0, { => "loaded" }) == "loaded"
+    assert cached_or_load(mut c, "k", 10, 1, { => "again" }) == "loaded"
+    assert c.stats().hits == 1
+    assert c.delete("k")
+    assert !c.delete("k")
+}

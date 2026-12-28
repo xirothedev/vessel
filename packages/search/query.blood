@@ -1,0 +1,114 @@
+namespace search
+
+/// Retrieval filters (ADR-0006). Empty lists and `None` mean "no constraint".
+pub struct SearchFilter {
+    pub scope: core.TenantScope
+    pub library_ids: Vec<str>
+    /// Explicit version; `None` means the active snapshot.
+    pub version: Option<str>
+    pub language: Option<str>
+    pub page_kind: Option<str>
+    pub source: Option<str>
+    pub ecosystem: Option<str>
+    pub include_globs: Vec<str>
+    pub exclude_globs: Vec<str>
+}
+
+/// A filter with no constraints for `scope`.
+pub fn SearchFilter.open(scope: core.TenantScope) -> SearchFilter {
+    SearchFilter {
+        scope: scope.clone(),
+        library_ids: [],
+        version: .None,
+        language: .None,
+        page_kind: .None,
+        source: .None,
+        ecosystem: .None,
+        include_globs: [],
+        exclude_globs: [],
+    }
+}
+
+/// Lowercase, trim, and collapse whitespace runs to one space.
+pub fn normalize_query(q: str) -> str {
+    let out = ""
+    for w in q.trim().lower().split(" ") {
+        if w.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(w)
+    }
+    out
+}
+
+/// Query tokens of a normalized query.
+pub fn tokens(q: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in normalize_query(q).split(" ") {
+        if !w.is_empty() { out.push(w.clone()) }
+    }
+    out
+}
+
+priv fn glob_at(p: str, pi: u64, s: str, si: u64) -> bool {
+    if pi == p.len() { return si == s.len() }
+    let c = p.byte(pi)
+    if c == '*' {
+        let deep = pi + 1 < p.len() && p.byte(pi + 1) == '*'
+        let next = if deep { pi + 2 } else { pi + 1 }
+        loop (k: u64 = si) {
+            if glob_at(p, next, s, k) { return true }
+            if k >= s.len() { return false }
+            if !deep && s.byte(k) == '/' { return false }
+            continue(k + 1)
+        }
+    }
+    if si >= s.len() { return false }
+    if c == '?' && s.byte(si) != '/' { return glob_at(p, pi + 1, s, si + 1) }
+    if c == s.byte(si) { return glob_at(p, pi + 1, s, si + 1) }
+    false
+}
+
+/// Glob match: `*` within a segment, `**` across segments, `?` one non-slash byte.
+pub fn glob_match(pattern: str, path: str) -> bool {
+    glob_at(pattern, 0, path, 0)
+}
+
+/// Whether a path passes the include and exclude globs; excludes win.
+pub fn path_allowed(f: SearchFilter, path: str) -> bool {
+    for g in f.exclude_globs.clone() {
+        if glob_match(g, path) { return false }
+    }
+    if f.include_globs.len() == 0 { return true }
+    for g in f.include_globs.clone() {
+        if glob_match(g, path) { return true }
+    }
+    false
+}
+
+priv fn sorted(items: Vec<str>) -> Vec<str> {
+    let c = items.clone()
+    c.sort()
+    c
+}
+
+priv fn opt(o: Option<str>) -> str {
+    match o {
+        .Some(v) => v.clone()
+        .None => "*"
+    }
+}
+
+/// Canonical text of a filter for cache keys: list order does not matter.
+pub fn filter_key(f: SearchFilter) -> str {
+    let parts: Vec<str> = [
+        std.text.join(sorted(f.library_ids), ","),
+        opt(f.version),
+        opt(f.language),
+        opt(f.page_kind),
+        opt(f.source),
+        opt(f.ecosystem),
+        std.text.join(sorted(f.include_globs), ","),
+        std.text.join(sorted(f.exclude_globs), ","),
+    ]
+    std.text.join(parts, ";")
+}

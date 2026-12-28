@@ -1,0 +1,153 @@
+namespace ingest
+
+/// A retrievable unit of documentation text with its structural position.
+pub struct Chunk {
+    pub ordinal: u64
+    pub heading_path: Vec<str>
+    pub section_path: str
+    pub start: u64
+    pub end: u64
+    pub text: str
+    pub tokens: u64
+    pub hash: str
+}
+
+@derive(Copy)
+priv struct Span {
+    start: u64
+    end: u64
+}
+
+priv struct Section {
+    start: u64
+    end: u64
+    path: Vec<str>
+}
+
+priv fn heading_level(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && n < 7 && line.byte(n) == '#' { n += 1 }
+    if n >= 1 && n <= 6 && n < line.len() && line.byte(n) == ' ' { n } else { 0 }
+}
+
+priv fn is_fence(line: str) -> bool {
+    let t = line.trim_start()
+    t.starts_with("```") || t.starts_with("~~~")
+}
+
+/// Line spans, each including its trailing newline.
+priv fn line_spans(src: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let start: u64 = 0
+    for i in 0..src.len() {
+        if src.byte(i) == '\n' {
+            out.push(Span { start, end: i + 1 })
+            start = i + 1
+        }
+    }
+    if start < src.len() { out.push(Span { start, end: src.len() }) }
+    out
+}
+
+/// Split into heading-delimited sections; headings inside fenced code are ignored.
+priv fn sections(src: str) -> Vec<Section> {
+    let out: Vec<Section> = []
+    let stack: Vec<str> = []
+    let cur = Section { start: 0, end: 0, path: [] }
+    let fenced = false
+    for sp in line_spans(src) {
+        let line = src[sp.start..sp.end].clone()
+        if is_fence(line) { fenced = !fenced }
+        let lvl = if fenced { 0 } else { heading_level(line) }
+        if lvl > 0 {
+            cur.end = sp.start
+            if cur.end > cur.start { out.push(cur) }
+            while stack.len() >= lvl { stack.pop() ?? "" }
+            while stack.len() + 1 < lvl { stack.push("") }
+            stack.push(line[lvl + 1..line.len()].trim().clone())
+            cur = Section { start: sp.start, end: sp.start, path: stack.clone() }
+        }
+    }
+    cur.end = src.len()
+    if cur.end > cur.start { out.push(cur) }
+    out
+}
+
+/// Blocks inside [start,end): contiguous ranges split after blank lines; fenced code stays whole.
+priv fn blocks(src: str, start: u64, end: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let bstart = start
+    let fenced = false
+    for sp in line_spans(src[start..end].clone()) {
+        let line = src[start + sp.start..start + sp.end].clone()
+        if is_fence(line) { fenced = !fenced }
+        if !fenced && line.trim().is_empty() {
+            out.push(Span { start: bstart, end: start + sp.end })
+            bstart = start + sp.end
+        }
+    }
+    if bstart < end { out.push(Span { start: bstart, end }) }
+    out
+}
+
+priv fn emit(mut out: Vec<Chunk>, src: str, path: Vec<str>, start: u64, end: u64) {
+    let text = src[start..end].clone()
+    if text.trim().is_empty() { return }
+    out.push(Chunk {
+        ordinal: out.len(),
+        heading_path: path.clone(),
+        section_path: std.text.join(path, " > "),
+        start,
+        end,
+        text: text.clone(),
+        tokens: estimate_tokens(text),
+        hash: content_hash(text),
+    })
+}
+
+/// Split an oversized block at line boundaries, then at char boundaries, into target-sized pieces.
+priv fn split_block(mut out: Vec<Chunk>, src: str, path: Vec<str>, b: Span) {
+    let target_bytes = core.CHUNK_TARGET_TOKENS * 4
+    let pos = b.start
+    while pos < b.end {
+        let limit = if pos + target_bytes < b.end { pos + target_bytes } else { b.end }
+        let cut = limit
+        if limit < b.end {
+            let nl = src[pos..limit].rfind("\n") catch { NotFound => 0 }
+            if nl > 0 { cut = pos + nl + 1 } else { cut = pos + src[pos..src.len()].floor_char_boundary(target_bytes) }
+        }
+        if cut <= pos { cut = b.end }
+        emit(mut out, src, path, pos, cut)
+        pos = cut
+    }
+}
+
+/// Deterministic structure-aware Markdown chunking. Sections within the ceiling stay whole;
+/// larger ones are packed from blank-line-delimited blocks up to the target. No overlap.
+pub fn chunk_markdown(src: str) -> Vec<Chunk> {
+    let out: Vec<Chunk> = []
+    for sec in sections(src) {
+        if estimate_tokens(src[sec.start..sec.end].clone()) <= core.CHUNK_MAX_TOKENS {
+            emit(mut out, src, sec.path, sec.start, sec.end)
+            continue
+        }
+        let run_start = sec.start
+        let run_end = sec.start
+        for b in blocks(src, sec.start, sec.end) {
+            let btok = estimate_tokens(src[b.start..b.end].clone())
+            let rtok = estimate_tokens(src[run_start..run_end].clone())
+            if run_end > run_start && rtok + btok > core.CHUNK_TARGET_TOKENS {
+                emit(mut out, src, sec.path, run_start, run_end)
+                run_start = run_end
+            }
+            if btok > core.CHUNK_MAX_TOKENS {
+                emit(mut out, src, sec.path, run_start, run_end)
+                split_block(mut out, src, sec.path, b)
+                run_start = b.end
+            }
+            run_end = b.end
+        }
+        emit(mut out, src, sec.path, run_start, run_end)
+    }
+    out
+}

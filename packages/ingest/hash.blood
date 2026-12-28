@@ -1,0 +1,23 @@
+namespace ingest
+
+/// Stable content hash: BLAKE3-256 as lowercase hex. Used only for content addressing and
+/// copy-on-write reuse (identity of bytes), never for authentication or secrets.
+pub fn content_hash(text: str) -> str {
+    let digest = std.hash.blake3(std.bytes.of_str(text))
+    let v: Vec<u8> = []
+    for i in 0..32 { v.push(digest[i]) }
+    std.text.to_hex(v)
+}
+
+/// Approximate token count: one token per four bytes, rounded up. Deterministic and tokenizer-free.
+pub fn estimate_tokens(text: str) -> u64 {
+    (text.len() + 3) / 4
+}
+
+test "content hash is stable and content-sensitive" {
+    assert content_hash("a") == content_hash("a")
+    assert content_hash("a") != content_hash("b")
+    assert content_hash("a").len() == 64
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("abcde") == 2
+}

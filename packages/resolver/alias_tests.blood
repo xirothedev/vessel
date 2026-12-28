@@ -1,0 +1,73 @@
+namespace resolver
+
+priv struct MemView {
+    ids: Vec<str>
+    rows: Vec<AliasEntry>
+}
+
+impl AliasView for MemView {
+    fn has_canonical(v: MemView, id: str) -> bool { v.ids.contains(id.clone()) }
+    fn exact(v: MemView, normalized: str) -> Vec<AliasEntry> {
+        [r.clone() for r in v.rows if r.alias == normalized]
+    }
+    fn near(v: MemView, normalized: str) -> Vec<AliasEntry> { v.rows.clone() }
+}
+
+priv fn row(id: str, alias: str, kind: AliasKind, active: bool) -> AliasEntry {
+    AliasEntry { library_id: id.clone(), alias: alias.clone(), kind, active }
+}
+
+priv fn view() -> MemView {
+    MemView {
+        ids: ["/vercel/next.js", "/facebook/react", "/preactjs/preact"],
+        rows: [
+            row("/vercel/next.js", "next", AliasKind.PackageName, true),
+            row("/vercel/next.js", "nextjs", AliasKind.Alias, true),
+            row("/facebook/react", "react", AliasKind.PackageName, true),
+            row("/preactjs/preact", "preact", AliasKind.PackageName, true),
+            row("/old/lib", "legacy", AliasKind.Alias, false),
+            row("/a/dup", "dupe", AliasKind.Alias, true),
+            row("/b/dup", "dupe", AliasKind.Alias, true),
+        ],
+    }
+}
+
+test "canonical id resolves first" {
+    let r = resolve(view(), "/vercel/Next.js")
+    assert r is Resolution.Resolved { library_id, via } && library_id == "/vercel/next.js" && via == "canonical"
+}
+
+test "exact alias and package name resolve after normalization" {
+    assert resolve(view(), " NextJS ") is Resolution.Resolved { via, .. } && via == "alias"
+    assert resolve(view(), "react") is Resolution.Resolved { via, .. } && via == "package_name"
+}
+
+test "fuzzy match never auto-resolves" {
+    let r = resolve(view(), "reakt")
+    assert r is Resolution.Candidates(cs) && cs.candidates.len() > 0 && cs.candidates[0].library_id == "/facebook/react"
+    assert !(r is Resolution.Resolved { .. })
+}
+
+test "inactive aliases do not resolve" {
+    assert resolve(view(), "legacy") is Resolution.NotFound
+}
+
+test "an exact name shared by two libraries is ambiguous candidates" {
+    let r = resolve(view(), "dupe")
+    assert r is Resolution.Candidates(cs) && cs.ambiguous && cs.candidates.len() == 2 && !cs.suggested
+}
+
+test "unknown names are not found" {
+    assert resolve(view(), "zzzzzz") is Resolution.NotFound
+}
+
+test "prefix matches rank as candidates" {
+    let r = resolve(view(), "reac")
+    assert r is Resolution.Candidates(cs) && cs.candidates[0].library_id == "/facebook/react"
+    assert similarity_bp("react", "react") == 10000
+    assert similarity_bp("reakt", "react") < 8001
+}
+
+test "normalize folds case and separators" {
+    assert normalize_alias(" Next_JS app ") == "next-js-app"
+}

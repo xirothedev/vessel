@@ -1,0 +1,69 @@
+namespace search
+
+priv fn hit(id: str, bm25: u64) -> Hit {
+    Hit {
+        chunk_id: id.clone(),
+        bm25_milli: bm25,
+        title: "",
+        section_path: "",
+        page_kind: "other",
+        language: "ts",
+        release_date: 0,
+        ordinal: 0,
+        identifiers: [],
+    }
+}
+
+test "higher bm25 wins when no other signal differs" {
+    let r = rank_hits("x", .None, [hit("a", 100), hit("b", 900)])
+    assert r[0].chunk_id == "b"
+    assert r[0].score_bp == 10000
+}
+
+test "exact title beats a slightly higher bm25" {
+    let t = hit("t", 800)
+    t.title = "Router Config"
+    let r = rank_hits("router config", .None, [hit("o", 1000), t])
+    assert r[0].chunk_id == "t"
+    assert r[0].title_bp == W_TITLE_EXACT
+}
+
+test "exact identifier boosts" {
+    let i = hit("i", 800)
+    i.identifiers = ["useState"]
+    let r = rank_hits("usestate", .None, [hit("o", 1000), i])
+    assert r[0].chunk_id == "i"
+    assert r[0].exact_identifier
+}
+
+test "ties break by language then release date then ordinal then id" {
+    let a = hit("a", 500)
+    let b = hit("b", 500)
+    b.language = "py"
+    let r = rank_hits("q", .Some("py"), [a, b])
+    assert r[0].chunk_id == "b"
+    let c = hit("c", 500)
+    c.release_date = 5
+    let d = hit("d", 500)
+    d.release_date = 9
+    assert rank_hits("q", .None, [c, d])[0].chunk_id == "d"
+    let e = hit("e", 500)
+    e.ordinal = 2
+    let f = hit("f", 500)
+    f.ordinal = 1
+    assert rank_hits("q", .None, [e, f])[0].chunk_id == "f"
+    assert rank_hits("q", .None, [hit("z", 500), hit("y", 500)])[0].chunk_id == "y"
+}
+
+test "page kind and section context add signal" {
+    let g = hit("g", 500)
+    g.page_kind = "api"
+    g.section_path = "Guide > Install"
+    let r = rank_hits("install", .None, [hit("o", 500), g])
+    assert r[0].chunk_id == "g"
+    assert r[0].score_bp == 10000 + W_SECTION + 300
+}
+
+test "empty pool yields empty result" {
+    assert rank_hits("q", .None, []).len() == 0
+}
