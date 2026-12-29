@@ -1,0 +1,28 @@
+namespace vessel_bench
+
+test "the benchmark query set finds every planted fact on a small SQLite corpus" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-bench")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "bench.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let chunks = ingest_corpus(12, 10, 8, 30)?
+            assert chunks >= 12 * 10 * 8
+            let specs = query_set(12)
+            let c = search.LruCache.new(1, 1000)
+            let pass = run_pass(specs, mut c, true)?
+            for f in pass.failures.clone() { std.sys.Stdio.eprintln(f) }
+            assert pass.failures.is_empty()
+            assert pass.expected > 0 && pass.found == pass.expected
+            assert pass.latencies_ns.len() == specs.len()
+            let warm = search.LruCache.new(100, 1000000)
+            let _ = run_pass(specs, mut warm, false)?
+            let again = run_pass(specs, mut warm, false)?
+            assert again.found == again.expected
+            let before = store.Store.count_rows("snapshots")?
+            let added = rewrite_snapshot(3, 1, 10, 8, 30)?
+            assert added > 0 && added <= 10
+            assert store.Store.count_rows("snapshots")? == before + 1
+        }
+    }
+}

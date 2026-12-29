@@ -1,0 +1,9 @@
+namespace store
+
+/// Narrow read-only FTS5 ranking seam over the system libsqlite3 (see sqlite/ffi/vessel_fts.c).
+/// bsqlite owns every write; this seam only evaluates bm25() for ranked SELECTs.
+pub extern service FtsSeam {
+    fn open(path: [u8]) -> u64 = "vessel_fts_open"
+    fn close(h: u64) = "vessel_fts_close"
+    fn rank(h: u64, sql: [u8], arg: [u8], mut ids: [i64], mut scores: [f64]) -> i32 = "vessel_fts_rank"
+}

@@ -1,0 +1,115 @@
+namespace store
+
+/// Postgres backup configuration. The logical dump runs `pg_dump` and restore runs `pg_restore`, as the
+/// schema owner (`pg.migrate_url`). Credentials reach the child through its environment only, never its
+/// arguments, the dump or the logs. `managed_snapshot` and `pitr_marker` are operator argv hooks (for
+/// example a cloud snapshot CLI); when empty they report `Unsupported` instead of pretending to succeed.
+pub struct PgBackupConfig {
+    pub pg: PgConfig
+    pub dump_program: str
+    pub restore_program: str
+    pub managed_snapshot: Vec<str>
+    pub pitr_marker: Vec<str>
+}
+
+pub fn PgBackupConfig.standard(pg: PgConfig) -> PgBackupConfig {
+    PgBackupConfig { pg: pg.clone(), dump_program: "pg_dump", restore_program: "pg_restore", managed_snapshot: [], pitr_marker: [] }
+}
+
+priv fn pgb_failure(what: str) -> StoreError {
+    StoreError.Backend { detail: what.clone() }
+}
+
+/// Run a tool as the schema owner with connection settings in the environment.
+priv fn pgb_run(cfg: PgBackupConfig, program: str, args: Vec<str>) needs { std.sys.Process, std.sys.Env } fails { StoreError } {
+    let c = try { pg.Config.from_url(pg_admin_url(cfg.pg))? } catch { e => fail pg_error(e) }
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.env = .Some([
+        "PATH=${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "PGHOST=${c.host}", "PGPORT=${c.port.to_u64()}",
+        "PGUSER=${c.user}", "PGPASSWORD=${c.password}", "PGDATABASE=${c.database}",
+    ])
+    let _ = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => fail pgb_failure("$program could not run")
+        std.sys.Nonzero { output } => fail pgb_failure("$program failed: ${output.stderr.trim()}")
+    }
+}
+
+/// Sidecar next to a dump: schema version and migration checksums. No row data, no secrets.
+priv fn pgb_meta(path: str) -> str { "$path.meta" }
+
+priv fn pgb_meta_text(applied: Vec<AppliedMigration>) -> str {
+    let lines: Vec<str> = ["schema_version=${applied.len()}"]
+    for a in applied { lines.push("migration_${a.version}=${a.checksum}") }
+    std.text.join(lines, "\n")
+}
+
+/// Logical dump of every table except the derived cache's rows, then verify it.
+pub fn pg_backup(cfg: PgBackupConfig, dest: str) -> BackupReport needs { PgHost, std.sys.Process, std.sys.Env, std.sys.Fs } fails { StoreError } {
+    let applied = pg_applied(cfg.pg)?
+    if applied.len() == 0 { fail StoreError.NotMigrated { needed: LATEST_MIGRATION, found: 0 } }
+    let args: Vec<str> = ["--format=custom", "--no-owner", "--no-privileges", "--exclude-table-data=search_cache", "--file=$dest"]
+    if !cfg.pg.schema.is_empty() { args.push("--schema=${cfg.pg.schema}") }
+    pgb_run(cfg, cfg.dump_program, args)?
+    try { std.sys.Fs.write(pgb_meta(dest), std.bytes.of_str(pgb_meta_text(applied)))? } catch { _ => fail pgb_failure("cannot write backup metadata") }
+    let v = pg_verify(cfg, dest)?
+    let bytes = try { std.sys.Fs.read(dest)? } catch { _ => fail pgb_failure("cannot read backup") }
+    BackupReport { path: dest.clone(), schema_version: v.schema_version, bytes: bytes.len() }
+}
+
+/// Check a dump without touching any database: the archive lists cleanly and its metadata names a
+/// known schema version with unedited migration checksums.
+pub fn pg_verify(cfg: PgBackupConfig, path: str) -> VerifyReport needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { StoreError } {
+    let present = try { std.sys.Fs.exists(path)? } catch { _ => fail pgb_failure("cannot stat backup") }
+    if !present { fail StoreError.NotFound { what: "backup file" } }
+    try { pgb_run(cfg, cfg.restore_program, ["--list", path.clone()])? } catch { _ => fail StoreError.Corrupt { detail: "not a readable Postgres archive" } }
+    let meta = try { std.sys.Fs.read_text(pgb_meta(path))? } catch { _ => fail StoreError.Corrupt { detail: "backup metadata missing" } }
+    let applied: Vec<AppliedMigration> = []
+    let known = pg_migrations()
+    for line in meta.lines() {
+        if !line.starts_with("migration_") { continue }
+        let eq = line.find("=") ?? 0
+        let version = std.num.parse_u64(line[10..eq].clone()) ?? 0
+        applied.push(AppliedMigration { version, name: "", checksum: line[eq + 1..line.len()].clone() })
+    }
+    if applied.len() == 0 { fail StoreError.Corrupt { detail: "no schema history" } }
+    for a in applied.clone() {
+        if a.version > LATEST_MIGRATION { fail StoreError.SchemaTooNew { found: a.version, supported: LATEST_MIGRATION } }
+        if a.version >= 1 && known[a.version - 1].checksum() != a.checksum { fail StoreError.ChecksumMismatch { version: a.version } }
+    }
+    VerifyReport { schema_version: applied.len(), integrity: "ok" }
+}
+
+/// Verify, replace the schema's contents in one transaction (`pg_restore --clean --single-transaction`,
+/// so a failed restore leaves the live data), migrate forward, re-grant and rebuild derived indexes.
+pub fn pg_restore(cfg: PgBackupConfig, from: str) -> RestoreReport needs { PgHost, std.sys.Process, std.sys.Env, std.sys.Fs } fails { StoreError } {
+    let v = pg_verify(cfg, from)?
+    let parsed = try { pg.Config.from_url(pg_admin_url(cfg.pg))? } catch { e => fail pg_error(e) }
+    let args: Vec<str> = ["--clean", "--if-exists", "--no-owner", "--no-privileges", "--single-transaction", "--exit-on-error", "--dbname=${parsed.database}", from.clone()]
+    pgb_run(cfg, cfg.restore_program, args)?
+    let report = pg_migrate(cfg.pg, pg_migrations())?
+    let c = pg_open(pg_admin_url(cfg.pg), cfg.pg.schema)?
+    defer pg_close(move c)
+    pg_grant(mut c, cfg.pg)?
+    pg_rebuild_derived(cfg.pg)?
+    if !pg_health(cfg.pg) { fail StoreError.Corrupt { detail: "restored database failed its health check" } }
+    RestoreReport { restored_version: v.schema_version, migrations_applied: report.applied, rebuilt: true }
+}
+
+/// Managed snapshot hook (RDS, Cloud SQL and similar). Succeeds only when the configured command exits 0.
+pub fn pg_managed_snapshot(cfg: PgBackupConfig) needs { std.sys.Process, std.sys.Env } fails { StoreError } {
+    if cfg.managed_snapshot.is_empty() { fail StoreError.Unsupported { feature: "managed snapshot" } }
+    pgb_run(cfg, cfg.managed_snapshot[0].clone(), cfg.managed_snapshot.slice(1, cfg.managed_snapshot.len()))?
+}
+
+/// Point-in-time-recovery marker hook, same rule as the managed snapshot.
+pub fn pg_pitr_marker(cfg: PgBackupConfig) needs { std.sys.Process, std.sys.Env } fails { StoreError } {
+    if cfg.pitr_marker.is_empty() { fail StoreError.Unsupported { feature: "pitr marker" } }
+    pgb_run(cfg, cfg.pitr_marker[0].clone(), cfg.pitr_marker.slice(1, cfg.pitr_marker.len()))?
+}
+
+pub layer Backup.Pg(move cfg: PgBackupConfig): Backup needs { PgHost, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    fn backup(dest: str) -> BackupReport fails { StoreError } { pg_backup(cfg, dest)? }
+    fn verify(path: str) -> VerifyReport fails { StoreError } { pg_verify(cfg, path)? }
+    fn restore(from: str) -> RestoreReport fails { StoreError } { pg_restore(cfg, from)? }
+}

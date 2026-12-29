@@ -1,0 +1,112 @@
+namespace store
+
+/// Logical column type. Each adapter maps it to its own DDL type.
+@derive(Copy, Eq)
+pub enum ColType {
+    /// Internal numeric identifier or reference to another table's `id`.
+    Id
+    Int
+    Real
+    Text
+    /// Stored as 0/1.
+    Bool
+    Blob
+    /// UTC timestamp set by the adapter.
+    Time
+}
+
+/// One logical column. `refs` names the referenced table for `Id` references.
+@derive(Eq)
+pub struct Column {
+    pub name: str
+    pub ty: ColType
+    pub nullable: bool
+    pub refs: str
+    /// Literal default in portable SQL (`0`, `'x'`), or empty for none.
+    pub default: str
+}
+
+/// One logical table (ADR-0006). Adapters derive their DDL from this registry.
+@derive(Eq)
+pub struct Table {
+    pub name: str
+    /// Migration that creates the table.
+    pub migration: u64
+    /// Carries `tenant_id`, `visibility` and `scope_key`; every unique key and index is scope-prefixed.
+    pub tenant_owned: bool
+    /// Committed rows never change: adapters reject UPDATE and DELETE (API and database triggers).
+    pub immutable: bool
+    /// Has the stable internal `id` primary key.
+    pub has_id: bool
+    pub columns: Vec<Column>
+    /// Unique keys, scope-prefixed automatically for tenant-owned tables.
+    pub unique: Vec<Vec<str>>
+    /// Lookup indexes, scope-prefixed automatically for tenant-owned tables.
+    pub indexes: Vec<Vec<str>>
+}
+
+/// Scope columns carried by every tenant-owned row. `scope_key` is `core.TenantScope.key()` and
+/// stays non-null so unique keys never treat two public rows as distinct (SQL NULLs are distinct).
+pub fn scope_columns() -> Vec<Column> {
+    [otxt("tenant_id"), txt("visibility"), txt("scope_key")]
+}
+
+/// Columns in DDL order: `id`, scope columns, then declared columns.
+pub fn Table.all_columns(t: Table) -> Vec<Column> {
+    let out: Vec<Column> = []
+    if t.has_id { out.push(Column { name: "id", ty: ColType.Id, nullable: false, refs: "", default: "" }) }
+    if t.tenant_owned {
+        for col in scope_columns() { out.push(col.clone()) }
+    }
+    for col in t.columns { out.push(col.clone()) }
+    out
+}
+
+/// A key with `scope_key` prefixed when the table is tenant-owned.
+pub fn Table.scoped(t: Table, key: Vec<str>) -> Vec<str> {
+    if !t.tenant_owned { return key.clone() }
+    let out: Vec<str> = ["scope_key"]
+    for k in key { out.push(k.clone()) }
+    out
+}
+
+pub fn Table.column_named(t: Table, name: str) -> Option<Column> {
+    for col in t.all_columns() {
+        if col.name == name { return .Some(col.clone()) }
+    }
+    .None
+}
+
+/// Builders keep the registry compact. `txt`/`otxt` text, `int`/`oint` integer, `real` optional real,
+/// `flag` bool (default 0), `ts`/`ots` timestamp, `bin` optional blob, `fk`/`ofk` reference.
+pub fn txt(name: str) -> Column { Column { name: name.clone(), ty: ColType.Text, nullable: false, refs: "", default: "" } }
+pub fn otxt(name: str) -> Column { Column { name: name.clone(), ty: ColType.Text, nullable: true, refs: "", default: "" } }
+pub fn int(name: str) -> Column { Column { name: name.clone(), ty: ColType.Int, nullable: false, refs: "", default: "0" } }
+pub fn oint(name: str) -> Column { Column { name: name.clone(), ty: ColType.Int, nullable: true, refs: "", default: "" } }
+pub fn real(name: str) -> Column { Column { name: name.clone(), ty: ColType.Real, nullable: true, refs: "", default: "" } }
+pub fn flag(name: str) -> Column { Column { name: name.clone(), ty: ColType.Bool, nullable: false, refs: "", default: "0" } }
+pub fn ts(name: str) -> Column { Column { name: name.clone(), ty: ColType.Time, nullable: false, refs: "", default: "CURRENT_TIMESTAMP" } }
+pub fn ots(name: str) -> Column { Column { name: name.clone(), ty: ColType.Time, nullable: true, refs: "", default: "" } }
+pub fn bin(name: str) -> Column { Column { name: name.clone(), ty: ColType.Blob, nullable: true, refs: "", default: "" } }
+pub fn fk(name: str, table: str) -> Column { Column { name: name.clone(), ty: ColType.Id, nullable: false, refs: table.clone(), default: "" } }
+pub fn ofk(name: str, table: str) -> Column { Column { name: name.clone(), ty: ColType.Id, nullable: true, refs: table.clone(), default: "" } }
+
+/// A table definition with the common defaults: has `id`, mutable, no keys.
+pub fn table(name: str, migration: u64, tenant_owned: bool, columns: Vec<Column>) -> Table {
+    Table { name: name.clone(), migration, tenant_owned, immutable: false, has_id: true, columns: columns.clone(), unique: [], indexes: [] }
+}
+
+pub fn Table.with_unique(move t: Table, key: Vec<str>) -> Table {
+    t.unique.push(key.clone())
+    t
+}
+
+pub fn Table.with_index(move t: Table, key: Vec<str>) -> Table {
+    t.indexes.push(key.clone())
+    t
+}
+
+pub fn Table.frozen(move t: Table) -> Table {
+    t.immutable = true
+    t
+}

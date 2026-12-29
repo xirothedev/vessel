@@ -1,0 +1,121 @@
+namespace vessel_bench
+
+/// Deterministic linear congruential generator: the corpus is identical on every run and machine.
+@derive(Copy)
+pub struct Rng {
+    pub state: u64
+}
+
+pub fn Rng.new(seed: u64) -> Rng { Rng { state: seed % 2147483648 } }
+
+pub fn Rng.next(mut r: Rng) -> u64 {
+    r.state = (r.state * 1103515245 + 12345) % 2147483648
+    r.state / 256
+}
+
+priv const SYLLABLES: str = "bakedimoluratonesavipeguhaciyofadeniruwozetikoma"
+
+priv fn syllable(i: u64) -> str {
+    let at = (i % 24) * 2
+    SYLLABLES[at..at + 2].clone()
+}
+
+/// Pseudo word number `i` (three syllables, so up to 13824 distinct words).
+pub fn word(i: u64) -> str {
+    let out = ""
+    out.push(syllable(i / 576))
+    out.push(syllable(i / 24))
+    out.push(syllable(i))
+    out
+}
+
+/// A skewed word pick: low vocabulary numbers are common, so frequencies look Zipf-like.
+pub fn pick_word(mut r: Rng, vocab: u64) -> str {
+    let a = r.next() % vocab
+    let b = r.next() % vocab
+    word(a * b / vocab)
+}
+
+pub const DOCS_PER_LIB: u64 = 30
+pub const SECTIONS_PER_DOC: u64 = 8
+pub const WORDS_PER_SECTION: u64 = 110
+pub const VOCAB: u64 = 3000
+
+pub fn lib_canonical(i: u64) -> str { "/org${i % 20}/lib$i" }
+pub fn lib_ecosystem(i: u64) -> str { if i % 3 == 0 { "npm" } else if i % 3 == 1 { "pypi" } else { "cargo" } }
+pub fn lib_version(i: u64) -> str { "1.${i % 5}.0" }
+pub fn doc_path(d: u64) -> str { "docs/guide-$d.md" }
+
+/// Planted facts (document number, section number) used by the fixed query set.
+pub const IDENT_DOC: u64 = 2
+pub const PHRASE_DOC: u64 = 5
+pub const HEADING_DOC: u64 = 7
+pub const GERMAN_DOC: u64 = 9
+
+/// Libraries whose document `GERMAN_DOC` is German.
+pub fn has_german(i: u64) -> bool { i % 10 == 0 }
+
+pub fn ident_of(i: u64) -> str { "qz${i}api" }
+pub fn heading_of(i: u64) -> str { "Tune${i}Retries" }
+pub fn phrase_of(i: u64) -> str { "mr${i}alpha mr${i}beta mr${i}gamma" }
+pub fn german_of(i: u64) -> str { "prüfung${i}konfiguration" }
+
+priv fn paragraph(mut r: Rng, words: u64) -> str {
+    let out = ""
+    for k in 0..words {
+        if k > 0 { out.push(" ") }
+        out.push(pick_word(mut r, VOCAB))
+    }
+    out.push(".")
+    out
+}
+
+/// Markdown of document `d` of library `i`, with the planted facts.
+pub fn doc_body(i: u64, d: u64, sections: u64, words: u64) -> str {
+    let r = Rng.new(i * 7919 + d * 104729 + 1)
+    let out = "# Guide $d of lib$i\n\n"
+    for s in 0..sections {
+        let heading = if d == HEADING_DOC && s == 2 { heading_of(i) } else { "${pick_word(mut r, VOCAB)} ${pick_word(mut r, VOCAB)}" }
+        out.push("## $heading\n\n")
+        out.push(paragraph(mut r, words))
+        if d == IDENT_DOC && s == 3 { out.push(" Call ${ident_of(i)} to open the handle.") }
+        if d == PHRASE_DOC && s == 1 { out.push(" Remember ${phrase_of(i)} before the release.") }
+        if d == GERMAN_DOC && s == 4 && has_german(i) { out.push(" Die ${german_of(i)} ist wichtig.") }
+        out.push("\n\n")
+    }
+    out
+}
+
+pub fn lib_docs(i: u64, docs: u64, sections: u64, words: u64) -> Vec<store.DocInput> {
+    let out: Vec<store.DocInput> = []
+    for d in 0..docs {
+        let body = doc_body(i, d, sections, words)
+        let language = if d == GERMAN_DOC && has_german(i) { "de" } else { "en" }
+        out.push(store.DocInput {
+            url_or_path: doc_path(d), title: "Guide $d", language: language.clone(), page_kind: "guide",
+            content: body.clone(), chunks: ingest.chunk_markdown(body),
+        })
+    }
+    out
+}
+
+/// The private tenant fixture: one library, one document with a token no public row contains.
+pub const TENANT: str = "acme"
+pub const TENANT_TOKEN: str = "tenantonlyzx42"
+pub fn tenant_docs() -> Vec<store.DocInput> {
+    let body = "# Internal\n\n## Runbook\n\nRotate $TENANT_TOKEN credentials every quarter.\n"
+    [store.DocInput {
+        url_or_path: "docs/internal.md", title: "Internal", language: "en", page_kind: "guide",
+        content: body.clone(), chunks: ingest.chunk_markdown(body),
+    }]
+}
+
+test "corpus is deterministic" {
+    assert doc_body(3, 4, 3, 20) == doc_body(3, 4, 3, 20)
+    assert doc_body(3, 4, 3, 20) != doc_body(4, 4, 3, 20)
+    assert doc_body(5, IDENT_DOC, 8, 10).contains(ident_of(5))
+    assert doc_body(5, HEADING_DOC, 8, 10).contains("## ${heading_of(5)}")
+    assert !doc_body(5, GERMAN_DOC, 8, 10).contains(german_of(5))
+    assert doc_body(10, GERMAN_DOC, 8, 10).contains(german_of(10))
+    assert word(0) == "bababa" && word(1) == "babake"
+}

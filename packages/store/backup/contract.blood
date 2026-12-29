@@ -1,0 +1,39 @@
+namespace store
+
+@derive(Eq)
+pub struct BackupReport {
+    pub path: str
+    pub schema_version: u64
+    pub bytes: u64
+}
+
+@derive(Eq)
+pub struct VerifyReport {
+    pub schema_version: u64
+    /// Result of the backend's integrity check (`ok` when clean).
+    pub integrity: str
+}
+
+@derive(Copy, Eq)
+pub struct RestoreReport {
+    /// Schema version of the restored file.
+    pub restored_version: u64
+    /// Forward migrations applied after the restore (a backup from an older binary).
+    pub migrations_applied: u64
+    /// Derived lexical data was rebuilt from canonical rows.
+    pub rebuilt: bool
+}
+
+/// Backup and restore (ADR-0004, ADR-0006). A backup holds canonical rows only: credentials carry
+/// hashes and metadata, never secrets, and caches (in-process, Redis, Valkey) are never part of it.
+/// Derived data (FTS, trigram, vectors) is rebuilt on restore. Postgres supplies logical dump or
+/// managed snapshot / PITR hooks behind the same contract.
+pub service Backup {
+    /// Write a consistent backup to `dest`, then verify it.
+    fn backup(dest: str) -> BackupReport fails { StoreError };
+    /// Integrity check plus schema-version and migration-checksum validation. Never modifies `path`.
+    fn verify(path: str) -> VerifyReport fails { StoreError };
+    /// Verify `from`, replace the live database, run forward migrations, rebuild derived data.
+    /// A corrupted or too-new backup fails before the live database is touched.
+    fn restore(from: str) -> RestoreReport fails { StoreError };
+}

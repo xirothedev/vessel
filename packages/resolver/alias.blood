@@ -1,0 +1,51 @@
+namespace resolver
+
+/// What an alias row names.
+@derive(Copy, Eq)
+pub enum AliasKind {
+    PackageName
+    Alias
+}
+
+/// One alias row as seen by resolution. `alias` is already normalized.
+pub struct AliasEntry {
+    pub library_id: str
+    pub alias: str
+    pub kind: AliasKind
+    pub active: bool
+}
+
+/// A ranked suggestion. Candidates never resolve on their own.
+pub struct Candidate {
+    pub library_id: str
+    pub alias: str
+    pub score_bp: u64
+}
+
+pub struct CandidateSet {
+    pub candidates: Vec<Candidate>
+    /// Top two scores are closer than the ambiguity margin.
+    pub ambiguous: bool
+    /// Top score clears the resolve threshold and is unambiguous. A hint only; the caller must confirm.
+    pub suggested: bool
+}
+
+pub enum Resolution {
+    Resolved { library_id: str, via: str }
+    Candidates(CandidateSet)
+    NotFound
+}
+
+/// Read-only view over alias storage. The in-memory view and the adapter-backed view both implement it.
+pub trait AliasView {
+    fn has_canonical(v: Self, id: str) -> bool;
+    /// Active alias or package-name rows whose normalized text equals `normalized`.
+    fn exact(v: Self, normalized: str) -> Vec<AliasEntry>;
+    /// Active rows that may fuzzily match `normalized` (a superset is fine).
+    fn near(v: Self, normalized: str) -> Vec<AliasEntry>;
+}
+
+/// Lowercase, trim, and fold spaces and underscores to `-`.
+pub fn normalize_alias(s: str) -> str {
+    s.trim().lower().replace(" ", "-").replace("_", "-")
+}

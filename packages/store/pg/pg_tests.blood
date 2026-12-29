@@ -1,0 +1,86 @@
+namespace store
+
+test "postgres adapter passes the storage contract suite" {
+    provide { std.sys.Host } {
+        let .Some(f) = pg_fixture("contract")? else { return }
+        defer pg_fixture_drop(f)
+        provide { Store.Pg(move f.cfg.clone()) } { run_contract()? }
+    }
+}
+
+test "sqlite and postgres answer the parity fixture identically" {
+    provide { std.sys.Host, FtsSeam } {
+        let .Some(f) = pg_fixture("parity")? else { return }
+        defer pg_fixture_drop(f)
+        let dir = std.r#test.TempDir.with_prefix("vessel-parity")?
+        defer dir.close()?
+        let scfg = SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        let lite = provide { Store.Sqlite(move scfg) } { parity_view()? }
+        let pgv = provide { Store.Pg(move f.cfg.clone()) } { parity_view()? }
+        assert lite.len() == pgv.len()
+        for k in 0..lite.len() {
+            if lite[k] != pgv[k] { std.sys.Stdio.eprintln("parity mismatch:\n  sqlite   ${lite[k]}\n  postgres ${pgv[k]}") }
+        }
+        assert lite == pgv
+    }
+}
+
+test "postgres claims skip rows locked by another worker" {
+    provide { std.sys.Host } {
+        let .Some(f) = pg_fixture("queue")? else { return }
+        defer pg_fixture_drop(f)
+        let ps = core.TenantScope.Public
+        provide { Store.Pg(move f.cfg.clone()) } {
+            let _ = Store.migrate(Store.migrations())?
+            let first = Store.enqueue_job(ps, JobInput { coalescing_key: "k1", kind: "ingest", priority: 9, attempt_budget: 2, library_id: .None, requested_by: "op" })?
+            let second = Store.enqueue_job(ps, JobInput { coalescing_key: "k2", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op" })?
+            // Another worker holds the highest-priority job's row lock mid-claim.
+            let other = pg_begin(f.cfg, ps, false)?
+            defer pg_close(move other)
+            let held = pg_query(mut other, "SELECT id FROM ingestion_jobs WHERE state = 'queued' ORDER BY priority DESC, id LIMIT 1 FOR UPDATE", [])?
+            assert held.len() == 1
+            let got = Store.claim_job(ps, "w1", 30, 100)?
+            assert got is .Some(job) && Enqueued.Created { id: job.id } == second
+            assert first is Enqueued.Created { .. }
+            assert Store.claim_job(ps, "w2", 30, 101)?.is_none()
+        }
+    }
+}
+
+test "postgres migrations apply one at a time and a failed one leaves the last good version" {
+    provide { std.sys.Host } {
+        let .Some(f) = pg_fixture("migfail")? else { return }
+        defer pg_fixture_drop(f)
+        provide { Store.Pg(move f.cfg.clone()) } {
+            let known = Store.migrations()
+            let broken = known.clone()
+            broken[2].statements.push("SELECT * FROM no_such_table")
+            assert (try Store.migrate(broken)) is .Err(StoreError.Backend { .. })
+            assert Store.applied()?.len() == 2
+            assert Store.migrate(known)?.applied == 4
+            let moved = known.clone()
+            moved[0].statements.push("SELECT 1")
+            assert (try Store.migrate(moved)) is .Err(StoreError.ChecksumMismatch { .. })
+        }
+    }
+}
+
+test "postgres rejects a database written by a newer binary and unreachable servers" {
+    provide { std.sys.Host } {
+        let .Some(f) = pg_fixture("newer")? else { return }
+        defer pg_fixture_drop(f)
+        provide { Store.Pg(move f.cfg.clone()) } { let _ = Store.migrate(Store.migrations())? }
+        let c = pg_open(f.cfg.migrate_url, f.cfg.schema)?
+        defer pg_close(move c)
+        let _ = pg_run(mut c, "INSERT INTO schema_migrations (version, name, checksum) VALUES (7, 'future', 'x')", [])?
+        provide { Store.Pg(move f.cfg.clone()) } {
+            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 7, supported: 6 })
+            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 7, supported: 6 })
+        }
+        let dead = PgConfig { url: "postgresql://nobody@127.0.0.1:1/none?sslmode=disable", migrate_url: "", app_role: "", schema: "" }
+        provide { Store.Pg(move dead) } {
+            assert !Store.health()
+            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.Backend { .. })
+        }
+    }
+}

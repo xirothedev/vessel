@@ -1,0 +1,65 @@
+namespace store
+
+priv fn pg_encode_after(id: i64) -> str {
+    std.text.to_hex(std.bytes.of_str("r1:$id"))
+}
+
+priv fn pg_decode_after(token: str) -> i64 fails { StoreError } {
+    let bad = StoreError.Conflict { detail: "invalid cursor" }
+    let raw = std.text.from_hex(token) catch { std.Malformed => fail bad.clone() }
+    let text = std.text.from_utf8(raw) catch { std.Malformed => fail bad.clone() }
+    if !text.starts_with("r1:") { fail bad.clone() }
+    std.num.parse_i64(text[3..text.len()].clone()) catch { _ => fail bad.clone() }
+}
+
+/// Dependents of a library over `package_relations`. Rows are ordered by relation ID, so a cursor is
+/// the last ID returned and pages never repeat or skip. Both the edge and its dependent library must
+/// be visible to the scope: a public query never reads a private edge.
+pub fn pg_dependents(cfg: PgConfig, q: DependentQuery) -> DependentPage needs { PgHost } fails { StoreError } {
+    let canonical = canonical_or_fail(q.target)?
+    let c = pg_open_read(cfg, q.scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(q.scope)
+    let tp: Vec<pg.Param> = [pt(canonical)]
+    for k in keys { tp.push(pt(k)) }
+    // Every visible library row with this canonical ID is the target: a tenant's private row of the
+    // same ID and the public one both count.
+    let target = pg_query(mut c, "SELECT id, ecosystem, package_name FROM libraries WHERE canonical_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY id", tp)?
+    let empty = DependentPage { rows: [], next_cursor: .None }
+    if target.len() == 0 { return empty }
+    let after = match q.cursor {
+        .Some(t) => pg_decode_after(t)?
+        .None => 0
+    }
+    let limit = if q.limit == 0 { DEFAULT_PAGE } else { std.num.min(q.limit, MAX_PAGE) }
+    let p: Vec<pg.Param> = [pi(after)]
+    let marks = placeholders(2, keys.len())
+    for k in keys { p.push(pt(k)) }
+    let matches: Vec<str> = []
+    for r in 0..target.len() {
+        let n = p.len()
+        for v in [pi(pcell_i64(target, r, 0)), pt(pcell_str(target, r, 1)), pt(pcell_str(target, r, 2))] { p.push(v.clone()) }
+        matches.push("pr.target_library_id = ?${n + 1} OR (pr.target_library_id IS NULL AND pr.target_ecosystem = ?${n + 2} AND pr.target_package = ?${n + 3})")
+    }
+    let sql = "SELECT pr.id, pr.source_library_id, l.canonical_id, l.package_name, sv.raw_version, pr.relation_kind, pr.specifier, pr.resolved_version, pr.provenance, pr.citation, pr.visibility FROM package_relations pr JOIN libraries l ON l.id = pr.source_library_id LEFT JOIN library_versions sv ON sv.id = pr.source_version_id WHERE pr.id > ?1 AND pr.scope_key IN ($marks) AND l.scope_key IN ($marks) AND (${std.text.join(matches, " OR ")})"
+    if q.target_version is .Some(v) {
+        p.push(pt(core.normalize_version(v)))
+        sql.push(" AND pr.resolved_version = ?${p.len()}")
+    }
+    if q.kinds.len() > 0 {
+        let first = p.len() + 1
+        for k in q.kinds { p.push(pt(k)) }
+        sql.push(" AND pr.relation_kind IN (${placeholders(first, q.kinds.len())})")
+    }
+    sql.push(" ORDER BY pr.id LIMIT ${limit + 1}")
+    let rs = pg_query(mut c, sql, p)?
+    let n = std.num.min(rs.len(), limit)
+    let rows = [DependentRow {
+        relation_id: pcell_i64(rs, k, 0), dependent_library_id: pcell_i64(rs, k, 1), dependent_canonical_id: pcell_str(rs, k, 2),
+        dependent_package: pcell_str(rs, k, 3), dependent_version: pcell_opt_str(rs, k, 4), relation_kind: pcell_str(rs, k, 5),
+        specifier: pcell_str(rs, k, 6), resolved_version: pcell_opt_str(rs, k, 7), provenance: pcell_str(rs, k, 8),
+        citation: pcell_opt_str(rs, k, 9), visibility: pcell_str(rs, k, 10),
+    } for k in 0..n]
+    let next: Option<str> = if rs.len() > limit { .Some(pg_encode_after(rows[n - 1].relation_id)) } else { .None }
+    DependentPage { rows, next_cursor: next }
+}

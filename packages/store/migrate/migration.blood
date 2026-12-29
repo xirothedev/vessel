@@ -1,0 +1,92 @@
+namespace store
+
+/// One numbered, append-only migration as adapter-owned DDL statements. Released migrations are never
+/// edited; a change ships as a new number. There are no down migrations.
+@derive(Eq)
+pub struct Migration {
+    pub version: u64
+    pub name: str
+    pub statements: Vec<str>
+}
+
+/// A row of `schema_migrations`.
+@derive(Eq)
+pub struct AppliedMigration {
+    pub version: u64
+    pub name: str
+    pub checksum: str
+}
+
+/// Outcome of a migration run.
+@derive(Eq)
+pub struct MigrateReport {
+    pub applied: u64
+    /// Pre-migration backup location, or "" when none was needed.
+    pub backup: str
+}
+
+/// Content checksum of a migration: BLAKE3 over version, name and every statement.
+pub fn Migration.checksum(m: Migration) -> str {
+    let body = "${m.version}\n${m.name}\n"
+    for s in m.statements {
+        body.push(s)
+        body.push(";\n")
+    }
+    ingest.content_hash(body)
+}
+
+/// Validate the applied history against the known list and return the migrations still to apply,
+/// in order. Fails with `SchemaTooNew` when the database is ahead of this binary, `MigrationGap` when
+/// the history is not a contiguous prefix, and `ChecksumMismatch` when a released migration changed.
+pub fn plan_migrations(applied: Vec<AppliedMigration>, known: Vec<Migration>) -> Vec<Migration> fails { StoreError } {
+    let supported = known.len()
+    let top: u64 = 0
+    for a in applied {
+        if a.version > top { top = a.version }
+    }
+    if top > supported { fail StoreError.SchemaTooNew { found: top, supported } }
+    for i in 0..applied.len() {
+        let a = applied[i].clone()
+        if a.version != i + 1 { fail StoreError.MigrationGap { expected: i + 1, found: a.version } }
+        let k = known[i].clone()
+        if k.version != a.version || k.checksum() != a.checksum { fail StoreError.ChecksumMismatch { version: a.version } }
+    }
+    for i in 0..known.len() {
+        if known[i].version != i + 1 { fail StoreError.MigrationGap { expected: i + 1, found: known[i].version } }
+    }
+    known.slice(applied.len(), known.len())
+}
+
+/// Startup check: the database must be exactly at `known.len()` with matching checksums.
+pub fn validate_schema(applied: Vec<AppliedMigration>, known: Vec<Migration>) fails { StoreError } {
+    let pending = plan_migrations(applied, known)?
+    if pending.len() > 0 { fail StoreError.NotMigrated { needed: known.len(), found: applied.len() } }
+}
+
+priv fn mig(v: u64) -> Migration {
+    Migration { version: v, name: "m$v", statements: ["CREATE TABLE t$v(x INTEGER)"] }
+}
+
+priv fn rec(m: Migration) -> AppliedMigration {
+    AppliedMigration { version: m.version, name: m.name.clone(), checksum: m.checksum() }
+}
+
+test "plan returns only pending migrations and is idempotent" {
+    let known: Vec<Migration> = [mig(1), mig(2), mig(3)]
+    assert plan_migrations([], known)?.len() == 3
+    let pending = plan_migrations([rec(mig(1))], known)?
+    assert pending.len() == 2 && pending[0].version == 2
+    assert plan_migrations([rec(mig(1)), rec(mig(2)), rec(mig(3))], known)?.len() == 0
+    validate_schema([rec(mig(1)), rec(mig(2)), rec(mig(3))], known)?
+}
+
+test "too-new schema, gaps and edited migrations are rejected" {
+    let known: Vec<Migration> = [mig(1), mig(2)]
+    let applied: Vec<AppliedMigration> = [rec(mig(1)), rec(mig(2)), rec(mig(3))]
+    assert (try plan_migrations(applied, known)) is .Err(StoreError.SchemaTooNew { found: 3, supported: 2 })
+    assert (try plan_migrations([rec(mig(2))], known)) is .Err(StoreError.MigrationGap { expected: 1, found: 2 })
+    let edited = mig(1)
+    edited.statements.push("CREATE INDEX i ON t1(x)")
+    assert (try plan_migrations([rec(mig(1))], [edited, mig(2)])) is .Err(StoreError.ChecksumMismatch { version: 1 })
+    assert (try validate_schema([rec(mig(1))], known)) is .Err(StoreError.NotMigrated { needed: 2, found: 1 })
+}

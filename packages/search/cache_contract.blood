@@ -1,0 +1,76 @@
+namespace search
+
+@derive(Eq, Show)
+pub struct CacheFailure {
+    pub case: str
+}
+
+priv fn cc_check(ok: bool, case: str) fails { CacheFailure } {
+    if !ok { fail CacheFailure { case: case.clone() } }
+}
+
+priv fn is_hit(g: CacheGet, want: str) -> bool {
+    match g {
+        CacheGet.Hit(v) => v == want
+        _ => false
+    }
+}
+
+priv fn is_miss(g: CacheGet) -> bool {
+    match g {
+        CacheGet.Miss => true
+        _ => false
+    }
+}
+
+priv fn ckey(scope: core.TenantScope, q: str, snap: str) -> str {
+    cache_key(scope, q, SearchFilter.open(scope), [snap.clone()], "read")
+}
+
+/// The contract every `CacheStore` layer passes: round trips, tenant-scoped keys and invalidation,
+/// snapshot-targeted invalidation, TTL, counters and rejection of unscoped keys. `clocked` backends
+/// take expiry from the `now` argument (Postgres); server-clocked ones (Redis) expire in real time.
+pub fn run_cache_contract(clocked: bool) needs { CacheStore } fails { CacheFailure } {
+    let a = core.TenantScope.Tenant { id: "a" }
+    let b = core.TenantScope.Tenant { id: "b" }
+    let ps = core.TenantScope.Public
+    let ka = ckey(a, "routes", "s1")
+    let kb = ckey(b, "routes", "s1")
+    cc_check(is_miss(CacheStore.get(ka, 0)), "empty cache misses")?
+    cc_check(CacheStore.set(ka, "page-a", 100, 0), "set stores")?
+    cc_check(is_hit(CacheStore.get(ka, 1), "page-a"), "set then get")?
+    cc_check(is_miss(CacheStore.get(kb, 1)), "another tenant's identical query is a separate key")?
+    cc_check(CacheStore.set(kb, "page-b", 100, 0), "tenant b stores")?
+    cc_check(is_hit(CacheStore.get(kb, 1), "page-b") && is_hit(CacheStore.get(ka, 1), "page-a"), "tenants never read each other's entries")?
+    cc_check(CacheStore.set(ka, "page-a2", 100, 0) && is_hit(CacheStore.get(ka, 1), "page-a2"), "set replaces")?
+
+    let k2 = ckey(a, "other", "s2")
+    cc_check(CacheStore.set(k2, "p2", 100, 0), "second entry")?
+    cc_check(CacheStore.set(ckey(ps, "routes", "s1"), "pub", 100, 0), "public entry")?
+    cc_check(CacheStore.invalidate(scope_prefix(a), "snap:s1") == 1, "snapshot invalidation removes the matching entry only")?
+    cc_check(is_miss(CacheStore.get(ka, 2)) && is_hit(CacheStore.get(k2, 2), "p2"), "other snapshots survive")?
+    cc_check(CacheStore.invalidate(scope_prefix(a), "") == 1, "tenant invalidation removes the rest of that tenant")?
+    cc_check(is_hit(CacheStore.get(kb, 3), "page-b") && is_hit(CacheStore.get(ckey(ps, "routes", "s1"), 3), "pub"), "other tenants and public survive tenant invalidation")?
+    cc_check(CacheStore.invalidate("no-scope|", "") == 0, "an unscoped prefix removes nothing")?
+    cc_check(!CacheStore.set("no-scope-key", "x", 100, 0) && !CacheStore.delete("no-scope-key"), "unscoped keys are rejected")?
+    cc_check(CacheStore.delete(kb) && !CacheStore.delete(kb), "delete reports whether it removed")?
+
+    if clocked {
+        let kt = ckey(a, "ttl", "s1")
+        cc_check(CacheStore.set(kt, "soon", 5, 10), "ttl entry")?
+        cc_check(is_hit(CacheStore.get(kt, 14), "soon") && is_miss(CacheStore.get(kt, 15)), "an entry expires at now + ttl")?
+        cc_check(is_miss(CacheStore.get(kt, 16)), "an expired entry stays gone")?
+    }
+    let s = CacheStore.stats()
+    cc_check(s.hits >= 6 && s.misses >= 3 && s.errors == 0, "counters track hits and misses without errors")?
+}
+
+/// A dead backend degrades to misses and never raises: callers fall back to the database.
+pub fn run_cache_failure_contract() needs { CacheStore } fails { CacheFailure } {
+    let k = ckey(core.TenantScope.Tenant { id: "a" }, "q", "s1")
+    cc_check(CacheStore.get(k, 0) is CacheGet.Error, "a dead backend reads as an error")?
+    cc_check(!CacheStore.set(k, "v", 10, 0) && !CacheStore.delete(k) && CacheStore.invalidate(scope_prefix(core.TenantScope.Tenant { id: "a" }), "") == 0, "writes fail softly")?
+    cc_check(CacheStore.stats().errors >= 4, "errors are counted")?
+    let loads = cached_or_load_store(k, 10, 0, { => "from-db" })
+    cc_check(loads == "from-db", "the database path answers when the cache is down")?
+}

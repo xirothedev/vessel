@@ -1,0 +1,12 @@
+/// `vessel-bench`: storage and retrieval benchmark runner (ADR-0004/0008 resource gates).
+Package {
+    name: "vessel-bench"
+    version: "0.1.0"
+    entry: "vessel_bench.main"
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "ingest" }
+        Dep { name: "store", caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
+        Dep { name: "search", caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
+    ]
+}

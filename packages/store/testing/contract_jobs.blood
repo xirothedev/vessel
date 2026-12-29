@@ -1,0 +1,99 @@
+namespace store
+
+priv fn job(key: str, priority: i64, budget: u64) -> JobInput {
+    JobInput { coalescing_key: key.clone(), kind: "ingest", priority, attempt_budget: budget, library_id: .None, requested_by: "operator" }
+}
+
+priv fn created(e: Enqueued) -> i64 fails { ContractFailure } {
+    match e {
+        Enqueued.Created { id } => id
+        Enqueued.Coalesced { .. } => fail ContractFailure { case: "expected a new job" }
+    }
+}
+
+priv fn claim(scope: core.TenantScope, owner: str, now: u64) -> Option<JobRow> needs { Store } fails { StoreError } {
+    Store.claim_job(scope, owner, 30, now)?
+}
+
+priv fn state_of(scope: core.TenantScope, id: i64) -> str needs { Store } fails { StoreError } {
+    match Store.get_job(scope, id)? {
+        .Some(j) => j.state.clone()
+        .None => "missing"
+    }
+}
+
+priv fn lease_of(scope: core.TenantScope, id: i64) -> Option<u64> needs { Store } fails { StoreError } {
+    match Store.get_job(scope, id)? {
+        .Some(j) => j.lease_expires_at
+        .None => .None
+    }
+}
+
+priv fn error_of(scope: core.TenantScope, id: i64) -> Option<str> needs { Store } fails { StoreError } {
+    match Store.get_job(scope, id)? {
+        .Some(j) => j.error.clone()
+        .None => .None
+    }
+}
+
+/// Queue schema behavior: coalescing, claims, leases, heartbeats, retries within the attempt budget,
+/// cancellation, attempt history and scope isolation. Times are explicit so the suite is deterministic.
+pub fn contract_queue() needs { Store } fails { StoreError, ContractFailure } {
+    let ps = core.TenantScope.Public
+    let a = tenant("a")
+    let b = tenant("b")
+    let j1 = created(Store.enqueue_job(ps, job("ingest:next", 1, 2))?)?
+    expect(Store.enqueue_job(ps, job("ingest:next", 9, 2))? == Enqueued.Coalesced { id: j1 }, "same coalescing key is one job")?
+    let j2 = created(Store.enqueue_job(ps, job("ingest:react", 5, 2))?)?
+    expect(created(Store.enqueue_job(a, job("ingest:next", 1, 2))?)? > 0, "coalescing keys are scoped")?
+
+    let c1 = claim(ps, "w1", 100)?
+    expect(c1.is_some(), "a job is claimed")?
+    let first = c1 ?? fail ContractFailure { case: "claim" }
+    expect(first.id == j2 && first.state == "running" && first.attempt == 1 && first.lease_owner == .Some("w1") && first.lease_expires_at == .Some(130), "highest priority first, lease recorded")?
+    let second = claim(ps, "w2", 101)? ?? fail ContractFailure { case: "second claim" }
+    expect(second.id == j1, "a leased job is not claimed twice")?
+    expect(claim(ps, "w3", 102)?.is_none(), "nothing left to claim")?
+    expect(claim(b, "w9", 102)?.is_none() && claim(a, "w9", 102)?.is_some(), "workers only see their own scope's jobs")?
+
+    expect(Store.heartbeat_job(ps, j2, "w1", 30, 110)? == Heartbeat.Extended, "heartbeat extends the lease")?
+    expect(lease_of(ps, j2)? == .Some(140), "lease moved to 140")?
+    expect(Store.heartbeat_job(ps, j2, "w2", 30, 111)? == Heartbeat.LeaseLost, "another worker cannot heartbeat")?
+    expect_code(try Store.finish_job(ps, j2, "w2", .None, false, 112), "conflict", "another worker cannot finish")?
+    expect(Store.finish_job(ps, j2, "w1", .None, false, 120)? == "succeeded", "success finishes the job")?
+    expect_code(try Store.finish_job(ps, j2, "w1", .None, false, 121), "conflict", "a finished job cannot finish again")?
+
+    let again = claim(ps, "w3", 200)? ?? fail ContractFailure { case: "reclaim" }
+    expect(again.id == j1 && again.attempt == 2 && again.lease_owner == .Some("w3"), "an expired lease is reclaimed as a new attempt")?
+    expect(Store.heartbeat_job(ps, j1, "w2", 30, 201)? == Heartbeat.LeaseLost, "the old owner lost the lease")?
+    expect(Store.finish_job(ps, j1, "w3", .Some("upstream 503"), true, 210)? == "failed", "no retry once the attempt budget is spent")?
+    let history: Vec<str> = ["${t.attempt}:${t.worker}:${t.outcome}" for t in Store.job_attempts(ps, j1)?]
+    expect(history == ["1:w2:lease_expired", "2:w3:failed"], "attempt history")?
+    expect(error_of(ps, j1)? == .Some("upstream 503"), "error recorded")?
+
+    let j3 = created(Store.enqueue_job(ps, job("ingest:retry", 1, 3))?)?
+    let t1 = claim(ps, "w1", 300)? ?? fail ContractFailure { case: "retry claim" }
+    expect(t1.id == j3 && Store.finish_job(ps, j3, "w1", .Some("timeout"), true, 301)? == "queued", "a retryable failure requeues")?
+    let t2 = claim(ps, "w1", 302)? ?? fail ContractFailure { case: "retry reclaim" }
+    expect(t2.attempt == 2 && Store.finish_job(ps, j3, "w1", .None, false, 303)? == "succeeded", "the retry succeeds")?
+    let outcomes: Vec<str> = [t.outcome.clone() for t in Store.job_attempts(ps, j3)?]
+    expect(outcomes == ["failed", "succeeded"], "retry history")?
+    let j4 = created(Store.enqueue_job(ps, job("ingest:fatal", 1, 5))?)?
+    let _ = claim(ps, "w1", 400)?
+    expect(Store.finish_job(ps, j4, "w1", .Some("bad input"), false, 401)? == "failed", "a non-retryable failure is final")?
+
+    let j5 = created(Store.enqueue_job(ps, job("ingest:expire", 1, 1))?)?
+    let _ = claim(ps, "w1", 500)?
+    expect(claim(ps, "w2", 600)?.is_none() && state_of(ps, j5)? == "failed", "expiry with no attempts left fails the job")?
+    let j6 = created(Store.enqueue_job(ps, job("ingest:cancel-queued", 1, 1))?)?
+    expect(Store.cancel_job(ps, j6, "operator")? == "cancelled" && claim(ps, "w1", 700)?.is_none(), "a queued job cancels at once")?
+    let j7 = created(Store.enqueue_job(ps, job("ingest:cancel-running", 1, 1))?)?
+    let _ = claim(ps, "w1", 800)?
+    expect(Store.cancel_job(ps, j7, "operator")? == "running", "a running job is asked to stop")?
+    expect(Store.heartbeat_job(ps, j7, "w1", 30, 810)? == Heartbeat.Cancelled && state_of(ps, j7)? == "cancelled", "the next heartbeat ends it")?
+    let j8 = created(Store.enqueue_job(ps, job("ingest:fresh", 1, 1))?)?
+    expect(created(Store.enqueue_job(ps, job("ingest:cancel-running", 1, 1))?)? > j8, "a finished key can be queued again")?
+    expect(Store.get_job(b, j8)?.is_none(), "jobs are invisible to other scopes")?
+    expect_code(try Store.cancel_job(b, j8, "x"), "not_found", "other scopes cannot cancel")?
+    expect(Store.count_rows("ingestion_job_attempts")? >= 8, "attempts are recorded")?
+}

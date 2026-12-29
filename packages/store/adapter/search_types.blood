@@ -1,0 +1,78 @@
+namespace store
+
+/// A lexical query against active snapshots (ADR-0006). Empty lists and `None` mean "no constraint".
+/// Every filter is applied in the database before ranking, never after.
+pub struct SearchQuery {
+    pub scope: core.TenantScope
+    pub text: str
+    /// Canonical library IDs (`/org/project`).
+    pub library_ids: Vec<str>
+    /// Explicit version. It never falls back to another version: no active snapshot means no hits.
+    /// Without it each library answers from its newest active version.
+    pub version: Option<str>
+    pub language: Option<str>
+    pub page_kind: Option<str>
+    /// Source set of the snapshot (`docs`, `git`, `openapi`, ...).
+    pub source: Option<str>
+    pub ecosystem: Option<str>
+    pub include_globs: Vec<str>
+    pub exclude_globs: Vec<str>
+    /// Candidate pool size (ADR-0006: 50).
+    pub pool: u64
+}
+
+pub fn SearchQuery.open(scope: core.TenantScope, text: str) -> SearchQuery {
+    SearchQuery {
+        scope: scope.clone(), text: text.clone(), library_ids: [], version: .None, language: .None, page_kind: .None,
+        source: .None, ecosystem: .None, include_globs: [], exclude_globs: [], pool: core.LEXICAL_POOL,
+    }
+}
+
+/// Where a hit came from: enough to cite it without reading the chunk again.
+@derive(Eq, std.Json)
+pub struct Citation {
+    /// Canonical URL or repository path of the document.
+    pub url_or_path: str
+    pub snapshot_id: i64
+    pub content_hash: str
+}
+
+/// One lexical candidate. `bm25_milli` is the BM25 score (higher is better) times 1000.
+@derive(Eq, std.Json)
+pub struct Candidate {
+    pub chunk_id: i64
+    pub doc_id: i64
+    pub snapshot_id: i64
+    pub library_id: i64
+    pub canonical_id: str
+    pub bm25_milli: u64
+    pub snippet: str
+    pub title: str
+    pub heading_path: str
+    pub url_or_path: str
+    pub version: str
+    pub source: str
+    pub language: str
+    pub page_kind: str
+    pub ordinal: u64
+    /// `YYYYMMDD` as a number, 0 when unknown.
+    pub release_date: u64
+    pub citation: Citation
+}
+
+/// A stored embedding for one chunk under one model revision.
+pub struct EmbeddingInput {
+    pub chunk_id: i64
+    pub provider: str
+    pub model: str
+    pub revision: str
+    pub vector: Vec<f64>
+}
+
+/// A chunk ranked by vector similarity (cosine, times 1_000_000).
+@derive(Copy, Eq)
+pub struct VectorCandidate {
+    pub chunk_id: i64
+    pub snapshot_id: i64
+    pub similarity_micro: i64
+}

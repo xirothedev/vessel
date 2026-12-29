@@ -1,0 +1,89 @@
+namespace search
+
+/// A cache whose every read fails: retrieval must fall back to the database.
+@derive(Copy)
+priv struct BrokenCache {
+    errors: u64
+}
+
+impl CacheAdapter for BrokenCache {
+    fn get(mut c: BrokenCache, key: str, now: u64) -> CacheGet {
+        c.errors += 1
+        CacheGet.Error
+    }
+    fn set(mut c: BrokenCache, key: str, value: str, ttl: u64, now: u64) -> bool { false }
+    fn delete(mut c: BrokenCache, key: str) -> bool { false }
+    fn invalidate(mut c: BrokenCache, prefix: str, needle: str) -> u64 { 0 }
+    fn stats(c: BrokenCache) -> CacheStats {
+        CacheStats { hits: 0, misses: 0, evictions: 0, errors: c.errors, entries: 0, bytes: 0 }
+    }
+}
+
+priv fn request(text: str, limit: u64, cursor: Option<str>) -> RetrieveRequest {
+    RetrieveRequest {
+        filter: SearchFilter.open(core.TenantScope.Public), query: text.clone(), cursor: cursor.clone(),
+        cursor_key: "test-cursor-key", limit, vector: .None, ttl: 60,
+    }
+}
+
+priv fn paths(p: Page) -> Vec<str> {
+    [h.candidate.url_or_path.clone() for h in p.hits]
+}
+
+priv fn rejected(mut c: LruCache, req: RetrieveRequest) -> bool needs { store.Store } fails { store.ContractFailure } {
+    try {
+        let _ = retrieve(mut c, req, 3)?
+        false
+    } catch {
+        core.CoreError.InvalidCursor { .. } => true
+        _ => fail store.ContractFailure { case: "unexpected failure" }
+    }
+}
+
+test "retrieve ranks, pages, caches and falls back deterministically" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-retrieve")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            store.seed_catalog()?
+            let lru = LruCache.new(100, 1_000_000)
+            let all = retrieve(mut lru, request("routes", 10, .None), 0)?
+            assert paths(all) == ["docs/routing.md", "api/config.md"] || paths(all) == ["api/config.md", "docs/routing.md"]
+            assert all.hits[0].score_bp >= all.hits[1].score_bp && all.next_cursor.is_none() && !all.used_vectors
+            assert all.hits[0].candidate.citation.snapshot_id > 0
+            let broken = BrokenCache { errors: 0 }
+            assert retrieve(mut broken, request("routes", 10, .None), 0)? == all
+            assert broken.stats().errors == 1
+
+            let p1 = retrieve(mut lru, request("routes", 1, .None), 1)?
+            assert lru.stats().hits == 1
+            let .Some(c1) = p1.next_cursor.clone() else { fail store.ContractFailure { case: "cursor" } }
+            let p2 = retrieve(mut lru, request("routes", 1, .Some(c1.clone())), 2)?
+            assert p2.next_cursor.is_none() && [p1.hits[0].clone(), p2.hits[0].clone()] == all.hits
+            assert rejected(mut lru, request("caching", 1, .Some(c1.clone())))?
+            let other = RetrieveRequest { filter: SearchFilter.open(core.TenantScope.Tenant { id: "a" }), ..request("routes", 1, .Some(c1)) }
+            assert rejected(mut lru, other)?
+
+            let routing = all.hits[0].candidate.clone()
+            let config = all.hits[1].candidate.clone()
+            let e = store.EmbeddingInput { chunk_id: config.chunk_id, provider: "t", model: "m", revision: "r1", vector: [1.0f64, 0.0] }
+            let _ = store.Store.put_embedding(core.TenantScope.Public, e)?
+            let _ = store.Store.put_embedding(core.TenantScope.Public, store.EmbeddingInput { chunk_id: routing.chunk_id, vector: [0.0f64, 1.0], ..e })?
+            let qv = QueryVector { model_revision: "r1", current_revision: "r1", vector: [1.0f64, 0.0] }
+            let hybrid = retrieve(mut lru, RetrieveRequest { vector: .Some(qv.clone()), ..request("routes", 10, .None) }, 4)?
+            assert hybrid.used_vectors && hybrid.hits.len() == 2
+            assert retrieve(mut broken, RetrieveRequest { vector: .Some(qv.clone()), ..request("routes", 10, .None) }, 4)? == hybrid
+            let stale = retrieve(mut lru, RetrieveRequest { vector: .Some(QueryVector { current_revision: "r2", ..qv }), ..request("routes", 10, .None) }, 5)?
+            assert stale.dropped_stale && !stale.used_vectors && paths(stale) == paths(all)
+
+            let before = lru.stats().hits
+            let .Some(next) = store.Store.find_library(core.TenantScope.Public, "/vercel/next.js")? else { fail store.ContractFailure { case: "next" } }
+            let v = store.Store.put_version(core.TenantScope.Public, store.dated_version(next.id, "16.0.0", "2025-10-01"))?
+            let _ = store.publish(core.TenantScope.Public, next.id, v, "docs", [store.doc("docs/routing.md", "Routing", "# Routing\n\nRoutes now live in the routes folder.\n")], true)?
+            let fresh = retrieve(mut lru, request("routes", 10, .None), 6)?
+            assert lru.stats().hits == before && paths(fresh) == ["docs/routing.md"]
+        }
+    }
+}

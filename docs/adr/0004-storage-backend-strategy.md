@@ -117,3 +117,7 @@ the measured baseline for the lightweight SQLite mode.
   records the shared schema and default lexical BM25 ranking, while Postgres and
   alternate search-stack performance remain benchmarked follow-ups before any
   non-FTS stack is selected as default.
+
+## Implementation status and benchmark outcome (#27)
+
+Implemented: `Store.Sqlite` and `Store.Pg` behind one contract with a shared contract and parity suite. The SQLite self-host gates (`<100 MB` idle RSS, `<1 s` cold start, p95 `<300 ms`, `1 vCPU / 512 MB`, about 100 libraries) were measured and pass with wide margins; see [storage-benchmarks.md](../research/storage-benchmarks.md). FTS5/BM25 is the SQLite lexical stack and Postgres FTS plus trigram is the Postgres stack, so no alternative search stack is selected and none ships. The decision above is unchanged.

@@ -1,0 +1,78 @@
+namespace store
+
+priv fn urls_of(hits: Vec<Candidate>) -> str {
+    std.text.join(["${h.url_or_path}@${h.version}" for h in hits], ",")
+}
+
+priv fn pcode_file(path: str, body: str, names: Vec<str>) -> CodeFileInput {
+    let symbols = [
+        CodeSymbolInput { name: n.clone(), qualified_name: n.clone(), kind: "function", start_line: 1, end_line: 3, signature: .Some("$n()"), exported: true }
+        for n in names
+    ]
+    CodeFileInput { path: path.clone(), size: body.len(), has_nul: false, content: body.clone(), symbols, references: [] }
+}
+
+/// Seed a fresh database with one fixture covering every parity area, then return a normalized,
+/// ID-free description of what the adapter answers. Two adapters agree when the vectors are equal.
+/// Ranking scores differ by design (`fts5_bm25` against `ts_rank_cd`), so only orders appear here.
+pub fn parity_view() -> Vec<str> needs { Store } fails { StoreError, ContractFailure } {
+    let known = Store.migrations()
+    let _ = Store.migrate(known)?
+    let ps = core.TenantScope.Public
+    Store.put_tenant(ps, "a", "A")?
+    seed_catalog()?
+    let out: Vec<str> = []
+    for q in ["middleware redirects", "routes", "getServerSideProps", "cookies session", "nothing-matches-this"] {
+        out.push("search $q => ${urls_of(Store.search_chunks(find(ps, q))?)}")
+    }
+    out.push("v14 routes => ${urls_of(Store.search_chunks(SearchQuery { version: .Some("14.0.0"), ..find(ps, "routes") })?)}")
+    out.push("api routes => ${urls_of(Store.search_chunks(SearchQuery { page_kind: .Some("api"), ..find(ps, "routes") })?)}")
+    out.push("glob => ${urls_of(Store.search_chunks(SearchQuery { include_globs: ["docs/**"], exclude_globs: ["docs/legacy.md"], ..find(ps, "pages routes") })?)}")
+
+    let react = Store.put_library(ps, lib_input("/facebook/react", "react"))?
+    let v18 = Store.put_version(ps, dated_version(react, "18.3.1", "2024-04-25"))?
+    let hooks = doc("hooks.md", "Hooks", "# Hooks\n\nuseEffect runs after render.\n\n## Cleanup\n\nReturn a cleanup function.\n")
+    let s1 = Store.commit_snapshot(ps, snapshot_input(react, v18, Completeness.Completed, [hooks.clone()]))?
+    let s2 = Store.commit_snapshot(ps, snapshot_input(react, v18, Completeness.Completed, [hooks, doc("intro.md", "Intro", "# Intro\n\nReact builds user interfaces.\n")]))?
+    out.push("receipts ${s1.documents_new}/${s1.chunks_new} ${s2.documents_reused}/${s2.documents_new}/${s2.chunks_reused}/${s2.chunks_new}")
+    out.push("activate ${Store.activate_snapshot(ps, s1.snapshot_id, false)? == Activation.Activated { previous: .None }} ${Store.activate_snapshot(ps, s2.snapshot_id, false)? == Activation.Activated { previous: .Some(s1.snapshot_id) }}")
+    out.push("chunks => ${std.text.join(["${c.heading_path}:${c.ordinal}" for c in Store.snapshot_chunks(ps, s2.snapshot_id)?], ",")}")
+    out.push("cleanup => ${urls_of(Store.search_chunks(find(ps, "cleanup"))?)}")
+
+    let st = resolver.AliasState { library_id: "/facebook/react", kind: resolver.AliasKind.PackageName, active: true }
+    let _ = Store.append_alias_revision(ps, AliasChange { alias: "React", op: resolver.RevisionOp.Create, state: .Some(st), actor: "op", reason: "" })?
+    let al = resolver.AliasState { library_id: "/facebook/react", kind: resolver.AliasKind.Alias, active: true }
+    let _ = Store.append_alias_revision(ps, AliasChange { alias: "reactjs", op: resolver.RevisionOp.Create, state: .Some(al), actor: "op", reason: "" })?
+    let _ = Store.append_alias_revision(ps, AliasChange { alias: "reactjs", op: resolver.RevisionOp.Disable, state: .None, actor: "op", reason: "retired" })?
+    out.push("history => ${std.text.join(["${r.revision}:${op_text(r.op)}" for r in Store.alias_history(ps, "reactjs")?], ",")}")
+    for q in ["/Facebook/React", "react", "reactjs", "reac"] {
+        out.push("resolve $q => ${match resolve_library(ps, q)? { resolver.Resolution.Resolved { library_id, via } => "$library_id/$via", resolver.Resolution.Candidates(c) => "candidates", _ => "other" }}")
+    }
+
+    let next = Store.find_library(ps, "/vercel/next.js")? ?? fail ContractFailure { case: "parity next" }
+    let app = Store.put_library(tenant("a"), lib_input("/acme/app", "app"))?
+    let rel = RelationInput { source_library_id: next.id, source_version_id: .None, target_library_id: .None, target_package: "react", target_ecosystem: "npm", relation_kind: "peer", specifier: "^18", resolved_version: .Some("18.3.1"), provenance: "package.json", citation: .Some("package.json") }
+    let _ = Store.put_relation(ps, rel)?
+    let _ = Store.put_relation(tenant("a"), RelationInput { source_library_id: app, relation_kind: "dependency", ..rel })?
+    for sc in [ps.clone(), tenant("a")] {
+        let page = Store.dependents(DependentQuery { scope: sc.clone(), target: "/facebook/react", target_version: .None, kinds: [], cursor: .None, limit: 10 })?
+        out.push("dependents ${sc.key()} => ${std.text.join(["${r.dependent_canonical_id}:${r.relation_kind}:${r.visibility}" for r in page.rows], ",")}")
+    }
+
+    let swr = Store.put_library(ps, lib_input("/vercel/swr", "swr"))?
+    let sv1 = Store.put_version(ps, dated_version(swr, "2.0.0", "2023-01-01"))?
+    let sv2 = Store.put_version(ps, dated_version(swr, "2.1.0", "2023-06-01"))?
+    let a_src = "export function useSWR() {\n  return 1\n}\n"
+    let b_src = "export function useSWR() {\n  return 2\n}\n"
+    let c1 = publish(ps, swr, sv1, "git", [code_doc_input("src/a.ts", a_src)], true)?
+    let c2 = publish(ps, swr, sv2, "git", [code_doc_input("src/a.ts", b_src)], true)?
+    let bin = CodeFileInput { path: "logo.png", size: 90, has_nul: true, content: "", symbols: [], references: [] }
+    let ci = CodeIndexInput { snapshot_id: c1, source_id: .None, repo_locator: "https://github.com/vercel/swr", resolved_commit: "1111111111111111111111111111111111111111", indexer_version: "i1", grammar_version: "g1", parser_version: "p1", files: [pcode_file("src/a.ts", a_src, ["useSWR"]), bin] }
+    let _ = Store.commit_code_index(ps, ci)?
+    let _ = Store.commit_code_index(ps, CodeIndexInput { snapshot_id: c2, resolved_commit: "2222222222222222222222222222222222222222", files: [pcode_file("src/a.ts", b_src, ["useSWR"])], ..ci })?
+    out.push("unindexed => ${std.text.join(["${u.path}:${u.reason}" for u in Store.unindexed_files(ps, c1)?], ",")}")
+    let d = Store.diff_inputs(ps, c1, c2)?
+    out.push("diff => ${std.text.join(["${f.path}:${f.change}" for f in d.files], ",")} ${d.from_symbols.len()}/${d.to_symbols.len()}")
+    out.push("code search => ${urls_of(Store.search_chunks(SearchQuery { page_kind: .Some("source_code"), ..find(ps, "useSWR") })?)}")
+    out
+}

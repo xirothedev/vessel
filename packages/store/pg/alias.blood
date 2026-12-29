@@ -1,0 +1,91 @@
+namespace store
+
+priv fn pg_state_at(rs: PgRows, row: u64, col: u64) -> Option<resolver.AliasState> {
+    let .Some(kind) = pcell_opt_str(rs, row, col + 1) else { return .None }
+    .Some(resolver.AliasState { library_id: pcell_str(rs, row, col), kind: kind_of(kind), active: pcell_i64(rs, row, col + 2) == 1 })
+}
+
+priv fn pg_history(mut c: pg.Conn, scope_key: str, alias: str) -> Vec<resolver.AliasRevision> needs { PgHost } fails { StoreError } {
+    let sql = "SELECT r.revision, r.action, pl.canonical_id, r.prev_kind, r.prev_active, nl.canonical_id, r.next_kind, r.next_active FROM library_alias_revisions r LEFT JOIN libraries pl ON pl.id = r.prev_library_id LEFT JOIN libraries nl ON nl.id = r.next_library_id WHERE r.scope_key = ?1 AND r.alias = ?2 ORDER BY r.revision"
+    let rs = pg_query(mut c, sql, [pt(scope_key), pt(alias)])?
+    [resolver.AliasRevision {
+        alias: alias.clone(), revision: pcell_i64(rs, k, 0).to_u64(), op: op_of(pcell_str(rs, k, 1)),
+        previous: pg_state_at(rs, k, 2), next: pg_state_at(rs, k, 5),
+    } for k in 0..rs.len()]
+}
+
+/// Library row ID for a canonical ID visible to `scope` (own private first).
+priv fn pg_library_id(mut c: pg.Conn, scope: core.TenantScope, canonical: str) -> i64 needs { PgHost } fails { StoreError } {
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = [pt(canonical_or_fail(canonical)?)]
+    for k in keys { p.push(pt(k)) }
+    let rs = pg_query(mut c, "SELECT id FROM libraries WHERE canonical_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY scope_key = 'public', id LIMIT 1", p)?
+    if rs.len() == 0 { fail StoreError.NotFound { what: "library $canonical" } }
+    pcell_i64(rs, 0, 0)
+}
+
+priv fn pg_state_params(mut c: pg.Conn, scope: core.TenantScope, s: Option<resolver.AliasState>) -> Vec<pg.Param> needs { PgHost } fails { StoreError } {
+    match s {
+        .Some(st) => [pi(pg_library_id(mut c, scope, st.library_id)?), pt(kind_text(st.kind)), pb(st.active)]
+        .None => [pg.Param.null(), pg.Param.null(), pg.Param.null()]
+    }
+}
+
+/// Upsert the alias's current-state row and return its ID.
+priv fn pg_alias_row(mut c: pg.Conn, scope: core.TenantScope, rev: resolver.AliasRevision) -> i64 needs { PgHost } fails { StoreError } {
+    let key = scope.key()
+    let rs = pg_query(mut c, "SELECT id FROM library_aliases WHERE scope_key = ?1 AND alias = ?2", [pt(key), pt(rev.alias)])?
+    let shown = match rev.next.clone() {
+        .Some(st) => st
+        .None => rev.previous.clone() ?? resolver.AliasState { library_id: "", kind: resolver.AliasKind.Alias, active: false }
+    }
+    let lib = pg_library_id(mut c, scope, shown.library_id)?
+    let active = rev.next.is_some() && shown.active
+    let retired = if rev.next.is_none() { "CURRENT_TIMESTAMP" } else { "NULL" }
+    if rs.len() == 0 {
+        let p = pg_scope_params(scope)
+        for v in [pt(rev.alias), pt(kind_text(shown.kind)), pi(lib), pb(active), pu(rev.revision)] { p.push(v.clone()) }
+        return pg_insert(mut c, "INSERT INTO library_aliases (tenant_id, visibility, scope_key, alias, alias_kind, library_id, active, revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", p)?
+    }
+    let id = pcell_i64(rs, 0, 0)
+    let _ = pg_run(mut c, "UPDATE library_aliases SET alias_kind = ?1, library_id = ?2, active = ?3, revision = ?4, retired_at = $retired WHERE id = ?5", [pt(kind_text(shown.kind)), pi(lib), pb(active), pu(rev.revision), pi(id)])?
+    id
+}
+
+/// Append-only alias revision: the history row and the current-state row commit together.
+pub fn pg_append_alias_revision(cfg: PgConfig, scope: core.TenantScope, change: AliasChange) -> resolver.AliasRevision needs { PgHost } fails { StoreError } {
+    let alias = resolver.normalize_alias(change.alias)
+    if alias.is_empty() { fail StoreError.Conflict { detail: "empty alias" } }
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let _ = pg_query(mut c, "SELECT pg_advisory_xact_lock(hashtext(?1))", [pt("alias:${scope.key()}:$alias")])?
+    let history = pg_history(mut c, scope.key(), alias)?
+    let rev = try { resolver.next_revision(alias, history, change.op, change.state)? } catch {
+        core.CoreError.NotFound { what } => fail StoreError.NotFound { what: what.clone() }
+        e => fail StoreError.Conflict { detail: e.message() }
+    }
+    let alias_id = pg_alias_row(mut c, scope, rev)?
+    let p = pg_scope_params(scope)
+    for v in [pi(alias_id), pt(alias), pu(rev.revision), pt(op_text(rev.op))] { p.push(v.clone()) }
+    for v in pg_state_params(mut c, scope, rev.previous)? { p.push(v.clone()) }
+    for v in pg_state_params(mut c, scope, rev.next)? { p.push(v.clone()) }
+    for v in [pt(change.actor), pt(change.reason)] { p.push(v.clone()) }
+    let _ = pg_run(mut c, "INSERT INTO library_alias_revisions (tenant_id, visibility, scope_key, alias_id, alias, revision, action, prev_library_id, prev_kind, prev_active, next_library_id, next_kind, next_active, actor, reason) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)", p)?
+    pg_commit(mut c)?
+    rev
+}
+
+pub fn pg_alias_history(cfg: PgConfig, scope: core.TenantScope, alias: str) -> Vec<resolver.AliasRevision> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    pg_history(mut c, scope.key(), resolver.normalize_alias(alias))?
+}
+
+pub fn pg_alias_rows(cfg: PgConfig, scope: core.TenantScope) -> Vec<resolver.AliasEntry> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let sql = "SELECT a.alias, l.canonical_id, a.alias_kind, a.active FROM library_aliases a JOIN libraries l ON l.id = a.library_id WHERE a.active = 1 AND a.scope_key IN (${placeholders(1, keys.len())}) ORDER BY a.alias, l.canonical_id"
+    let rs = pg_query(mut c, sql, [pt(k) for k in keys])?
+    [resolver.AliasEntry { alias: pcell_str(rs, k, 0), library_id: pcell_str(rs, k, 1), kind: kind_of(pcell_str(rs, k, 2)), active: true } for k in 0..rs.len()]
+}

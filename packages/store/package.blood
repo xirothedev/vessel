@@ -2,5 +2,16 @@
 Package {
     name: "store"
     version: "0.1.0"
-    deps: [Dep { name: "core" }]
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "ingest" }
+        Dep { name: "resolver" }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+    ffi: Ffi {
+        symbols: ["vessel_fts_open", "vessel_fts_close", "vessel_fts_rank"]
+        linux: Link { c_sources: ["sqlite/ffi/vessel_fts.c"], libs: ["sqlite3"] }
+        macos: Link { c_sources: ["sqlite/ffi/vessel_fts.c"], libs: ["sqlite3"] }
+    }
 }

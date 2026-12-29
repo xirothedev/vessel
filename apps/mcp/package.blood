@@ -5,9 +5,9 @@ Package {
     entry: "vessel_mcp.main"
     deps: [
         Dep { name: "core" }
-        Dep { name: "store" }
+        Dep { name: "store", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
         Dep { name: "resolver" }
-        Dep { name: "search" }
+        Dep { name: "search", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
         Dep { name: "codemod" }
     ]
 }

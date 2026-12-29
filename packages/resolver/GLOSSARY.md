@@ -12,3 +12,7 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Composition verdict**: The evidence-backed status of a resolved composition: compatible, needs_migration, incompatible, or unknown.
 - **Composition recipe**: Cited, non-executable guidance describing how to install, configure, or compose a package/version set.
 - **Agent grounding**: The use of composition facts by an agent to select accurate documentation versions, understand dependency kinds, and avoid unsupported compatibility claims.
+
+- **Alias revision**: One append-only record of an alias create, update, disable, or delete, linking its previous and next state; history is never rewritten.
+- **Candidate**: A ranked fuzzy suggestion for an unresolved name; it never resolves a library on its own.
+- **Resolution precedence**: The fixed global order for resolving a name: canonical ID, then exact active alias or package name, then ranked candidates; fuzzy matches never auto-resolve. Storage-backed alias rows are read through the same order in every backend.

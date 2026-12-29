@@ -1,0 +1,105 @@
+namespace search
+
+/// A lexical candidate from the BM25 pool. `bm25_milli` is the raw BM25 score times 1000.
+pub struct Hit {
+    pub chunk_id: str
+    pub bm25_milli: u64
+    pub title: str
+    pub section_path: str
+    pub page_kind: str
+    pub language: str
+    pub release_date: u64
+    pub ordinal: u64
+    pub identifiers: Vec<str>
+}
+
+/// A hit with its final score and the signals used for tie-breaking.
+pub struct Scored {
+    pub chunk_id: str
+    pub score_bp: u64
+    pub title_bp: u64
+    pub exact_identifier: bool
+    pub language_match: bool
+    pub release_date: u64
+    pub ordinal: u64
+}
+
+/// Weight of the normalized BM25 component, in basis points of the final score.
+pub const W_BM25: u64 = 10000
+pub const W_TITLE_EXACT: u64 = 3000
+pub const W_TITLE_ALL: u64 = 2000
+pub const W_TITLE_ANY: u64 = 1000
+pub const W_IDENTIFIER: u64 = 2500
+pub const W_SECTION: u64 = 500
+
+priv fn page_kind_bp(kind: str) -> u64 {
+    if kind == "api" || kind == "reference" { return 300 }
+    if kind == "guide" { return 200 }
+    if kind == "tutorial" { return 100 }
+    0
+}
+
+priv fn title_signal(q: str, toks: Vec<str>, title: str) -> u64 {
+    let t = normalize_query(title)
+    if t.is_empty() || toks.len() == 0 { return 0 }
+    if t == q { return W_TITLE_EXACT }
+    let hits: u64 = 0
+    for w in toks.clone() {
+        if t.contains(w) { hits += 1 }
+    }
+    if hits == toks.len() { W_TITLE_ALL } else if hits > 0 { W_TITLE_ANY } else { 0 }
+}
+
+priv fn by_tiebreak(a: Scored, b: Scored) -> Ordering {
+    if a.score_bp != b.score_bp { return if a.score_bp > b.score_bp { Ordering.Less } else { Ordering.Greater } }
+    if a.title_bp != b.title_bp { return if a.title_bp > b.title_bp { Ordering.Less } else { Ordering.Greater } }
+    if a.exact_identifier != b.exact_identifier { return if a.exact_identifier { Ordering.Less } else { Ordering.Greater } }
+    if a.language_match != b.language_match { return if a.language_match { Ordering.Less } else { Ordering.Greater } }
+    if a.release_date != b.release_date { return if a.release_date > b.release_date { Ordering.Less } else { Ordering.Greater } }
+    if a.ordinal != b.ordinal { return if a.ordinal < b.ordinal { Ordering.Less } else { Ordering.Greater } }
+    if a.chunk_id < b.chunk_id { Ordering.Less } else if a.chunk_id > b.chunk_id { Ordering.Greater } else { Ordering.Equal }
+}
+
+/// Final scoring over a BM25 pool: normalized BM25 plus title, exact-identifier, section and page-kind
+/// signals. Deterministic tie-breakers: score, title signal, exact identifier, language, release date
+/// (newest), chunk ordinal, chunk id.
+pub fn rank_hits(query: str, language: Option<str>, hits: Vec<Hit>) -> Vec<Scored> {
+    let q = normalize_query(query)
+    let toks = tokens(q)
+    let max: u64 = 0
+    for h in hits.clone() {
+        if h.bm25_milli > max { max = h.bm25_milli }
+    }
+    let out: Vec<Scored> = []
+    for h in hits {
+        let norm = if max == 0 { 0 } else { h.bm25_milli * W_BM25 / max }
+        let title = title_signal(q, toks, h.title)
+        let ident = false
+        for t in toks {
+            for id in h.identifiers {
+                if id.lower() == t { ident = true }
+            }
+        }
+        let section = 0
+        let sp = h.section_path.lower()
+        for t in toks {
+            if sp.contains(t) { section = W_SECTION }
+        }
+        let lang = match language {
+            .Some(l) => l == h.language
+            .None => false
+        }
+        let score = norm + title + (if ident { W_IDENTIFIER } else { 0 }) + section + page_kind_bp(h.page_kind)
+        out.push(Scored {
+            chunk_id: h.chunk_id.clone(),
+            score_bp: score,
+            title_bp: title,
+            exact_identifier: ident,
+            language_match: lang,
+            release_date: h.release_date,
+            ordinal: h.ordinal,
+        })
+    }
+    out.sort_by { a, b => by_tiebreak(a, b) }
+    out
+}

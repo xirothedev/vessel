@@ -1,0 +1,46 @@
+namespace store
+
+/// Migration 0006: the lexical index over chunk text. Derived data: it can always be rebuilt from
+/// `chunks`, so backups skip it and restore re-creates it. bsqlite owns the writes; ranking
+/// (`bm25()`) runs through the read-only `FtsSeam`.
+pub const FTS_MIGRATION: u64 = 6
+
+/// External-content FTS5 table over `chunks` (no second copy of the text), with sync triggers.
+/// Committed chunks never change, so only an insert trigger is needed; the immutable triggers on
+/// `chunks` already reject UPDATE and DELETE. `porter unicode61` stems English; identifiers and
+/// paths keep their punctuation through `unicode61` tokenization of the quoted query terms.
+pub fn fts_statements() -> Vec<str> {
+    [
+        "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(heading_path, text, content='chunks', content_rowid='id', tokenize='porter unicode61', detail=full, columnsize=1)",
+        "CREATE TRIGGER IF NOT EXISTS chunks_fts_ai AFTER INSERT ON chunks BEGIN INSERT INTO chunks_fts(rowid, heading_path, text) VALUES (new.id, new.heading_path, new.text); END",
+    ]
+}
+
+/// Rebuild the lexical index from `chunks` (derived-index rebuild after restore or tokenizer change).
+pub fn sq_rebuild_fts(cfg: SqliteConfig) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_writer(cfg)?
+    defer bsqlite.Database.close(move db)
+    // bsqlite has no FTS5 'rebuild' command: drop, re-create and repopulate in one transaction.
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    sq_exec(mut db, "DROP TABLE IF EXISTS chunks_fts")?
+    sq_exec(mut db, fts_statements()[0].clone())?
+    sq_exec(mut db, "INSERT INTO chunks_fts(rowid, heading_path, text) SELECT id, heading_path, text FROM chunks ORDER BY id")?
+    sq_exec(mut db, "COMMIT")?
+}
+
+/// A MATCH expression that ORs the quoted query terms, so punctuation and FTS operators in user
+/// input are plain text. Empty when the query has no usable terms.
+pub fn fts_match_expression(query: str) -> str {
+    let terms: Vec<str> = []
+    for w in query.replace("\"", " ").lower().split(" ") {
+        let t = w.trim()
+        if !t.is_empty() { terms.push("\"$t\"") }
+    }
+    std.text.join(terms, " OR ")
+}
+
+test "fts match expressions quote terms and drop operators" {
+    assert fts_match_expression("useEffect cleanup") == "\"useeffect\" OR \"cleanup\""
+    assert fts_match_expression("  \"a\" NEAR(b) ") == "\"a\" OR \"near(b)\""
+    assert fts_match_expression("   ") == ""
+}

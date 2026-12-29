@@ -1,0 +1,131 @@
+namespace store
+
+/// Postgres adapter configuration. `url` is the application role the Store operations connect as
+/// (non-superuser, not the table owner, no BYPASSRLS). `migrate_url` is the owner role that runs
+/// migrations; empty means `url` migrates too. `app_role` is granted DML on every table after migrating.
+/// `schema` names the schema holding Vessel's tables (empty: the connection's default). Shared helpers
+/// such as `pg_trgm` live in `public`. Connection strings come from the environment or a secret store
+/// and are never logged.
+pub struct PgConfig {
+    pub url: str
+    pub migrate_url: str
+    pub app_role: str
+    pub schema: str
+}
+
+/// Identifiers interpolated into DDL (role and schema names): lowercase letters, digits, underscore.
+pub fn pg_valid_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    for ch in s.chars() {
+        if !((ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 95) { return false }
+    }
+    true
+}
+
+/// Host services one Postgres session needs.
+pub bundle PgHost = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+
+pub fn pg_error(e: pg.Error) -> StoreError {
+    match e {
+        pg.Error.Server(s) => if s.code == "23505" {
+            StoreError.Conflict { detail: "constraint violated" }
+        } else if s.code == "23503" || s.code == "23514" || s.code == "23502" {
+            StoreError.Conflict { detail: "constraint violated" }
+        } else if s.code == "42501" || s.code == "42P17" {
+            StoreError.TenantViolation { detail: "row-level security denied the operation" }
+        } else if s.code == "P0001" && s.message.starts_with("immutable") {
+            StoreError.Immutable { table: s.message.clone() }
+        } else {
+            StoreError.Backend { detail: "postgres error ${s.code}" }
+        }
+        pg.Error.Closed => StoreError.Backend { detail: "connection closed" }
+        _ => StoreError.Backend { detail: "postgres connection or protocol failure" }
+    }
+}
+
+pub fn pg_open(url: str, schema: str) -> pg.Conn needs { PgHost } fails { StoreError } {
+    let cfg = try { pg.Config.from_url(url)? } catch { e => fail pg_error(e) }
+    if !schema.is_empty() {
+        if !pg_valid_name(schema) { fail StoreError.Conflict { detail: "invalid schema name" } }
+        cfg.options = "-c search_path=$schema,public"
+    }
+    try { pg.connect(cfg)? } catch { e => fail pg_error(e) }
+}
+
+pub fn pg_close(move c: pg.Conn) needs { std.sys.Net, std.sys.Poll } {
+    pg.Conn.close(move c)
+}
+
+/// Rows of one query with text cells.
+pub struct PgRows {
+    pub rows: Vec<Vec<Option<Vec<u8>>>>
+    pub affected: i64
+}
+
+pub fn PgRows.len(r: PgRows) -> u64 { r.rows.len() }
+
+/// SQL written with `?N` placeholders and `CURRENT_TIMESTAMP` runs on Postgres as `$N` and a UTC text
+/// timestamp, so both adapters store the same shapes and share most statements.
+pub fn pg_translate(sql: str) -> str {
+    sql.replace("?", "$").replace("CURRENT_TIMESTAMP", "to_char(timezone('UTC', now()), 'YYYY-MM-DD HH24:MI:SS')")
+}
+
+pub fn pt(s: str) -> pg.Param { pg.Param.text(s) }
+pub fn pi(n: i64) -> pg.Param { pg.Param.text("$n") }
+pub fn pu(n: u64) -> pg.Param { pg.Param.text("$n") }
+pub fn pb(x: bool) -> pg.Param { pg.Param.text(if x { "1" } else { "0" }) }
+pub fn pot(s: Option<str>) -> pg.Param { match s { .Some(v) => pg.Param.text(v), .None => pg.Param.null() } }
+pub fn poi(n: Option<i64>) -> pg.Param { match n { .Some(v) => pg.Param.text("$v"), .None => pg.Param.null() } }
+pub fn pblob(bytes: Vec<u8>) -> pg.Param { pg.Param.ext(17u32, true, .Some(bytes.clone())) }
+
+pub fn pg_query(mut c: pg.Conn, sql: str, params: Vec<pg.Param>) -> PgRows needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    let r = try { c.query(pg_translate(sql), params.view_of(), 0, pg.PrepareMode.None)? } catch { e => fail pg_error(e) }
+    PgRows { rows: r.rows.clone(), affected: r.rows_affected }
+}
+
+pub fn pg_run(mut c: pg.Conn, sql: str, params: Vec<pg.Param>) -> i64 needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    try { c.exec(pg_translate(sql), params.view_of(), 0, pg.PrepareMode.None)? } catch { e => fail pg_error(e) }
+}
+
+pub fn pg_exec(mut c: pg.Conn, sql: str) needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    let _ = try { c.simple_query(sql)? } catch { e => fail pg_error(e) }
+}
+
+/// Insert a row (statement ends without RETURNING) and return its `id`.
+pub fn pg_insert(mut c: pg.Conn, sql: str, params: Vec<pg.Param>) -> i64 needs { std.sys.Net, std.sys.Poll } fails { StoreError } {
+    let rs = pg_query(mut c, "$sql RETURNING id", params)?
+    pcell_i64(rs, 0, 0)
+}
+
+pub fn pcell_opt_str(rs: PgRows, row: u64, col: u64) -> Option<str> {
+    let cell = rs.rows[row][col].clone()
+    match cell {
+        .Some(bytes) => .Some(std.text.from_utf8(bytes) ?? "")
+        .None => .None
+    }
+}
+
+/// Text cell; NULL reads as "".
+pub fn pcell_str(rs: PgRows, row: u64, col: u64) -> str {
+    pcell_opt_str(rs, row, col) ?? ""
+}
+
+pub fn pcell_opt_i64(rs: PgRows, row: u64, col: u64) -> Option<i64> {
+    match pcell_opt_str(rs, row, col) {
+        .Some(t) => .Some(std.num.parse_i64(t) ?? 0)
+        .None => .None
+    }
+}
+
+pub fn pcell_i64(rs: PgRows, row: u64, col: u64) -> i64 {
+    pcell_opt_i64(rs, row, col) ?? 0
+}
+
+pub fn pcell_f64(rs: PgRows, row: u64, col: u64) -> f64 {
+    std.num.parse_f64(pcell_str(rs, row, col)) ?? 0.0
+}
+
+/// Raw bytes of a `bytea` cell sent in binary form by the server (empty for NULL).
+pub fn pcell_blob(rs: PgRows, row: u64, col: u64) -> Vec<u8> {
+    rs.rows[row][col].clone() ?? []
+}

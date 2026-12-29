@@ -1,0 +1,41 @@
+namespace store
+
+/// A throwaway schema inside the test database named by `VESSEL_TEST_PG_URL` (the owner role).
+/// `VESSEL_TEST_PG_APP_URL` and `VESSEL_TEST_PG_APP_ROLE` name the non-owner application role used for
+/// Store operations; when unset the owner role is used for both. `scripts/test-pg.sh` creates the
+/// database and roles and drops them afterwards. Nothing here ever names a connection string.
+pub struct PgFixture {
+    pub cfg: PgConfig
+    pub schema: str
+    pub has_app_role: bool
+}
+
+pub fn pg_skip(what: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("SKIPPED: postgres test ($what) needs VESSEL_TEST_PG_URL (run scripts/test-pg.sh)")
+}
+
+/// Create schema `vt_<name>` and the config that targets it, or None (after a SKIPPED line) when no
+/// Postgres is configured.
+pub fn pg_fixture(name: str) -> Option<PgFixture> needs { PgHost, std.sys.Env, std.sys.Stdio } fails { StoreError } {
+    let .Some(url) = std.sys.Env.var("VESSEL_TEST_PG_URL") else {
+        pg_skip(name)
+        return .None
+    }
+    let app_url = std.sys.Env.var("VESSEL_TEST_PG_APP_URL") ?? url.clone()
+    let role = std.sys.Env.var("VESSEL_TEST_PG_APP_ROLE") ?? ""
+    let schema = "vt_$name"
+    let c = pg_open(url, "")?
+    defer pg_close(move c)
+    pg_exec(mut c, "DROP SCHEMA IF EXISTS $schema CASCADE")?
+    pg_exec(mut c, "CREATE SCHEMA $schema")?
+    .Some(PgFixture { cfg: PgConfig { url: app_url, migrate_url: url, app_role: role.clone(), schema: schema.clone() }, schema, has_app_role: !role.is_empty() })
+}
+
+pub fn pg_fixture_drop(f: PgFixture) needs { PgHost, std.sys.Stdio } {
+    let r = try {
+        let c = pg_open(f.cfg.migrate_url, "")?
+        defer pg_close(move c)
+        pg_exec(mut c, "DROP SCHEMA IF EXISTS ${f.schema} CASCADE")?
+    }
+    if r is .Err(_) { std.sys.Stdio.eprintln("cleanup of schema ${f.schema} failed; drop it by hand") }
+}

@@ -6,10 +6,15 @@ Workspace {
         "apps/worker",
         "packages/core",
         "packages/store",
+        "packages/store/bench",
         "packages/ingest",
         "packages/resolver",
         "packages/search",
         "packages/codemod",
     ]
     toolchain: "0.0.23"
+    grants: [
+        Grant { via: ["pg", "tls"], caps: [.Fs] }
+        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }

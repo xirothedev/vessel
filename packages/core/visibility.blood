@@ -1,0 +1,71 @@
+namespace core
+
+/// Row visibility: shared public rows or tenant-private rows (ADR-0006).
+@derive(Copy, Eq)
+pub enum Visibility {
+    Public
+    Private
+}
+
+/// Tenant scope of a request, row, index, or cache key.
+@derive(Eq)
+pub enum TenantScope {
+    Public
+    Tenant { id: str }
+    LocalOwner
+}
+
+/// Stable text key for a scope, embedded in every cache and index key.
+pub fn TenantScope.key(s: TenantScope) -> str {
+    match s {
+        TenantScope.Public => "public"
+        TenantScope.Tenant { id } => "t:$id"
+        TenantScope.LocalOwner => "local"
+    }
+}
+
+/// Visibility stored on rows written under this scope.
+pub fn TenantScope.visibility(s: TenantScope) -> Visibility {
+    match s {
+        TenantScope.Public => Visibility.Public
+        TenantScope.Tenant { .. } => Visibility.Private
+        TenantScope.LocalOwner => Visibility.Private
+    }
+}
+
+/// Whether a reader in `reader` scope may see a row owned by `owner`.
+/// Public rows are visible to everyone; private rows only to their own scope.
+pub fn can_read(reader: TenantScope, owner: TenantScope) -> bool {
+    owner == TenantScope.Public || reader == owner
+}
+
+/// Build a scoped key: scope prefix, then each part, separated by `|`.
+pub fn scoped_key(scope: TenantScope, parts: Vec<str>) -> str {
+    let out = scope.key()
+    for p in parts {
+        out.push("|")
+        out.push(p)
+    }
+    out
+}
+
+test "scope keys are distinct per tenant" {
+    let a = TenantScope.Tenant { id: "a" }
+    let b = TenantScope.Tenant { id: "b" }
+    assert a.key() != b.key()
+    assert TenantScope.Public.key() == "public"
+    assert TenantScope.LocalOwner.key() == "local"
+    let parts: Vec<str> = ["q", "v1"]
+    assert scoped_key(a, parts) == "t:a|q|v1"
+}
+
+test "private rows are invisible across scopes" {
+    let a = TenantScope.Tenant { id: "a" }
+    let b = TenantScope.Tenant { id: "b" }
+    assert can_read(a, TenantScope.Public)
+    assert can_read(a, a)
+    assert !can_read(b, a)
+    assert !can_read(TenantScope.Public, a)
+    assert a.visibility() == Visibility.Private
+    assert TenantScope.Public.visibility() == Visibility.Public
+}

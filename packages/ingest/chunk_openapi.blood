@@ -1,0 +1,55 @@
+namespace ingest
+
+/// One OpenAPI operation, already extracted from a spec by the extractor.
+pub struct OpenApiOperation {
+    pub method: str
+    pub path: str
+    pub operation_id: str
+    pub summary: str
+    pub description: str
+    pub parameters: Vec<str>
+}
+
+/// One chunk per operation, bound to its spec hash and operation fingerprint.
+pub struct OperationChunk {
+    pub ordinal: u64
+    pub spec_hash: str
+    /// Identity of the operation across spec versions: hash of `METHOD path`.
+    pub fingerprint: str
+    pub text: str
+    pub tokens: u64
+    pub hash: str
+}
+
+/// Canonical text rendering of an operation.
+pub fn render_operation(op: OpenApiOperation) -> str {
+    let out = "${op.method.upper()} ${op.path}\n"
+    if !op.operation_id.is_empty() { out.push("operationId: ${op.operation_id}\n") }
+    if !op.summary.is_empty() { out.push("${op.summary}\n") }
+    if !op.description.is_empty() { out.push("${op.description}\n") }
+    for p in op.parameters { out.push("parameter: $p\n") }
+    out
+}
+
+/// Chunk a spec: operations are sorted by `METHOD path` so output is order-independent.
+pub fn chunk_openapi(spec: str, ops: Vec<OpenApiOperation>) -> Vec<OperationChunk> {
+    let keyed: Vec<str> = []
+    for i in 0..ops.len() { keyed.push("${ops[i].method.upper()} ${ops[i].path}\u{0}${i}") }
+    keyed.sort()
+    let spec_hash = content_hash(spec)
+    let out: Vec<OperationChunk> = []
+    for k in keyed {
+        let at = k.find("\u{0}") ?? 0
+        let idx = std.num.parse_u64(k[at + 1..k.len()].clone()) ?? 0
+        let text = render_operation(ops[idx])
+        out.push(OperationChunk {
+            ordinal: out.len(),
+            spec_hash: spec_hash.clone(),
+            fingerprint: content_hash(k[0..at].clone()),
+            tokens: estimate_tokens(text),
+            hash: content_hash(text),
+            text,
+        })
+    }
+    out
+}

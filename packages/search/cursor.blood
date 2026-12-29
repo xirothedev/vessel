@@ -1,0 +1,38 @@
+namespace search
+
+/// Decoded pagination state. The cursor is bound to a tenant scope and a query fingerprint.
+@derive(Eq)
+pub struct Cursor {
+    pub offset: u64
+    pub scope: str
+    pub query_fp: str
+}
+
+priv fn mac(key: str, payload: str) -> str {
+    let digest = std.hash.blake3(std.bytes.of_str("$key|$payload"))
+    let v: Vec<u8> = []
+    for i in 0..8 { v.push(digest[i]) }
+    std.text.to_hex(v)
+}
+
+/// Opaque token `v1.<hex payload>.<mac>`. `key` is a server-side secret that is never logged.
+pub fn encode_cursor(c: Cursor, key: str) -> str {
+    let payload = "${c.offset}|${c.scope}|${c.query_fp}"
+    "v1.${std.text.to_hex(std.bytes.of_str(payload))}.${mac(key, payload)}"
+}
+
+/// Decode and validate a token. Rejects bad shape, tampering, and a scope or query that differs
+/// from the one the cursor was issued for (`expected.offset` is ignored).
+pub fn decode_cursor(token: str, key: str, expected: Cursor) -> Cursor fails { core.CoreError } {
+    let parts = token.split(".")
+    if parts.len() != 3 || parts[0] != "v1" { fail core.CoreError.InvalidCursor { detail: "unknown format" } }
+    let raw = std.text.from_hex(parts[1].clone()) catch { std.Malformed => fail core.CoreError.InvalidCursor { detail: "bad payload" } }
+    let payload = std.text.from_utf8(raw) catch { std.Malformed => fail core.CoreError.InvalidCursor { detail: "bad payload" } }
+    if mac(key, payload) != parts[2] { fail core.CoreError.InvalidCursor { detail: "signature mismatch" } }
+    let f = payload.split("|")
+    if f.len() != 3 { fail core.CoreError.InvalidCursor { detail: "bad payload" } }
+    let offset = std.num.parse_u64(f[0].clone()) catch { _ => fail core.CoreError.InvalidCursor { detail: "bad offset" } }
+    if f[1] != expected.scope { fail core.CoreError.InvalidCursor { detail: "cursor belongs to another scope" } }
+    if f[2] != expected.query_fp { fail core.CoreError.InvalidCursor { detail: "cursor belongs to another query" } }
+    Cursor { offset, scope: f[1].clone(), query_fp: f[2].clone() }
+}

@@ -1,0 +1,128 @@
+namespace store
+
+priv fn pg_insert_document(mut c: pg.Conn, scope: core.TenantScope, d: DocInput, key: str) -> i64 needs { PgHost } fails { StoreError } {
+    let p = pg_scope_params(scope)
+    let vals = [pt(key), pt(d.url_or_path), pt(d.title), pt(d.language), pt(d.page_kind), pt(ingest.content_hash(d.content)), pt(d.content), pu(core.EXTRACTOR_VERSION)]
+    for v in vals { p.push(v.clone()) }
+    pg_insert(mut c, "INSERT INTO documents (tenant_id, visibility, scope_key, doc_key, url_or_path, title, language, page_kind, content_hash, content, extractor_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+}
+
+/// Insert a new document's chunks, skipping exact duplicates already stored for this snapshot.
+priv fn pg_insert_chunks(mut c: pg.Conn, scope: core.TenantScope, doc_id: i64, d: DocInput, mut seen: Set<str>) -> u64 needs { PgHost } fails { StoreError } {
+    let n: u64 = 0
+    for ch in d.chunks {
+        if !seen.insert(ch.hash.clone()) { continue }
+        let p = pg_scope_params(scope)
+        let vals = [
+            pi(doc_id), pu(ch.ordinal), pt(std.text.join(ch.heading_path, " > ")), pt(ch.section_path), pt(ch.text),
+            pu(ch.tokens), pt(ch.hash), pu(ch.start), pu(ch.end), pt(d.language), pt(d.page_kind), pu(core.CHUNKER_VERSION),
+        ]
+        for v in vals { p.push(v.clone()) }
+        let _ = pg_run(mut c, "INSERT INTO chunks (tenant_id, visibility, scope_key, document_id, ordinal, heading_path, section_path, text, token_count, content_hash, char_start, char_end, language, page_kind, chunker_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)", p)?
+        n += 1
+    }
+    n
+}
+
+priv fn pg_count(mut c: pg.Conn, sql: str, params: Vec<pg.Param>) -> u64 needs { PgHost } fails { StoreError } {
+    let rs = pg_query(mut c, sql, params)?
+    pcell_i64(rs, 0, 0).to_u64()
+}
+
+/// Commit an immutable snapshot in one transaction. Documents already stored in this scope with the
+/// same content key are linked, not copied; their chunks are reused with them.
+pub fn pg_commit_snapshot(cfg: PgConfig, scope: core.TenantScope, input: SnapshotInput, fault: Fault) -> SnapshotReceipt needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let _ = pg_query(mut c, "SELECT pg_advisory_xact_lock(hashtext(?1))", [pt("snapshot:${scope.key()}")])?
+    pg_guard_ref(mut c, scope, "libraries", input.library_id)?
+    pg_guard_ref(mut c, scope, "library_versions", input.version_id)?
+    let vrs = pg_query(mut c, "SELECT library_id FROM library_versions WHERE id = ?1", [pi(input.version_id)])?
+    if pcell_i64(vrs, 0, 0) != input.library_id { fail StoreError.Conflict { detail: "version does not belong to library" } }
+    let receipt = SnapshotReceipt { snapshot_id: 0, documents_new: 0, documents_reused: 0, chunks_new: 0, chunks_reused: 0 }
+    let members: Vec<i64> = []
+    let seen: Set<str> = Set.new()
+    for d in input.documents {
+        let key = doc_key(d)
+        let rs = pg_query(mut c, "SELECT id FROM documents WHERE scope_key = ?1 AND doc_key = ?2", [pt(scope.key()), pt(key)])?
+        let doc_id = if rs.len() > 0 {
+            let id = pcell_i64(rs, 0, 0)
+            if !members.contains(id) {
+                receipt.documents_reused += 1
+                receipt.chunks_reused += pg_count(mut c, "SELECT count(*) FROM chunks WHERE document_id = ?1", [pi(id)])?
+            }
+            id
+        } else {
+            let id = pg_insert_document(mut c, scope, d, key)?
+            receipt.documents_new += 1
+            receipt.chunks_new += pg_insert_chunks(mut c, scope, id, d, mut seen)?
+            id
+        }
+        if !members.contains(doc_id) { members.push(doc_id) }
+    }
+    if fault == Fault.MidCommit { fail StoreError.Injected { point: "mid_commit" } }
+    let p = pg_scope_params(scope)
+    let vals = [
+        pi(input.library_id), pi(input.version_id), pt(input.source_set_key), pu(LATEST_MIGRATION), pu(core.EXTRACTOR_VERSION),
+        pu(core.CHUNKER_VERSION), pt(input.completeness.text()), pt(input.reason), pu(members.len()),
+        pu(receipt.chunks_new + receipt.chunks_reused),
+    ]
+    for v in vals { p.push(v.clone()) }
+    let snap = pg_insert(mut c, "INSERT INTO snapshots (tenant_id, visibility, scope_key, library_id, version_id, source_set_key, schema_version, extractor_version, chunker_version, completeness, reason, document_count, chunk_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)", p)?
+    for k in 0..members.len() {
+        let mp = pg_scope_params(scope)
+        for v in [pi(snap), pi(members[k]), pu(k)] { mp.push(v.clone()) }
+        let _ = pg_run(mut c, "INSERT INTO snapshot_documents (tenant_id, visibility, scope_key, snapshot_id, document_id, ordinal) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", mp)?
+    }
+    pg_commit(mut c)?
+    receipt.snapshot_id = snap
+    receipt
+}
+
+/// Swap the single active pointer for (scope, library, version) in one transaction. A failure at
+/// any point (including an injected one) rolls back, leaving the previous pointer in place.
+pub fn pg_activate_snapshot(cfg: PgConfig, scope: core.TenantScope, snapshot_id: i64, operator: bool, fault: Fault) -> Activation needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT scope_key, library_id, version_id, completeness FROM snapshots WHERE id = ?1", [pi(snapshot_id)])?
+    if rs.len() == 0 { fail StoreError.NotFound { what: "snapshot $snapshot_id" } }
+    guard_owner(scope, pcell_str(rs, 0, 0), "snapshot $snapshot_id")?
+    let lib = pcell_i64(rs, 0, 1)
+    let ver = pcell_i64(rs, 0, 2)
+    let key: Vec<pg.Param> = [pt(scope.key()), pi(lib), pi(ver)]
+    let _ = pg_query(mut c, "SELECT pg_advisory_xact_lock(hashtext(?1))", [pt("active:${scope.key()}:$lib:$ver")])?
+    let cur = pg_query(mut c, "SELECT snapshot_id FROM active_snapshots WHERE scope_key = ?1 AND library_id = ?2 AND version_id = ?3", key)?
+    let previous: Option<i64> = if cur.len() > 0 { .Some(pcell_i64(cur, 0, 0)) } else { .None }
+    if pcell_str(rs, 0, 3) == "partial" && previous.is_some() && !operator {
+        return Activation.Candidate
+    }
+    let _ = pg_run(mut c, "DELETE FROM active_snapshots WHERE scope_key = ?1 AND library_id = ?2 AND version_id = ?3", key)?
+    if fault == Fault.MidActivation { fail StoreError.Injected { point: "mid_activation" } }
+    let p = pg_scope_params(scope)
+    for v in [pi(lib), pi(ver), pi(snapshot_id), pt(if operator { "operator" } else { "auto" })] { p.push(v.clone()) }
+    let _ = pg_run(mut c, "INSERT INTO active_snapshots (tenant_id, visibility, scope_key, library_id, version_id, snapshot_id, activated_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", p)?
+    pg_commit(mut c)?
+    Activation.Activated { previous }
+}
+
+/// The pointer a query reads: the scope's own pointer, else the public one.
+pub fn pg_active_snapshot(cfg: PgConfig, scope: core.TenantScope, library_id: i64, version_id: i64) -> Option<i64> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = [pi(library_id), pi(version_id)]
+    for k in keys { p.push(pt(k)) }
+    let rs = pg_query(mut c, "SELECT snapshot_id FROM active_snapshots WHERE library_id = ?1 AND version_id = ?2 AND scope_key IN (${placeholders(3, keys.len())}) ORDER BY scope_key = 'public' LIMIT 1", p)?
+    if rs.len() == 0 { .None } else { .Some(pcell_i64(rs, 0, 0)) }
+}
+
+pub fn pg_snapshot_chunks(cfg: PgConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<ChunkRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    pg_guard_ref(mut c, scope, "snapshots", snapshot_id)?
+    let rs = pg_query(mut c, "SELECT c.id, c.document_id, c.ordinal, c.heading_path, c.text, c.content_hash FROM snapshot_documents sd JOIN chunks c ON c.document_id = sd.document_id WHERE sd.snapshot_id = ?1 ORDER BY sd.ordinal, c.ordinal", [pi(snapshot_id)])?
+    [ChunkRow {
+        id: pcell_i64(rs, k, 0), document_id: pcell_i64(rs, k, 1), ordinal: pcell_i64(rs, k, 2).to_u64(),
+        heading_path: pcell_str(rs, k, 3), text: pcell_str(rs, k, 4), content_hash: pcell_str(rs, k, 5),
+    } for k in 0..rs.len()]
+}

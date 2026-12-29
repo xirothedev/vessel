@@ -1,0 +1,40 @@
+namespace resolver
+
+priv fn st(id: str, active: bool) -> AliasState {
+    AliasState { library_id: id.clone(), kind: AliasKind.Alias, active }
+}
+
+test "revisions append with chained previous and next" {
+    let h: Vec<AliasRevision> = []
+    h.push(next_revision("x", h, RevisionOp.Create, .Some(st("/a/b", true)))?)
+    h.push(next_revision("x", h, RevisionOp.Update, .Some(st("/c/d", true)))?)
+    h.push(next_revision("x", h, RevisionOp.Disable, .None)?)
+    h.push(next_revision("x", h, RevisionOp.Delete, .None)?)
+    assert h.len() == 4
+    assert h[1].previous == .Some(st("/a/b", true))
+    assert h[2].next == .Some(st("/c/d", false))
+    assert h[3].next.is_none()
+    assert current_state(h).is_none()
+    assert validate_history(h)
+    assert h[3].revision == 4
+}
+
+test "recreate after delete is allowed and invalid transitions conflict" {
+    let h: Vec<AliasRevision> = []
+    assert (try next_revision("x", h, RevisionOp.Update, .Some(st("/a/b", true)))).is_err()
+    assert (try next_revision("x", h, RevisionOp.Delete, .None)).is_err()
+    h.push(next_revision("x", h, RevisionOp.Create, .Some(st("/a/b", true)))?)
+    assert (try next_revision("x", h, RevisionOp.Create, .Some(st("/a/b", true)))).is_err()
+    h.push(next_revision("x", h, RevisionOp.Delete, .None)?)
+    h.push(next_revision("x", h, RevisionOp.Create, .Some(st("/e/f", true)))?)
+    assert h[2].revision == 3
+    assert validate_history(h)
+}
+
+test "tampered history fails validation" {
+    let h: Vec<AliasRevision> = []
+    h.push(next_revision("x", h, RevisionOp.Create, .Some(st("/a/b", true)))?)
+    h.push(next_revision("x", h, RevisionOp.Disable, .None)?)
+    h[1].revision = 5
+    assert !validate_history(h)
+}

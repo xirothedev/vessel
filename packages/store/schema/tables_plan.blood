@@ -1,0 +1,82 @@
+namespace store
+
+/// Migration 0004: release/compatibility/composition data, plan metadata, credentials and audit
+/// (ADR-0007). Plan-only: no apply, verification or rollback tables. `plan_files` holds metadata and a
+/// SHA-256 digest; the plan file lives in workspace/artifact storage. `credentials` holds a display
+/// prefix and a secret hash only; raw secrets and BYOK model keys are never stored.
+pub fn plan_tables() -> Vec<Table> {
+    [
+        table("release_entries", 4, true, [
+            fk("library_id", "libraries"), ofk("version_id", "library_versions"), otxt("title"), otxt("body"),
+            otxt("published_at"), otxt("source_url"), ofk("document_id", "documents"), otxt("provenance"),
+            int("extractor_version"), ts("created_at"),
+        ]).with_index(["library_id", "version_id"]),
+        table("change_events", 4, true, [
+            ofk("release_entry_id", "release_entries"), fk("library_id", "libraries"), otxt("from_version"),
+            otxt("to_version"), txt("change_kind"), flag("breaking"), otxt("summary"), otxt("evidence"),
+            otxt("api_diff"), otxt("citation"), oint("confidence_bp"), ts("created_at"),
+        ]).with_index(["library_id", "to_version"]),
+        table("compatibility_constraints", 4, true, [
+            fk("library_id", "libraries"), txt("version_range"), txt("target_package"), otxt("target_ecosystem"),
+            txt("target_range"), txt("constraint_kind"), otxt("provenance"), otxt("citation"), ts("created_at"),
+        ]).with_index(["library_id"]).with_index(["target_package"]),
+        table("composition_recipes", 4, true, [
+            txt("recipe_key"), int("recipe_version"), otxt("title"), otxt("description"), otxt("libraries_json"),
+            otxt("provenance"), ts("created_at"),
+        ]).with_unique(["recipe_key", "recipe_version"]),
+        table("composition_recipe_steps", 4, true, [
+            fk("recipe_id", "composition_recipes"), int("ordinal"), otxt("title"), otxt("body"), otxt("citation"),
+        ]).with_unique(["recipe_id", "ordinal"]),
+        table("upgrade_plans", 4, true, [
+            txt("plan_key"), ofk("library_id", "libraries"), otxt("from_version"), otxt("to_version"),
+            txt("status"), int("plan_schema_version"), otxt("summary"), otxt("model_provider"),
+            otxt("model_name"), otxt("created_by"), ts("created_at"),
+        ]).with_unique(["plan_key"]),
+        table("plan_files", 4, true, [
+            fk("plan_id", "upgrade_plans"), txt("path_or_uri"), txt("sha256"), int("bytes"), otxt("media_type"),
+            ts("created_at"),
+        ]).with_unique(["plan_id", "path_or_uri"]),
+        table("analysis_runs", 4, true, [
+            ofk("plan_id", "upgrade_plans"), txt("kind"), txt("state"), otxt("model_provider"), otxt("model_name"),
+            otxt("prompt_version"), otxt("output_schema_version"), otxt("input_hash"), otxt("warnings"),
+            otxt("error"), ts("started_at"), ots("finished_at"),
+        ]).with_index(["plan_id"]),
+        table("credentials", 4, true, [
+            txt("credential_kind"), otxt("label"), txt("prefix"), txt("secret_hash"), otxt("scopes"), otxt("mode"),
+            otxt("tool_config_json"), otxt("created_by"), ts("created_at"), ots("last_used_at"),
+            ots("revoked_at"), ots("expires_at"),
+        ]).with_unique(["prefix"]),
+        table("audit_events", 4, true, [
+            txt("actor"), txt("action"), otxt("target_kind"), otxt("target_id"), otxt("reason"),
+            otxt("metadata_json"), ts("created_at"),
+        ]).with_index(["target_kind", "target_id"]).frozen(),
+    ]
+}
+
+/// Migration 0005: immutable, snapshot-scoped source-code index (ADR-0006). Code text and code
+/// chunks reuse `documents`/`chunks` with `page_kind = source_code`.
+pub fn code_tables() -> Vec<Table> {
+    [
+        table("code_indexes", 5, true, [
+            fk("snapshot_id", "snapshots"), ofk("source_id", "sources"), txt("repo_locator"),
+            txt("resolved_commit"), txt("indexer_version"), otxt("grammar_version"), otxt("parser_version"),
+            int("indexed_files"), int("unindexed_files"), otxt("warnings"), ts("indexed_at"), otxt("staleness"),
+        ]).with_unique(["snapshot_id"]).frozen(),
+        table("code_files", 5, true, [
+            fk("code_index_id", "code_indexes"), txt("path"), otxt("language"), txt("content_hash"),
+            otxt("content_ref"), ofk("document_id", "documents"), int("bytes"), int("lines"), flag("indexable"),
+            otxt("unindexed_reason"), otxt("file_mode"), txt("commit_sha"), otxt("provenance"),
+        ]).with_unique(["code_index_id", "path"]).frozen(),
+        table("code_symbols", 5, true, [
+            fk("code_index_id", "code_indexes"), fk("file_id", "code_files"), txt("name"), txt("qualified_name"),
+            txt("kind"), ofk("parent_symbol_id", "code_symbols"), int("start_line"), int("start_col"),
+            int("end_line"), int("end_col"), otxt("signature"), flag("exported"), otxt("language"),
+            otxt("grammar_version"), txt("fingerprint"), otxt("metadata_json"),
+        ]).with_index(["code_index_id", "name"]).with_index(["file_id"]).frozen(),
+        table("code_references", 5, true, [
+            fk("code_index_id", "code_indexes"), fk("file_id", "code_files"), ofk("symbol_id", "code_symbols"),
+            ofk("enclosing_symbol_id", "code_symbols"), int("line"), int("col"), txt("ref_kind"),
+            txt("target_key"), txt("resolution"), oint("confidence_bp"), otxt("metadata_json"),
+        ]).with_index(["code_index_id", "target_key"]).frozen(),
+    ]
+}

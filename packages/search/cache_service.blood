@@ -1,0 +1,69 @@
+namespace search
+
+/// The cache contract for backends that need host I/O (Redis/Valkey, Postgres-backed). A `trait` is pure,
+/// so `CacheAdapter` serves only in-process caches; networked caches are a `service` with layers.
+/// Every method is infallible by design: a backend failure reports `CacheGet.Error`, `false` or `0`
+/// and counts in `CacheStats.errors`, so callers fall back to the database. Keys come from `cache_key`
+/// and always start with the tenant scope key (`public`, `local` or `t:<id>`) and `|`.
+pub service CacheStore {
+    fn get(key: str, now: u64) -> CacheGet;
+    /// Store a value for `ttl` seconds from `now`. False when the entry was not stored.
+    fn set(key: str, value: str, ttl: u64, now: u64) -> bool;
+    fn delete(key: str) -> bool;
+    /// Remove every key that starts with `prefix` (a scope prefix, see `scope_prefix`) and contains
+    /// `needle` ("" matches all). Returns the count. A prefix without a scope removes nothing.
+    fn invalidate(prefix: str, needle: str) -> u64;
+    /// Hits, misses and errors since the layer was built; `entries` and `bytes` stay 0 for shared stores.
+    fn stats() -> CacheStats;
+}
+
+/// The tenant scope a cache key or prefix belongs to, from its leading `scope|`.
+pub fn scope_of_key(key: str) -> Option<core.TenantScope> {
+    let bar = key.find("|") ?? std.u64.MAX
+    if bar == std.u64.MAX { return .None }
+    let head = key[0..bar].clone()
+    if head == "public" { return .Some(core.TenantScope.Public) }
+    if head == "local" { return .Some(core.TenantScope.LocalOwner) }
+    if head.starts_with("t:") && head.len() > 2 { return .Some(core.TenantScope.Tenant { id: head[2..head.len()].clone() }) }
+    .None
+}
+
+/// Read through a `CacheStore`: a hit returns the stored text; a miss or backend error runs `load` (the
+/// database path), and a failed store is ignored because the cache is never the source of truth.
+pub fn cached_or_load_store(key: str, ttl: u64, now: u64, load: () -> str) -> str needs { CacheStore } {
+    match CacheStore.get(key, now) {
+        CacheGet.Hit(v) => v
+        CacheGet.Miss => {
+            let v = load()
+            let _ = CacheStore.set(key, v.clone(), ttl, now)
+            v
+        }
+        CacheGet.Error => load()
+    }
+}
+
+/// Counters shared by the layers, backed by atomics because layer state is shared across calls.
+pub struct CacheCounters {
+    pub hits: std.sync.Atomic<u64>
+    pub misses: std.sync.Atomic<u64>
+    pub errors: std.sync.Atomic<u64>
+}
+
+pub fn CacheCounters.new() -> CacheCounters {
+    CacheCounters { hits: std.sync.Atomic.new(0), misses: std.sync.Atomic.new(0), errors: std.sync.Atomic.new(0) }
+}
+
+pub fn CacheCounters.snapshot(c: CacheCounters) -> CacheStats {
+    CacheStats { hits: c.hits.load(.SeqCst), misses: c.misses.load(.SeqCst), evictions: 0, errors: c.errors.load(.SeqCst), entries: 0, bytes: 0 }
+}
+
+pub fn CacheCounters.bump(a: std.sync.Atomic<u64>) {
+    let _ = a.fetch_add(1, .SeqCst)
+}
+
+test "scope of key reads the leading scope" {
+    assert scope_of_key("public|q") == .Some(core.TenantScope.Public)
+    assert scope_of_key("t:a|q") == .Some(core.TenantScope.Tenant { id: "a" })
+    assert scope_of_key("local|") == .Some(core.TenantScope.LocalOwner)
+    assert scope_of_key("q|public").is_none() && scope_of_key("no-scope").is_none() && scope_of_key("t:|x").is_none()
+}

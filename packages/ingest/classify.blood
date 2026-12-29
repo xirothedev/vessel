@@ -1,0 +1,76 @@
+namespace ingest
+
+/// Files larger than this are listed but not indexed.
+pub const MAX_INDEXED_FILE_BYTES: u64 = 1_048_576
+
+/// Why a source file is listed without being indexed.
+@derive(Copy, Eq)
+pub enum Unindexed {
+    Vendor
+    Binary
+    Generated
+    Oversized
+}
+
+/// Stable reason code stored in the file listing.
+pub fn Unindexed.reason(u: Unindexed) -> str {
+    match u {
+        Unindexed.Vendor => "vendor"
+        Unindexed.Binary => "binary"
+        Unindexed.Generated => "generated"
+        Unindexed.Oversized => "oversized"
+    }
+}
+
+priv fn in_list(items: Vec<str>, x: str) -> bool {
+    for i in items {
+        if i == x { return true }
+    }
+    false
+}
+
+/// Lowercased extension without the dot, or empty.
+pub fn extension(path: str) -> str {
+    let name = path.rfind("/") catch { NotFound => 0 }
+    let base = if path.contains("/") { path[name + 1..path.len()].clone() } else { path.clone() }
+    let dot = base.rfind(".") catch { NotFound => base.len() }
+    if dot >= base.len() { "" } else { base[dot + 1..base.len()].lower() }
+}
+
+/// Language label from the file extension; `unknown` when unrecognized.
+pub fn language_of(path: str) -> str {
+    let e = extension(path)
+    if in_list(["blood"], e) { return "blood" }
+    if in_list(["ts", "tsx", "mts", "cts"], e) { return "typescript" }
+    if in_list(["js", "jsx", "mjs", "cjs"], e) { return "javascript" }
+    if in_list(["rs"], e) { return "rust" }
+    if in_list(["py"], e) { return "python" }
+    if in_list(["go"], e) { return "go" }
+    if in_list(["java"], e) { return "java" }
+    if in_list(["c", "h"], e) { return "c" }
+    if in_list(["md", "mdx"], e) { return "markdown" }
+    if in_list(["json", "yaml", "yml", "toml"], e) { return "config" }
+    "unknown"
+}
+
+/// Classify a file by path, size, a NUL-byte probe and the first lines of content.
+/// Precedence is fixed: vendor, binary, generated, oversized. `None` means index it.
+pub fn classify_file(path: str, size: u64, has_nul: bool, head: str) -> Option<Unindexed> {
+    for seg in path.split("/") {
+        if in_list(["vendor", "node_modules", "third_party", "third-party", "Pods", ".git"], seg) { return .Some(Unindexed.Vendor) }
+    }
+    let ext = extension(path)
+    let binary_ext: Vec<str> = ["png", "jpg", "jpeg", "gif", "ico", "pdf", "zip", "gz", "tar", "wasm", "so", "dylib", "exe", "class", "jar", "woff", "woff2", "ttf", "mp4", "mp3", "bin"]
+    if has_nul || in_list(binary_ext, ext) { return .Some(Unindexed.Binary) }
+    let low = path.lower()
+    let gen_suffix: Vec<str> = [".min.js", ".min.css", ".map", ".pb.go", ".generated.ts", "_generated.go", "package-lock.json", "bun.lock", "yarn.lock", "pnpm-lock.yaml", "cargo.lock"]
+    for s in gen_suffix {
+        if low.ends_with(s) { return .Some(Unindexed.Generated) }
+    }
+    for seg in path.split("/") {
+        if in_list(["dist", "build", "target", ".next", "__generated__"], seg) { return .Some(Unindexed.Generated) }
+    }
+    if head.contains("@generated") || head.contains("DO NOT EDIT") || head.contains("Code generated") { return .Some(Unindexed.Generated) }
+    if size > MAX_INDEXED_FILE_BYTES { return .Some(Unindexed.Oversized) }
+    .None
+}

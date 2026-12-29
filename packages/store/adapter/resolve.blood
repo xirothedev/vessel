@@ -1,0 +1,26 @@
+namespace store
+
+/// `resolver.AliasView` over rows loaded from the store for one scope.
+pub struct StoreAliasView {
+    pub canonical: Vec<str>
+    pub rows: Vec<resolver.AliasEntry>
+}
+
+impl resolver.AliasView for StoreAliasView {
+    fn has_canonical(v: StoreAliasView, id: str) -> bool { v.canonical.contains(id.clone()) }
+    fn exact(v: StoreAliasView, normalized: str) -> Vec<resolver.AliasEntry> {
+        [r.clone() for r in v.rows if r.alias == normalized]
+    }
+    fn near(v: StoreAliasView, normalized: str) -> Vec<resolver.AliasEntry> { v.rows.clone() }
+}
+
+/// Resolve a library reference with the fixed global precedence (ADR-0006): canonical ID, then exact
+/// active alias or package name, then ranked candidates that never auto-resolve.
+pub fn resolve_library(scope: core.TenantScope, query: str) -> resolver.Resolution needs { Store } fails { StoreError } {
+    let canonical: Vec<str> = []
+    if (try core.parse_canonical_id(query.trim())) is .Ok(id) {
+        if Store.find_library(scope, id.format())? is .Some(lib) { canonical.push(lib.canonical_id) }
+    }
+    let view = StoreAliasView { canonical, rows: Store.alias_rows(scope)? }
+    resolver.resolve(view, query)
+}

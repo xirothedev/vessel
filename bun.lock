@@ -129,6 +129,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@vessel/core": "workspace:*",
+        "@vessel/store": "workspace:*",
       },
     },
     "packages/store": {
@@ -136,6 +137,8 @@
       "version": "0.1.0",
       "dependencies": {
         "@vessel/core": "workspace:*",
+        "@vessel/ingest": "workspace:*",
+        "@vessel/resolver": "workspace:*",
       },
     },
     "packages/ui": {

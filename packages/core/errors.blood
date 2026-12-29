@@ -1,0 +1,53 @@
+namespace core
+
+/// Stable, actionable error kinds shared by every Vessel package.
+@derive(Eq)
+pub enum CoreError {
+    SchemaTooNew { found: u64, supported: u64 }
+    SchemaTooOld { found: u64, minimum: u64 }
+    TenantViolation { detail: str }
+    NotFound { what: str }
+    Conflict { detail: str }
+    SnapshotImmutable { snapshot: str }
+    BackupInvalid { detail: str }
+    InvalidId { input: str }
+    InvalidCursor { detail: str }
+}
+
+/// Stable machine-readable code for an error.
+pub fn CoreError.code(e: CoreError) -> str {
+    match e {
+        CoreError.SchemaTooNew { .. } => "schema_too_new"
+        CoreError.SchemaTooOld { .. } => "schema_too_old"
+        CoreError.TenantViolation { .. } => "tenant_violation"
+        CoreError.NotFound { .. } => "not_found"
+        CoreError.Conflict { .. } => "conflict"
+        CoreError.SnapshotImmutable { .. } => "snapshot_immutable"
+        CoreError.BackupInvalid { .. } => "backup_invalid"
+        CoreError.InvalidId { .. } => "invalid_id"
+        CoreError.InvalidCursor { .. } => "invalid_cursor"
+    }
+}
+
+/// One-line actionable message for an error.
+pub fn CoreError.message(e: CoreError) -> str {
+    match e {
+        CoreError.SchemaTooNew { found, supported } => "schema version $found is newer than supported $supported: upgrade Vessel"
+        CoreError.SchemaTooOld { found, minimum } => "schema version $found is older than minimum $minimum: run forward migrations"
+        CoreError.TenantViolation { detail } => "tenant scope violation: $detail"
+        CoreError.NotFound { what } => "not found: $what"
+        CoreError.Conflict { detail } => "conflict: $detail"
+        CoreError.SnapshotImmutable { snapshot } => "snapshot $snapshot is immutable: create a new snapshot"
+        CoreError.BackupInvalid { detail } => "backup invalid: $detail"
+        CoreError.InvalidId { input } => "invalid canonical id '$input': expected /owner/name"
+        CoreError.InvalidCursor { detail } => "invalid cursor: $detail"
+    }
+}
+
+test "error codes are stable and messages actionable" {
+    let e = CoreError.SchemaTooNew { found: 5, supported: 3 }
+    assert e.code() == "schema_too_new"
+    assert e.message().contains("upgrade")
+    assert CoreError.NotFound { what: "x" }.code() == "not_found"
+    assert CoreError.SnapshotImmutable { snapshot: "s1" }.message().contains("immutable")
+}

@@ -1,0 +1,67 @@
+namespace search
+
+test "postgres cache passes the cache contract" {
+    provide { std.sys.Host } {
+        let .Some(f) = store.pg_fixture("cachepg")? else { return }
+        defer store.pg_fixture_drop(f)
+        provide { store.Store.Pg(move f.cfg.clone()) } { let _ = store.Store.migrate(store.Store.migrations())? }
+        provide { CacheStore.Pg(move f.cfg.clone()) } { run_cache_contract(true)? }
+    }
+}
+
+test "postgres cache enforces tenant scope in the database" {
+    provide { std.sys.Host } {
+        let .Some(f) = store.pg_fixture("cachepgrls")? else { return }
+        defer store.pg_fixture_drop(f)
+        provide { store.Store.Pg(move f.cfg.clone()) } { let _ = store.Store.migrate(store.Store.migrations())? }
+        let a = core.TenantScope.Tenant { id: "a" }
+        provide { CacheStore.Pg(move f.cfg.clone()) } {
+            assert CacheStore.set(cache_key(a, "q", SearchFilter.open(a), ["s1"], "read"), "secret", 60, 0)
+        }
+        // A session scoped to tenant b (or public) sees no row of tenant a's cache, even with no filter.
+        for scope in [core.TenantScope.Tenant { id: "b" }, core.TenantScope.Public] {
+            let c = store.pg_begin(f.cfg, scope, false)?
+            defer store.pg_close(move c)
+            assert store.pcell_i64(store.pg_query(mut c, "SELECT count(*) FROM search_cache", [])?, 0, 0) == 0
+            assert store.pg_run(mut c, "DELETE FROM search_cache", [])? == 0
+        }
+    }
+}
+
+test "postgres cache reports a dead server as errors, not failures" {
+    provide { std.sys.Host } {
+        let dead = store.PgConfig { url: "postgresql://nobody@127.0.0.1:1/none?sslmode=disable", migrate_url: "", app_role: "", schema: "" }
+        provide { CacheStore.Pg(move dead) } { run_cache_failure_contract()? }
+    }
+}
+
+test "redis cache passes the cache contract" {
+    provide { std.sys.Host } {
+        let configured = std.sys.Env.var("VESSEL_TEST_REDIS_URL")
+        let .Some(url) = configured else {
+            std.sys.Stdio.eprintln("SKIPPED: redis cache needs VESSEL_TEST_REDIS_URL (run scripts/test-pg.sh)")
+            assert configured.is_none()
+            return
+        }
+        let cfg = RedisCacheConfig { url: url.clone(), key_prefix: "vessel-test:" }
+        provide { CacheStore.Redis(move cfg.clone()) } { run_cache_contract(false)? }
+        // The server clock owns expiry: the stored entry carries the requested TTL.
+        let c = redis.Client.connect_url(url)?
+        defer c.close()
+        let ttl = c.ttl("vessel-test:public|ttl-probe")?
+        assert ttl == -2
+        provide { CacheStore.Redis(move cfg) } {
+            assert CacheStore.set("public|ttl-probe", "v", 30, 0)
+        }
+        let left = c.ttl("vessel-test:public|ttl-probe")?
+        assert left > 0 && left <= 30
+        assert c.del("vessel-test:public|ttl-probe")? == 1
+    }
+}
+
+test "redis cache reports a dead server as errors, not failures" {
+    provide { std.sys.Host } {
+        let dead = RedisCacheConfig { url: "redis://127.0.0.1:1/0", key_prefix: "x:" }
+        provide { CacheStore.Redis(move dead) } { run_cache_failure_contract()? }
+    }
+}

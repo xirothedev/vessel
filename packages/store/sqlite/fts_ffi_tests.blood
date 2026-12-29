@@ -1,0 +1,23 @@
+namespace store
+
+test "fts seam ranks a bsqlite-written WAL database with bm25" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vfts")?
+        defer dir.close()?
+        let path = std.path.join(dir.path(), "a.db")
+        {
+            let db = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("PRAGMA journal_mode=WAL; CREATE TABLE c(id INTEGER PRIMARY KEY, t TEXT NOT NULL); CREATE VIRTUAL TABLE f USING fts5(t, content='c', content_rowid='id'); INSERT INTO c VALUES(1,'hello world'),(2,'world peace world'); INSERT INTO f(rowid,t) SELECT id,t FROM c")?
+        }
+        let h = FtsSeam.open(std.bytes.of_str(path))
+        assert h != 0
+        let ids: Vec<i64> = Vec.filled(8, 0)
+        let scores: Vec<f64> = Vec.filled(8, 0.0)
+        let n = FtsSeam.rank(h, std.bytes.of_str("SELECT rowid, bm25(f) FROM f WHERE f MATCH ?1 ORDER BY bm25(f), rowid"), std.bytes.of_str("world"), mut ids, mut scores)
+        FtsSeam.close(h)
+        assert n == 2
+        assert ids[0] == 2
+        assert scores[0] < scores[1]
+    }
+}

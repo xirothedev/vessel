@@ -1,0 +1,78 @@
+namespace vessel_bench
+
+/// `ingest`: write the corpus and report throughput and peak RSS.
+pub fn cmd_ingest(backend: str, libs: u64) needs { store.Store, std.sys.Fs, std.sys.Stdio } fails { store.StoreError } {
+    let started = std.perf.now_ns()
+    let chunks = ingest_corpus(libs, DOCS_PER_LIB, SECTIONS_PER_DOC, WORDS_PER_SECTION)?
+    let elapsed = std.perf.now_ns() - started
+    emit(backend, "libraries", "$libs")
+    emit(backend, "chunks", "$chunks")
+    emit(backend, "ingest_seconds", fmt_ms(elapsed / 1000))
+    emit(backend, "ingest_chunks_per_second", "${chunks * 1000000000 / std.num.max(elapsed, 1)}")
+    emit(backend, "ingest_peak_rss_kb", "${proc_kb("VmHWM")}")
+}
+
+priv fn kinds(specs: Vec<Spec>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in specs { if !out.contains(s.kind.clone()) { out.push(s.kind.clone()) } }
+    out
+}
+
+/// `query`: cold start and idle RSS, then (when `rounds > 0`) `rounds` uncached passes and a warm cached pass.
+pub fn cmd_query(backend: str, libs: u64, rounds: u64, started_ns: u64) needs { store.Store, std.sys.Fs, std.sys.Stdio } fails { store.StoreError } {
+    let specs = query_set(libs)
+    let _ = store.Store.migrate(store.Store.migrations())?
+    let c0 = search.LruCache.new(1, 1000)
+    let first = run_pass([specs[0].clone()], mut c0, true)?
+    emit(backend, "cold_first_query_ms", fmt_ms(std.perf.now_ns() - started_ns))
+    emit(backend, "idle_rss_kb", "${proc_kb("VmRSS")}")
+    if rounds == 0 { return }
+    let all: Vec<u64> = []
+    let by_kind: Map<str, Vec<u64>> = Map.new()
+    let last = first
+    for r in 0..rounds {
+        let c1 = search.LruCache.new(1, 1000)
+        last = run_pass(specs, mut c1, true)?
+        for k in 0..last.latencies_ns.len() {
+            all.push(last.latencies_ns[k])
+            let kind = specs[k].kind.clone()
+            let cur = by_kind.lookup(kind.clone()) ?? []
+            cur.push(last.latencies_ns[k])
+            by_kind.insert(kind, cur)
+        }
+    }
+    emit(backend, "queries", "${all.len()}")
+    emit(backend, "latency_p50_ms", fmt_ms(percentile(all, 50)))
+    emit(backend, "latency_p95_ms", fmt_ms(percentile(all, 95)))
+    emit(backend, "latency_p99_ms", fmt_ms(percentile(all, 99)))
+    emit(backend, "latency_max_ms", fmt_ms(percentile(all, 100)))
+    for kind in kinds(specs) {
+        emit(backend, "p95_ms.$kind", fmt_ms(percentile(by_kind.lookup(kind.clone()) ?? [], 95)))
+    }
+    emit(backend, "recall_at_10_expected", "${last.expected}")
+    emit(backend, "recall_at_10_found", "${last.found}")
+    emit(backend, "mrr_bp", "${last.rr_bp / std.num.max(last.expected, 1)}")
+    emit(backend, "failure_count", "${last.failures.len()}")
+    for f in last.failures { emit(backend, "failure", f) }
+    let warm = search.LruCache.new(1000, 64000000)
+    let _ = run_pass(specs, mut warm, false)?
+    let hot = run_pass(specs, mut warm, false)?
+    emit(backend, "warm_cache_p95_ms", fmt_ms(percentile(hot.latencies_ns, 95)))
+    emit(backend, "peak_rss_kb", "${proc_kb("VmHWM")}")
+}
+
+/// `write`: commit and activate rewritten snapshots for `seconds`, as a worker beside readers.
+pub fn cmd_write(backend: str, libs: u64, seconds: u64) needs { store.Store, std.sys.Stdio } fails { store.StoreError } {
+    let deadline = std.perf.now_ns() + seconds * 1000000000
+    let lat: Vec<u64> = []
+    let n: u64 = 0
+    while std.perf.now_ns() < deadline {
+        let t = std.perf.now_ns()
+        let _ = rewrite_snapshot(n % libs, n + 1, DOCS_PER_LIB, SECTIONS_PER_DOC, WORDS_PER_SECTION)?
+        lat.push(std.perf.now_ns() - t)
+        n += 1
+    }
+    emit(backend, "worker_commits", "$n")
+    emit(backend, "worker_commit_p50_ms", fmt_ms(percentile(lat, 50)))
+    emit(backend, "worker_commit_p95_ms", fmt_ms(percentile(lat, 95)))
+}

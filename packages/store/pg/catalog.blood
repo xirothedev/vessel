@@ -1,0 +1,152 @@
+namespace store
+
+/// `tenant_id, visibility, scope_key` parameters for a row written under `scope`.
+pub fn pg_scope_params(scope: core.TenantScope) -> Vec<pg.Param> {
+    let sr = scope_row(scope)
+    [pot(sr.tenant_id), pt(sr.visibility), pt(sr.scope_key)]
+}
+
+/// One transaction per operation. The session context (`vessel.scope_key`, `vessel.tenant_id`) is set
+/// with `set_config(.., true)`, so it lasts only for this transaction and row-level security applies
+/// the caller's scope to every statement, including ones that forget the application filter.
+pub fn pg_begin(cfg: PgConfig, scope: core.TenantScope, read_only: bool) -> pg.Conn needs { PgHost } fails { StoreError } {
+    let c = pg_open(cfg.url, cfg.schema)?
+    errdefer pg_close(move c)
+    pg_exec(mut c, if read_only { "BEGIN READ ONLY" } else { "BEGIN" })?
+    let sr = scope_row(scope)
+    let _ = pg_query(mut c, "SELECT set_config('vessel.scope_key', ?1, true), set_config('vessel.tenant_id', ?2, true)", [pt(sr.scope_key), pt(sr.tenant_id ?? "")])?
+    pg_require_schema(mut c)?
+    c
+}
+
+pub fn pg_commit(mut c: pg.Conn) needs { PgHost } fails { StoreError } {
+    pg_exec(mut c, "COMMIT")?
+}
+
+/// Tenant scopes write only while their tenant row exists and is active.
+pub fn pg_require_tenant(mut c: pg.Conn, scope: core.TenantScope) needs { PgHost } fails { StoreError } {
+    let key = match scope {
+        core.TenantScope.Public => return
+        core.TenantScope.Tenant { id } => id.clone()
+        core.TenantScope.LocalOwner => "local"
+    }
+    let rs = pg_query(mut c, "SELECT status FROM tenants WHERE tenant_key = ?1", [pt(key)])?
+    if rs.len() == 0 || pcell_str(rs, 0, 0) != "active" {
+        fail StoreError.TenantViolation { detail: "tenant '$key' is unknown or inactive" }
+    }
+}
+
+pub fn pg_open_write(cfg: PgConfig, scope: core.TenantScope) -> pg.Conn needs { PgHost } fails { StoreError } {
+    let c = pg_begin(cfg, scope, false)?
+    errdefer pg_close(move c)
+    pg_require_tenant(mut c, scope)?
+    c
+}
+
+pub fn pg_open_read(cfg: PgConfig, scope: core.TenantScope) -> pg.Conn needs { PgHost } fails { StoreError } {
+    pg_begin(cfg, scope, true)?
+}
+
+/// Owning scope key of row `id` in `table` (an internal table name, never caller input). Row-level
+/// security hides other tenants' rows, so a foreign row reads as missing.
+pub fn pg_owner(mut c: pg.Conn, table: str, id: i64) -> Option<str> needs { PgHost } fails { StoreError } {
+    let rs = pg_query(mut c, "SELECT scope_key FROM $table WHERE id = ?1", [pi(id)])?
+    if rs.len() == 0 { .None } else { .Some(pcell_str(rs, 0, 0)) }
+}
+
+pub fn pg_guard_ref(mut c: pg.Conn, scope: core.TenantScope, table: str, id: i64) needs { PgHost } fails { StoreError } {
+    let .Some(owner) = pg_owner(mut c, table, id)? else { fail StoreError.NotFound { what: "$table $id" } }
+    guard_reference(scope, owner, "$table $id")?
+}
+
+pub fn pg_put_tenant(cfg: PgConfig, scope: core.TenantScope, key: str, name: str) needs { PgHost } fails { StoreError } {
+    if scope != core.TenantScope.Public { fail StoreError.TenantViolation { detail: "only operator scope creates tenants" } }
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let _ = pg_run(mut c, "INSERT INTO tenants (tenant_key, display_name, status) VALUES (?1, ?2, 'active')", [pt(key), pt(name)])?
+    pg_commit(mut c)?
+}
+
+pub fn pg_put_library(cfg: PgConfig, scope: core.TenantScope, input: LibraryInput) -> i64 needs { PgHost } fails { StoreError } {
+    let canonical = canonical_or_fail(input.canonical_id)?
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let p = pg_scope_params(scope)
+    for v in [pt(canonical), pt(input.ecosystem), pt(input.package_name), pt(input.display_name)] { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO libraries (tenant_id, visibility, scope_key, canonical_id, ecosystem, package_name, display_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", p)?
+    pg_commit(mut c)?
+    id
+}
+
+pub fn pg_find_library(cfg: PgConfig, scope: core.TenantScope, canonical_id: str) -> Option<LibraryRow> needs { PgHost } fails { StoreError } {
+    let canonical = canonical_or_fail(canonical_id)?
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = [pt(canonical)]
+    for k in keys { p.push(pt(k)) }
+    let rs = pg_query(mut c, "SELECT id, canonical_id, ecosystem, package_name, display_name, scope_key FROM libraries WHERE canonical_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY scope_key = 'public', id LIMIT 1", p)?
+    if rs.len() == 0 { return .None }
+    .Some(LibraryRow {
+        id: pcell_i64(rs, 0, 0), canonical_id: pcell_str(rs, 0, 1), ecosystem: pcell_str(rs, 0, 2),
+        package_name: pcell_str(rs, 0, 3), display_name: pcell_str(rs, 0, 4), scope_key: pcell_str(rs, 0, 5),
+    })
+}
+
+pub fn pg_put_source(cfg: PgConfig, scope: core.TenantScope, input: SourceInput) -> i64 needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    if input.library_id is .Some(lib) { pg_guard_ref(mut c, scope, "libraries", lib)? }
+    let p = pg_scope_params(scope)
+    for v in [poi(input.library_id), pt(input.kind), pt(input.raw_locator), pt(input.canonical_locator)] { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO sources (tenant_id, visibility, scope_key, library_id, kind, raw_locator, canonical_locator) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", p)?
+    pg_commit(mut c)?
+    id
+}
+
+pub fn pg_put_version(cfg: PgConfig, scope: core.TenantScope, input: VersionInput) -> i64 needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    pg_guard_ref(mut c, scope, "libraries", input.library_id)?
+    let p = pg_scope_params(scope)
+    let vals = [
+        pi(input.library_id), pt(input.raw_version), pt(core.normalize_version(input.raw_version)), pb(input.is_prerelease),
+        pot(input.release_date), pot(input.release_date_precision), pot(input.release_date_source), pot(input.resolved_commit),
+    ]
+    for v in vals { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO library_versions (tenant_id, visibility, scope_key, library_id, raw_version, normalized_version, is_prerelease, release_date, release_date_precision, release_date_source, resolved_commit) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+    pg_commit(mut c)?
+    id
+}
+
+pub fn pg_put_relation(cfg: PgConfig, scope: core.TenantScope, input: RelationInput) -> i64 needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    pg_guard_ref(mut c, scope, "libraries", input.source_library_id)?
+    if input.source_version_id is .Some(v) { pg_guard_ref(mut c, scope, "library_versions", v)? }
+    if input.target_library_id is .Some(t) { pg_guard_ref(mut c, scope, "libraries", t)? }
+    let p = pg_scope_params(scope)
+    let vals = [
+        pi(input.source_library_id), poi(input.source_version_id), poi(input.target_library_id), pt(input.target_package),
+        pt(input.target_ecosystem), pt(input.relation_kind), pt(input.specifier), pt(input.provenance),
+        pot(match input.resolved_version { .Some(v) => .Some(core.normalize_version(v)), .None => .None }), pot(input.citation),
+    ]
+    for v in vals { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO package_relations (tenant_id, visibility, scope_key, source_library_id, source_version_id, target_library_id, target_package, target_ecosystem, relation_kind, specifier, provenance, resolved_version, citation) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)", p)?
+    pg_commit(mut c)?
+    id
+}
+
+/// Store a credential's display prefix and secret hash only. The secret is never stored.
+pub fn pg_put_credential(cfg: PgConfig, scope: core.TenantScope, c: CredentialInput) -> i64 needs { PgHost } fails { StoreError } {
+    if c.secret.len() < 16 { fail StoreError.Conflict { detail: "credential secret is too short" } }
+    let hash = ingest.content_hash(c.secret)
+    let prefix = "vsl_${hash[0..12].clone()}"
+    let db = pg_open_write(cfg, scope)?
+    defer pg_close(move db)
+    let p = pg_scope_params(scope)
+    for v in [pt(c.kind), pt(c.label), pt(prefix), pt(hash), pt(c.created_by)] { p.push(v.clone()) }
+    let id = pg_insert(mut db, "INSERT INTO credentials (tenant_id, visibility, scope_key, credential_kind, label, prefix, secret_hash, created_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", p)?
+    pg_commit(mut db)?
+    id
+}

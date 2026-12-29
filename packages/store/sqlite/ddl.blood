@@ -1,0 +1,109 @@
+namespace store
+
+priv fn sqlite_type(ty: ColType) -> str {
+    match ty {
+        ColType.Id => "INTEGER"
+        ColType.Int => "INTEGER"
+        ColType.Real => "REAL"
+        ColType.Text => "TEXT"
+        ColType.Bool => "INTEGER"
+        ColType.Blob => "BLOB"
+        ColType.Time => "TEXT"
+    }
+}
+
+priv fn sqlite_column(col: Column) -> str {
+    if col.name == "id" && col.ty == ColType.Id && col.refs.is_empty() { return "id INTEGER PRIMARY KEY" }
+    let out = "${col.name} ${sqlite_type(col.ty)}"
+    if !col.nullable { out.push(" NOT NULL") }
+    if !col.default.is_empty() { out.push(" DEFAULT ${col.default}") }
+    if !col.refs.is_empty() { out.push(" REFERENCES ${col.refs}(id)") }
+    out
+}
+
+/// Visibility invariant of ADR-0006: public rows have no tenant; private rows always have one.
+pub fn scope_check() -> str {
+    "CHECK ((visibility = 'public' AND tenant_id IS NULL AND scope_key = 'public') OR (visibility = 'private' AND tenant_id IS NOT NULL AND scope_key <> 'public'))"
+}
+
+pub fn sqlite_create_table(tb: Table) -> str {
+    let parts: Vec<str> = [sqlite_column(col) for col in tb.all_columns()]
+    if tb.tenant_owned { parts.push(scope_check()) }
+    "CREATE TABLE IF NOT EXISTS ${tb.name} (${std.text.join(parts, ", ")})"
+}
+
+priv fn index_name(prefix: str, tb: Table, n: u64) -> str {
+    "${prefix}_${tb.name}_$n"
+}
+
+/// Unique and lookup indexes. Tenant-owned keys are scope-prefixed so public and private rows never
+/// collide and every lookup is scope-filtered.
+pub fn sqlite_indexes(tb: Table) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in 0..tb.unique.len() {
+        let cols = std.text.join(tb.scoped(tb.unique[k]), ", ")
+        out.push("CREATE UNIQUE INDEX IF NOT EXISTS ${index_name("ux", tb, k + 1)} ON ${tb.name} ($cols)")
+    }
+    for k in 0..tb.indexes.len() {
+        let cols = std.text.join(tb.scoped(tb.indexes[k]), ", ")
+        out.push("CREATE INDEX IF NOT EXISTS ${index_name("ix", tb, k + 1)} ON ${tb.name} ($cols)")
+    }
+    out
+}
+
+/// Database-level immutability: abort any UPDATE or DELETE on a committed row.
+pub fn sqlite_immutable_triggers(tb: Table) -> Vec<str> {
+    if !tb.immutable { return [] }
+    let n = tb.name
+    [
+        "CREATE TRIGGER IF NOT EXISTS ${n}_no_update BEFORE UPDATE ON $n BEGIN SELECT RAISE(ABORT, 'immutable: $n'); END",
+        "CREATE TRIGGER IF NOT EXISTS ${n}_no_delete BEFORE DELETE ON $n BEGIN SELECT RAISE(ABORT, 'immutable: $n'); END",
+    ]
+}
+
+pub fn sqlite_table_ddl(tb: Table) -> Vec<str> {
+    let out: Vec<str> = [sqlite_create_table(tb)]
+    for s in sqlite_indexes(tb) { out.push(s.clone()) }
+    for s in sqlite_immutable_triggers(tb) { out.push(s.clone()) }
+    out
+}
+
+/// Bootstrap run before reading history: `schema_migrations` (migration 0) itself.
+pub fn sqlite_bootstrap() -> Vec<str> {
+    sqlite_table_ddl(schema_migrations_table())
+}
+
+/// The SQLite adapter's numbered migrations, derived from the logical registry. Migration 0001 also
+/// seeds the single-owner `local` tenant used by self-host/local mode.
+pub fn sqlite_migrations() -> Vec<Migration> {
+    let names = migration_names()
+    let out: Vec<Migration> = []
+    for n in 1..=LATEST_MIGRATION {
+        let stmts: Vec<str> = []
+        for tb in migration_tables(n) {
+            for s in sqlite_table_ddl(tb) { stmts.push(s.clone()) }
+        }
+        if n == FTS_MIGRATION {
+            for s in fts_statements() { stmts.push(s.clone()) }
+        }
+        if n == 1 {
+            stmts.push("INSERT INTO tenants (tenant_key, display_name, status) VALUES ('local', 'Local owner', 'active')")
+        }
+        out.push(Migration { version: n, name: names[n - 1].clone(), statements: stmts })
+    }
+    out
+}
+
+test "sqlite ddl scopes keys and guards immutable tables" {
+    let .Some(aliases) = table_named("library_aliases") else { fail StoreError.NotFound { what: "library_aliases" } }
+    let ix = sqlite_indexes(aliases)
+    assert ix[0] == "CREATE UNIQUE INDEX IF NOT EXISTS ux_library_aliases_1 ON library_aliases (scope_key, alias)"
+    assert sqlite_create_table(aliases).contains("scope_key TEXT NOT NULL")
+    let .Some(revs) = table_named("library_alias_revisions") else { fail StoreError.NotFound { what: "library_alias_revisions" } }
+    assert sqlite_immutable_triggers(revs).len() == 2
+    assert sqlite_immutable_triggers(aliases).len() == 0
+    let migs = sqlite_migrations()
+    assert migs.len() == LATEST_MIGRATION
+    assert migs[0].checksum() == sqlite_migrations()[0].checksum()
+    assert migs[0].checksum() != migs[1].checksum()
+}
