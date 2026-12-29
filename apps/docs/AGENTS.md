@@ -8,7 +8,7 @@ Read the root `AGENTS.md`, `ARCHITECTURE.md`, `DESIGN.md`, `apps/docs/GLOSSARY.m
 - Not included in Docker Compose or self-host bundle; never add a self-host docs service or Compose profile for this app. Do not merge this app's full docs structure into `apps/web` or turn `apps/web` into a Vessel docs site (web only uses Fumadocs UI for library snapshot reader).
 - Vessel v1 docs output includes HTML, Markdown, `llms.txt`, docs search API, and OpenAPI reference. Deferred beyond v1: analytics, unanswered-question collection, WebMCP, Context7 sync/Mintlify compatibility. Do not add them in v1.
 - Routes relative to the hosted docs origin follow ADR-0009: `/` landing; `/docs/<slug...>` for quick starts, guides, concepts, CLI/API/MCP reference, and OpenAPI-generated endpoints; `/docs/<slug...>.md` per-page Markdown; `/llms.txt`; `/api/search`; `/sitemap.xml`; `/robots.txt`; redirects for moved pages. Do not add admin, account, private-tenant, or tenant API/MCP routes.
-- Docs must not expose UI-only capabilities or mutate product data. Plan-only/MCP read-only boundaries apply; never store/send BYOK keys or private tenant data; no fabricated claims; verify code examples against source/contracts.
+- Docs must not expose UI-only capabilities or mutate product data. Plan-only/MCP read-only boundaries apply; never store/send BYOK keys or private tenant data; no fabricated claims; verify code examples against source/contracts. Include a dedicated MCP authentication guide documenting OAuth 2.1 discovery/consent/token/revocation and API-key bearer/stdio setup, with OAuth separated from v1.1 customer SSO/OIDC.
 
 ## Documentation quality (perfect-docs + Fumadocs)
 

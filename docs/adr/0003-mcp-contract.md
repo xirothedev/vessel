@@ -2,11 +2,11 @@
 
 Vessel v1 exposes a read-only MCP surface in two per-credential modes: direct
 mode with individual tools and code mode with discovery meta-tools plus a
-sandboxed `execute` runner. This ADR fixes the transport, tool names and
-arguments, Context7 compatibility boundary, source-code tools, server-side
-per-credential tool exposure, direct/code-mode optimization, canonical library
-IDs, response envelope, workspace/apply boundary, and pagination/async
-semantics. Credit behavior and the two-mode requirement come from
+sandboxed `execute` runner. This ADR fixes the transport, OAuth 2.1 and API-key
+bearer authentication, tool names and arguments, Context7 compatibility
+boundary, source-code tools, server-side per-credential tool exposure,
+direct/code-mode optimization, canonical library IDs, response envelope,
+workspace/apply boundary, and pagination/async semantics. Credit behavior and the two-mode requirement come from
 [ADR-0002](0002-v1-cloud-subscription.md). Source-code tools and server-side
 tool exposure were added by ticket [#16](https://github.com/xirothedev/vessel/issues/16)
 and are summarized in
@@ -19,9 +19,12 @@ and are summarized in
   optional remote MCP on self-host server deployments. Deprecated HTTP+SSE is
   not implemented in v1.
 - Streamable HTTP is served behind an external TLS terminator and authenticates
-  each request with a tenant-scoped or operator-scoped MCP bearer credential.
-  Local stdio uses the configured local/self-host credential; self-host remote
-  MCP remains optional and governed by the same read-only limits.
+  each request with either an OAuth 2.1 access token from Vessel's built-in MCP
+  authorization server or an API-key bearer MCP credential. Both methods
+  resolve to the same tenant/operator-scoped credential policy and per-request
+  enforcement. Local stdio uses a configured MCP API-key credential retrieved
+  from the environment or OS credential store; self-host remote MCP remains
+  optional and governed by the same read-only limits.
 - The Blood MCP server uses `pkg/mcp` and supports the modern
   `2026-07-28` discovery flow plus legacy `initialize` handshakes for
   `2025-11-25` and `2025-06-18`.
@@ -30,6 +33,189 @@ and are summarized in
 - The MCP message limit remains 4 MiB, stdout carries protocol frames only
   (diagnostics go to stderr), and broken-pipe handling follows the Blood
   transport contract.
+
+## Authentication and authorization
+
+Remote MCP (Streamable HTTP) supports two authentication methods. Both resolve
+to the same server-side credential policy (tenant/operator scope, stable scopes,
+MCP mode, tool allowlist, experimental flags, and tenant policy caps) on every
+request. Stdio uses local credential retrieval from the environment or OS
+credential store, not a browser OAuth flow.
+
+1. **OAuth 2.1 access tokens issued by Vessel's built-in MCP authorization
+   server.** Vessel acts as both authorization server (AS) and protected
+   resource server (RS) for its `/mcp` endpoint. The AS authenticates an
+   existing Vessel session (hosted `/sign-in` or self-host implicit
+   single-owner session), obtains explicit user consent, and issues
+   short-lived opaque bearer access tokens bound to the canonical `/mcp`
+   resource. OAuth is for authorizing remote MCP clients; it does not implement
+   customer SSO, OIDC, social login, or third-party identity federation, which
+   remain v1.1 ([#20](https://github.com/xirothedev/vessel/issues/20)).
+2. **Vessel MCP API-key bearer credentials.** A tenant or operator creates an
+   `mcp_credential` through the account/admin API or CLI (`/account`); the
+   secret is shown once and only its prefix and hash are stored. The key is sent
+   as `Authorization: Bearer <key>` on remote Streamable HTTP, or supplied to
+   local stdio through the environment/OS credential store. API keys remain a
+   first-class fallback for clients that do not implement MCP OAuth and for
+   local stdio. They are never placed in URLs, query strings, agent config
+   files, logs, or telemetry.
+
+Every protected MCP request presents exactly one bearer credential in the
+`Authorization` header (`Authorization: Bearer ...`); tokens in query strings
+are rejected. Missing, malformed, expired, revoked, wrong-resource, or
+wrong-audience credentials return `401` with a `WWW-Authenticate: Bearer`
+challenge. The challenge includes
+`resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp"` and
+scope guidance (`scope="mcp:read mcp:code"`, narrowed at consent);
+invalid/insufficient scope returns `403 insufficient_scope` with the required
+scope and resource metadata. OAuth tokens and API keys use distinguishable
+prefixes and are resolved by constant-time hash comparison; only hashed token
+material, prefixes, and metadata are stored. Revocation takes effect on the
+next request; tool/scope configuration changes take effect within about 60
+seconds or on a new MCP session/reconnect.
+
+### Discovery metadata
+
+- The RS serves RFC 9728 Protected Resource Metadata at
+  `/.well-known/oauth-protected-resource/mcp` and the root fallback
+  `/.well-known/oauth-protected-resource`. Both return the configured canonical
+  external `resource` ending in `/mcp`, at least one `authorization_servers`
+  issuer, `scopes_supported: ["mcp:read", "mcp:code"]`,
+  `bearer_methods_supported: ["header"]`, and documentation links. The issuer,
+  resource, and endpoints are derived from configured public origin/base URL,
+  never from the `Host` header.
+- The AS serves RFC 8414 OAuth Authorization Server Metadata at
+  `/.well-known/oauth-authorization-server` with the canonical origin as
+  `issuer`. Metadata advertises `authorization_endpoint: /oauth/authorize`,
+  `token_endpoint: /oauth/token`, `registration_endpoint: /oauth/register`
+  (legacy fallback), `revocation_endpoint: /oauth/revoke`,
+  `response_types_supported: ["code"]`, `response_modes_supported: ["query"]`,
+  `grant_types_supported: ["authorization_code", "refresh_token"]`,
+  `code_challenge_methods_supported: ["S256"]`,
+  `token_endpoint_auth_methods_supported: ["none"]`,
+  `revocation_endpoint_auth_methods_supported: ["none"]`,
+  `client_id_metadata_document_supported: true`,
+  `authorization_response_iss_parameter_supported: true`, and
+  `scopes_supported: ["mcp:read", "mcp:code"]`. OIDC is not advertised and no
+  `id_token` or UserInfo endpoint is provided.
+- OAuth endpoints and metadata are served by the API process on the configured
+  public origin behind the external TLS terminator. Production uses HTTPS; HTTP
+  is allowed only for explicit local/self-host development loopback bindings.
+  `/oauth/*` and the OAuth well-known paths route to the API process in hosted
+  and self-host reverse proxies; `/mcp` remains the Streamable HTTP MCP
+  endpoint.
+
+### Client registration, authorization, and token flow
+
+- **Client registration:** v1 accepts public clients only (native/CLI/agent
+  clients); confidential client secrets are not issued and
+  `token_endpoint_auth_method` is `none`. The AS supports OAuth Client ID
+  Metadata Documents (draft-ietf-oauth-client-id-metadata-document-00) as the
+  preferred mechanism: an HTTPS URL `client_id` with a path is fetched and
+  validated (document `client_id` equals the URL, required fields, valid JSON,
+  exact redirect URI match, bounded response size/time, cached per HTTP cache
+  headers, and SSRF-safe HTTPS-only fetch rejecting loopback, private, and
+  link-local targets after DNS resolution and unsafe redirects). Dynamic Client
+  Registration (RFC 7591) at `/oauth/register` remains for backward
+  compatibility with older MCP clients: it accepts only public-client metadata,
+  issues a `client_id` (no client secret), and is rate-limited, field/size
+  validated, and pruned when unused. Pre-registered public client IDs may be
+  configured by the operator for first-party/agent adapters; no client secret
+  is stored.
+- **Redirect URIs:** exact-match to registered client metadata; HTTPS only
+  except loopback native redirects (`http://127.0.0.1:<port>/...`,
+  `http://[::1]:<port>/...`, and `http://localhost:<port>/...` with explicit
+  loopback treatment). No wildcards, fragments, embedded credentials, custom
+  URI schemes, or open redirects.
+- **Authorization request:** `/oauth/authorize` validates `response_type=code`,
+  `client_id`, exact `redirect_uri`, `code_challenge` with
+  `code_challenge_method=S256`, requested scopes (subset of supported; `mcp:code`
+  requires `mcp:read`), opaque `state` (preserved and echoed), and the RFC 8707
+  `resource` parameter (canonical `/mcp` resource; a missing resource defaults
+  to the canonical `/mcp` resource for older clients, while a mismatched or
+  unknown resource fails `invalid_target`). Validation errors never redirect to
+  an unvalidated redirect URI. Successful and error authorization responses
+  include the RFC 9207 `iss` parameter.
+- **Sign-in and consent:** if no valid same-origin session exists, the browser
+  is redirected to `/sign-in?returnTo=<safe authorization path>` (or the
+  self-host implicit owner session applies). `/oauth/authorize` then creates a
+  short-lived, single-use consent request and redirects to the user web consent
+  route `/connect/authorize?request_id=<opaque>`. The consent screen is served
+  by `apps/web` as a client of the session-authenticated API contract. It shows
+  the client name, redirect origin, requested scopes, selected MCP mode
+  (`direct` or `code`), effective tool exposure/experimental choices allowed by
+  tenant policy, tenant, and the read-only scope; approve/deny mutations require
+  the session cookie and CSRF token. On approve, the AS creates a single-use,
+  short-lived authorization code bound to the client, redirect URI, PKCE
+  challenge, resource, scopes, user/tenant session, mode, and tool policy, then
+  returns/redirects only to the validated redirect URI with `code`, `state`,
+  and `iss`. On deny, it redirects with `error=access_denied`, `state`, and
+  `iss`. The user can choose a narrower mode/tool exposure within tenant policy;
+  a request exceeding tenant policy fails `invalid_scope` or offers only
+  allowed choices, never silent escalation.
+- **Token exchange:** `POST /oauth/token` accepts
+  `application/x-www-form-urlencoded`, requires `client_id`, and verifies the
+  single-use authorization code (60-second default lifetime), exact
+  `redirect_uri`, exact client/resource match, and PKCE S256 `code_verifier` in
+  constant time. It issues an opaque access token (default 15 minutes) and a
+  rotating opaque refresh token bound to the same
+  client/user/tenant/resource/scopes/grant. Responses are `application/json`
+  with `Cache-Control: no-store`, `Pragma: no-cache`, `token_type: "Bearer"`,
+  `expires_in`, `scope`, and `resource` where applicable. Refresh-token grants
+  use single-use rotation with token-family reuse detection: replay revokes the
+  family and returns `invalid_grant`. Codes, access tokens, refresh tokens, PKCE
+  verifiers, and client metadata fetch errors never appear in logs, audit
+  payloads, URLs, or telemetry.
+- **Scopes and mode:** `mcp:read` is the baseline required scope for direct-mode
+  read access; `mcp:code` adds code-mode `execute` and requires `mcp:read`. A
+  direct-mode credential has scopes `["mcp:read"]`; a code-mode credential has
+  `["mcp:read", "mcp:code"]`. Per-credential mode, tool allowlist, experimental
+  flags, and tenant policy caps further restrict effective tools; no client flag
+  or scope can bypass the allowlist or core/experimental rules.
+- **Revocation and grant management:** `POST /oauth/revoke` follows RFC 7009
+  for public clients (`client_id` + `token`, no client secret), accepting access
+  or refresh tokens; revoking a refresh token revokes the token family, and
+  revocation is idempotent. OAuth grants appear as redacted `mcp_oauth_grant`
+  credentials in the existing credential list/revoke/config contracts
+  (`/api/credentials`, `/api/credentials/{id}`,
+  `/api/credentials/{id}/config`) and `/account` Connected apps; revoking the
+  grant invalidates all access and refresh tokens immediately and removes access
+  on the next request. Tool/experimental config changes update the grant
+  metadata and apply within about 60 seconds or on reconnect/new session.
+  Grants are tenant-scoped; client registration metadata is non-secret and
+  shared, while codes, tokens, grants, consent requests, and audit events are
+  tenant-scoped and protected by Postgres RLS and application authorization.
+- **Security and isolation:** OAuth authorization authenticates only existing
+  Vessel hosted/self-host user or implicit owner sessions; it does not create
+  tenants/users, offer self-service signup, accept third-party IdPs, or provide
+  SSO/OIDC. Operator/admin auth remains separate; REST API tokens remain scoped
+  API credentials and are not accepted at `/mcp`; MCP API-key credentials are not
+  session credentials and cannot manage accounts. Tokens are audience-bound to
+  the canonical `/mcp` resource (RFC 8707/9728) and validated on every request;
+  arbitrary token pass-through or token exchange from other issuers is rejected.
+  Rate limits apply to registration, authorization, token, refresh, and
+  revocation endpoints; body/header sizes are bounded; origin/issuer is fixed
+  from configuration.
+- **Stdio and setup:** local/self-host stdio uses an MCP API-key credential read
+  from `VESSEL_MCP_API_KEY` or the OS credential store; OAuth browser flows are
+  not used for stdio. `vessel setup` writes configuration that references
+  environment/OS credential storage (never raw secrets) and supports remote
+  Streamable HTTP OAuth discovery as well as remote API-key bearer setup.
+
+### OAuth persistence
+
+OAuth state is additive and tenant-scoped where it belongs to a tenant:
+non-secret client registration metadata and CIMD cache, `mcp_oauth_grant`
+credential metadata (user/tenant, client, resource, scopes, mode, tool
+allowlist/experimental flags, status, timestamps), short-lived single-use
+consent requests and authorization codes, and hashed access/refresh tokens with
+token-family, expiry, resource, scope, and last-used metadata. Raw codes,
+tokens, and PKCE verifiers are never stored; only prefixes and cryptographic
+hashes are stored and looked up in constant time. Expired rows are cleaned up,
+and forward-only migrations follow the current migration registry without
+colliding with pending migrations. SQLite and Postgres adapters have parity
+tests, and tenant-owned OAuth rows are covered by Postgres RLS and application
+authorization.
 
 ## Tool surface
 
@@ -134,12 +320,17 @@ requires the sandbox isolation and denial rules fixed above.
 ### Per-credential tool exposure
 
 Tool exposure is configured **server-side** per credential; MCP clients need
-no flags or configuration changes. Credential metadata stores the MCP mode
-(`direct` or `code`), scopes, tool allowlist, experimental tool flags,
-optional `all_experimental` flag, and creation/last-used/revocation metadata;
-raw secrets are shown once and only hashes/metadata are stored. Tenant policy
-caps (v1 runtime configuration managed through admin API/CLI and shown
-read-only in admin Settings) can disable experimental tools or restrict the
+no flags or configuration changes. Both MCP API-key credentials
+(`mcp_credential`) and OAuth grants (`mcp_oauth_grant`) carry the same
+server-side metadata: MCP mode (`direct` or `code`), stable scopes
+(`mcp:read`, and `mcp:code` for code mode), tool allowlist, experimental tool
+flags, optional `all_experimental` flag, and creation/last-used/revocation
+metadata; raw secrets are shown once and only hashes/metadata are stored. OAuth
+grants are created through the consent flow in [Authentication and
+authorization](#authentication-and-authorization) and managed through the
+credential/account contracts. Tenant policy caps (v1 runtime configuration
+managed through admin API/CLI and shown read-only in admin Settings) can disable
+OAuth or API-key MCP access, code mode, or experimental tools, or restrict the
 effective allowlist.
 
 - **Always-on core:** `resolve-library-id` and `query-docs` are enabled for
@@ -161,8 +352,10 @@ effective allowlist.
 - **Propagation:** remote Streamable HTTP applies changes within about 60
   seconds or immediately on reconnect/new session; local stdio reads the
   credential configuration at startup and applies changes after restart. The
-  account UI (`/account` credential detail) and inspect/set API/CLI contract are
-  the configuration paths; the full Policies UI is v1.1.
+  account UI (`/account` credential detail and Connected apps) and inspect/set
+  API/CLI contract are the configuration paths; the full Policies UI is v1.1.
+  Revoking an API-key credential or OAuth grant takes effect on the next
+  request.
 
 ## Source-code tools (Context7-compatible)
 
@@ -398,6 +591,14 @@ argument/output contracts, but are tuned separately:
   `tool_disabled`, direct/code-mode schema parity and separate budgets,
   source-tool indexed-only behavior/no auto-index, code-mode allowlists and
   limits, and credit-accounting behavior.
+- Authentication tests cover protected-resource and AS metadata discovery,
+  WWW-Authenticate challenges, CIMD and DCR public-client validation, exact
+  redirect/PKCE/resource binding, consent with session+CSRF and safe return
+  paths, authorization-code single use and expiry, access/refresh rotation and
+  reuse detection, revocation and grant management, API-key bearer auth on
+  remote HTTP and stdio config, wrong-resource/expired/revoked/insufficient
+  scope failures, no token/query logging, and negative separation from SSO/OIDC
+  and client flags.
 - Ranking/confidence thresholds and storage schema stay with
   [#12](https://github.com/xirothedev/vessel/issues/12); ingestion pipeline and
   queue semantics stay with [#11](https://github.com/xirothedev/vessel/issues/11);

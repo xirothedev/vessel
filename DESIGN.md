@@ -153,7 +153,17 @@ capabilities.
     token authentication, curl/REST examples, OpenAPI/docs links), CLI/MCP curl
     install command + `vessel setup`, agent adapter checklist (Claude Code,
     Codex, OpenCode, Cursor, VS Code/Copilot, Antigravity CLI), stdio/hosted
-    Streamable HTTP config, and docs links.
+    Streamable HTTP config, MCP OAuth discovery/consent setup (including
+    `/connect/authorize` consent) and API-key bearer setup, and docs links.
+    Secrets are shown once or referenced through env/OS storage, never embedded
+    in copied config.
+  - `/connect/authorize?request_id=<opaque>` — OAuth consent screen for a
+    pending remote MCP authorization request: requires the signed-in session
+    and CSRF; shows client name, redirect origin, requested scopes, selected
+    mode (`direct`/`code`), effective tool allowlist/experimental choices
+    within tenant policy, tenant, and read-only scope; approve/deny only
+    redirects to the validated client redirect URI. Never displays tokens or
+    secrets.
   - `/apply` — hosted public waitlist/application form (email, organization,
     intended use, requested plan/trial/free tier, abuse checks) with a
     confirmation reference ID; no self-service account creation; operator
@@ -164,8 +174,10 @@ capabilities.
   - `/account` — hosted plan/trial lifecycle (trial active, conversion pending,
     paid, or downgraded to free, with next steps), credits, usage ledger,
     invoices, PayPal links/top-up status, and credentials. Create/revoke API
-    tokens with stable/versioned scopes and MCP credentials scoped per mode;
-    secrets show once and only hash/metadata are stored. MCP credential detail
+    tokens with stable/versioned scopes and MCP API-key credentials scoped per
+    mode; secrets show once and only hash/metadata are stored. Connected apps
+    lists MCP OAuth grants (client, scopes, mode, tool allowlist, created/last
+    used/expiry) with immediate revoke; MCP credential and OAuth grant detail
     includes per-credential tool allowlist and experimental-tool switches with
     server-side effect.
 - Search uses Linear-style URL filters, peek/preview without losing results,
@@ -306,7 +318,9 @@ stays per ADR-0002.
 | Compatibility result       | Verdict                             | Verdict                            | Verdict              | Status (reserve for jobs)                                                  |
 | Breaking change            | Breaking change                     | Breaking change                    | Breaking change      | Major bump/guess                                                           |
 | Workspace context          | Workspace                           | Workspace                          | Workspace            | Project folder (unless folder path)                                        |
-| Credential                 | Credential                          | Credential                         | Credential           | API token and MCP credential are kinds; avoid Key/Token as canonical terms |
+| Credential                 | Credential                          | Credential                         | Credential           | API token, MCP credential, and MCP OAuth grant are kinds; avoid Key/Token as canonical terms |
+| MCP OAuth grant            | Connected app                       | Connected app                      | OAuth grant          | Client secret or static token; tokens are opaque credentials, never shown in logs |
+| MCP OAuth consent          | Authorize access                    | Authorize access                   | OAuth login          | SSO/OIDC login; MCP OAuth only authorizes an existing Vessel session       |
 | Tool exposure setting      | Tool allowlist / Experimental tools | Enabled tools / Experimental tools | Tool exposure policy | Client-side feature flag                                                   |
 | Ingestion work             | Job                                 | Job                                | Ingestion job        | Task (reserve Task for v1.1 Tasklist)                                      |
 | Queue control              | Drain                               | Drain (admin)                      | Drain                | Flush                                                                      |

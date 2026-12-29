@@ -46,6 +46,21 @@ Resolved domain terms for this context. Keep definitions free of implementation 
   calls a disabled tool or method.
 - **Mode-specific response budget**: Separate versioned response limits for
   direct-mode tool responses and code-mode methods and output.
+- **MCP OAuth grant**: A tenant/user-scoped credential created by explicit
+  consent from a Vessel session; it authorizes a public OAuth client to use MCP
+  tools in one mode and carries the same server-side tool exposure as API-key
+  credentials.
+- **MCP API-key credential**: A once-displayed bearer credential for remote MCP
+  or local stdio; the server stores only prefix, hash, and metadata.
+- **OAuth protected resource metadata**: Public RFC 9728 metadata naming the
+  MCP resource, authorization server, supported scopes, and bearer method.
+- **Authorization server metadata**: Public RFC 8414 metadata naming OAuth
+  endpoints, supported grant/PKCE methods, client capabilities, and scopes.
+- **PKCE**: Proof Key for Code Exchange; the public-client OAuth authorization
+  code flow requires `S256` code challenges and verifier checks.
+- **Token family**: Access and rotating refresh tokens bound to one OAuth grant;
+  refresh-token replay revokes the family.
 
 - **Tool allowlist**: Server-side per-credential effective tool set; core tools always on, source tools opt-in, disabled calls return `tool_disabled`.
 - **Code-mode sandbox**: Allowlisted read-only `vessel.*` methods only; no fs/net/env/shell/module/mutation/apply.
+- **OAuth resource binding**: Every OAuth access token is bound to the canonical MCP resource (audience) and rejected for any other resource.
