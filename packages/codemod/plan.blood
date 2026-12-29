@@ -1,10 +1,9 @@
 namespace codemod
 
-/// Plan schema version identifier.
 pub const PLAN_SCHEMA_VERSION: u64 = 1
 pub const PLAN_SCHEMA_ID: str = "vessel.plan/v1"
+pub const PLAN_PREVIEW_APPLY_AVAILABLE: bool = false
 
-/// Workspace composition snapshot metadata (optional).
 @derive(Eq)
 pub struct WorkspaceComposition {
     pub tenant_scope: str
@@ -21,7 +20,6 @@ pub struct WorkspaceComposition {
     pub citations: Vec<str>
 }
 
-/// Upgrade plan metadata.
 @derive(Eq)
 pub struct UpgradePlan {
     pub plan_id: str
@@ -57,7 +55,6 @@ pub struct UpgradePlan {
     pub citations: Vec<str>
 }
 
-/// Plan file metadata (front matter + body).
 @derive(Eq)
 pub struct PlanFile {
     pub schema_version: u64
@@ -96,7 +93,6 @@ pub struct PlanFile {
     pub body_markdown: str
 }
 
-/// Analysis run metadata (no credentials).
 @derive(Eq)
 pub struct AnalysisRun {
     pub run_id: str
@@ -114,7 +110,6 @@ pub struct AnalysisRun {
     pub finished_at: Option<str>
 }
 
-/// Plan-upgrade preview (read-only, deterministic).
 @derive(Eq)
 pub struct PlanUpgradePreview {
     pub target_ecosystem: str
@@ -131,7 +126,6 @@ pub struct PlanUpgradePreview {
     pub apply_available: bool
 }
 
-/// Build a read-only preview (always applyAvailable:false, no model, no writes).
 pub fn plan_upgrade_preview(
     target_ecosystem: str,
     target_library: str,
@@ -159,11 +153,10 @@ pub fn plan_upgrade_preview(
             "Run user-side 'upgrade plan' with your own model key to generate a plan file",
         ],
         citations: citations.clone(),
-        apply_available: false,
+        apply_available: PLAN_PREVIEW_APPLY_AVAILABLE,
     }
 }
 
-/// Render a PlanFile as Markdown with YAML front matter.
 pub fn render_plan_file(p: PlanFile) -> str {
     let out = ""
     out.push("---\n")
@@ -176,7 +169,29 @@ pub fn render_plan_file(p: PlanFile) -> str {
     if p.from_version.is_some() { out.push("fromVersion: ${p.from_version.clone().unwrap_or("")}\n") }
     if p.to_version.is_some() { out.push("toVersion: ${p.to_version.clone().unwrap_or("")}\n") }
     if p.workspace_fingerprint.is_some() { out.push("workspaceFingerprint: ${p.workspace_fingerprint.clone().unwrap_or("")}\n") }
+    out.push("evidenceRefs: ${std.text.join(p.evidence_refs.clone(), ",")}\n")
+    out.push("analysisSummary: ${p.analysis_summary}\n")
+    out.push("findings: ${std.text.join(p.findings.clone(), ",")}\n")
+    out.push("breakingNotes: ${std.text.join(p.breaking_notes.clone(), ",")}\n")
+    out.push("deprecationNotes: ${std.text.join(p.deprecation_notes.clone(), ",")}\n")
+    out.push("behaviorNotes: ${std.text.join(p.behavior_notes.clone(), ",")}\n")
+    out.push("migrationGuidance: ${std.text.join(p.migration_guidance.clone(), ",")}\n")
+    out.push("manualItems: ${std.text.join(p.manual_items.clone(), ",")}\n")
+    out.push("prerequisites: ${std.text.join(p.prerequisites.clone(), ",")}\n")
+    out.push("steps: ${std.text.join(p.steps.clone(), ",")}\n")
+    out.push("affectedPaths: ${std.text.join(p.affected_paths.clone(), ",")}\n")
+    out.push("safetyPreconditions: ${std.text.join(p.safety_preconditions.clone(), ",")}\n")
+    out.push("verificationExpectations: ${std.text.join(p.verification_expectations.clone(), ",")}\n")
+    out.push("rollbackGuidance: ${std.text.join(p.rollback_guidance.clone(), ",")}\n")
+    out.push("warnings: ${std.text.join(p.warnings.clone(), ",")}\n")
+    out.push("unknowns: ${std.text.join(p.unknowns.clone(), ",")}\n")
     out.push("confidenceBp: ${p.confidence_bp}\n")
+    if p.model_provider.is_some() { out.push("modelProvider: ${p.model_provider.clone().unwrap_or("")}\n") }
+    if p.model_name.is_some() { out.push("modelName: ${p.model_name.clone().unwrap_or("")}\n") }
+    if p.prompt_version.is_some() { out.push("promptVersion: ${p.prompt_version.clone().unwrap_or("")}\n") }
+    if p.output_schema_version.is_some() { out.push("outputSchemaVersion: ${p.output_schema_version.clone().unwrap_or("")}\n") }
+    if p.analysis_run_id.is_some() { out.push("analysisRunId: ${p.analysis_run_id.clone().unwrap_or("")}\n") }
+    out.push("citations: ${std.text.join(p.citations.clone(), ",")}\n")
     out.push("sha256: ${p.sha256}\n")
     out.push("---\n\n")
     out.push("# ${p.target_library} upgrade plan\n\n")
@@ -185,7 +200,6 @@ pub fn render_plan_file(p: PlanFile) -> str {
     out
 }
 
-/// Validate minimal plan file structure: front matter delimiters and required keys.
 pub fn validate_plan_text(text: str) -> bool {
     if !text.starts_with("---\n") { return false }
     let rest = text[4..text.len()].clone()
@@ -193,15 +207,13 @@ pub fn validate_plan_text(text: str) -> bool {
     if endr.is_err() { return false }
     let end = endr.unwrap_or(0)
     let fm = rest[0..end].clone()
-    // required keys
-    let required = ["schemaVersion:", "planId:", "targetLibrary:"]
+    let required = ["schemaVersion:", "schemaId:", "planId:", "targetEcosystem:", "targetLibrary:"]
     for k in required {
         if !fm.contains(k.clone()) { return false }
     }
     true
 }
 
-/// Parse a PlanFile from rendered text is not fully implemented; return validation only.
 pub fn plan_text_valid(text: str) -> bool {
     validate_plan_text(text.clone())
 }

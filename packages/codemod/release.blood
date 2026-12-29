@@ -129,10 +129,19 @@ pub fn extract_code_fences(text: str) -> Vec<str> {
     out
 }
 
-/// Build a ChangeEvent from a ReleaseEntry and version range.
+/// Major version segment of a version string.
+priv fn major_of_str(v: str) -> str {
+    let parts = v.split(".")
+    if parts.len() == 0 { v } else { parts[0].clone() }
+}
+
 pub fn change_event_from_entry(e: ReleaseEntry, from_version: Option<str>) -> ChangeEvent {
     let breaking = detect_breaking(e.body.clone())
-    let basis = breaking_basis(e.body.clone(), false)
+    let major_bump = if from_version.is_some() {
+        let f = from_version.clone().unwrap_or("")
+        major_of_str(f) != major_of_str(e.version.clone()) && !f.is_empty()
+    } else { false }
+    let basis = breaking_basis(e.body.clone(), major_bump)
     ChangeEvent {
         release_entry_id: e.document_id,
         library_id: e.library_id.clone(),

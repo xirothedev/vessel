@@ -89,3 +89,74 @@ test "release date precedence" {
     let p = core.pick_release_date(cands) ?? core.DateCandidate { source: core.DateSource.Mtime, at: 0 }
     assert p.source == core.DateSource.Registry
 }
+
+test "negative boundary source diff and api diff" {
+    assert !source_diff_creates_change_event()
+    assert api_diff_reserved()
+}
+
+test "plan preview apply available invariant" {
+    let p = plan_upgrade_preview(
+        "npm", "react", .Some("17.0.0"), .Some("18.0.0"),
+        [], "s", [], [], [], []
+    )
+    assert !p.apply_available
+    assert p.apply_available == PLAN_PREVIEW_APPLY_AVAILABLE
+}
+
+test "plan text round trip all groups" {
+    let pf = PlanFile {
+        schema_version: PLAN_SCHEMA_VERSION,
+        schema_id: PLAN_SCHEMA_ID.clone(),
+        plan_id: "p2",
+        created_at: "2026-01-02",
+        target_ecosystem: "npm",
+        target_library: "react",
+        from_version: .Some("17.0.0"),
+        to_version: .Some("18.0.0"),
+        workspace_fingerprint: .Some("fp"),
+        evidence_refs: ["r1", "r2"],
+        analysis_summary: "sum",
+        findings: ["f1"],
+        breaking_notes: ["b1"],
+        deprecation_notes: ["d1"],
+        behavior_notes: ["bh1"],
+        migration_guidance: ["m1"],
+        manual_items: ["man1"],
+        prerequisites: ["pre1"],
+        steps: ["step1"],
+        affected_paths: ["src/a.ts"],
+        safety_preconditions: ["clean git"],
+        verification_expectations: ["tests"],
+        rollback_guidance: ["restore"],
+        warnings: ["w1"],
+        unknowns: ["u1"],
+        confidence_bp: 7000,
+        model_provider: .Some("openai"),
+        model_name: .Some("gpt"),
+        prompt_version: .Some("1"),
+        output_schema_version: .Some("1"),
+        analysis_run_id: .Some("run2"),
+        citations: ["c1"],
+        sha256: "def",
+        body_markdown: "body2",
+    }
+    let text = render_plan_file(pf)
+    assert validate_plan_text(text.clone())
+    assert text.contains("evidenceRefs:")
+    assert text.contains("analysisSummary:")
+    assert text.contains("prerequisites:")
+    assert text.contains("steps:")
+    assert text.contains("affectedPaths:")
+    assert text.contains("safetyPreconditions:")
+    assert text.contains("verificationExpectations:")
+    assert text.contains("rollbackGuidance:")
+    assert text.contains("warnings:")
+    assert text.contains("unknowns:")
+    assert text.contains("modelProvider:")
+}
+
+test "invalid plan text missing schema id rejected" {
+    let t = "---\nschemaVersion: 1\nplanId: p\n targetLibrary: x\n---\n"
+    assert !validate_plan_text(t)
+}

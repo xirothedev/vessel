@@ -1,0 +1,140 @@
+namespace resolver
+
+/// Ecosystem targeted by composition resolution (npm/Bun first per ADR-0007).
+@derive(Copy, Eq)
+pub enum Ecosystem {
+    Npm
+    Bun
+    Pnpm
+    Yarn
+}
+
+/// Kind of a dependency edge.
+@derive(Copy, Eq)
+pub enum DependencyKind {
+    Dependency
+    Dev
+    Optional
+    Peer
+    Workspace
+    Override
+    Runtime
+}
+
+/// Tri-state evaluation of a sourced constraint.
+@derive(Copy, Eq)
+pub enum ConstraintEval {
+    Satisfied
+    Unsatisfied
+    Unknown
+}
+
+/// Verdict for a resolved composition.
+@derive(Copy, Eq)
+pub enum Verdict {
+    Compatible
+    NeedsMigration
+    Incompatible
+    Unknown
+}
+
+/// One inline manifest file supplied by the caller.
+@derive(Eq, std.Json)
+pub struct ManifestInput {
+    pub path: str
+    pub ecosystem: str
+    pub content: str
+}
+
+/// One inline lockfile supplied by the caller.
+@derive(Eq, std.Json)
+pub struct LockfileInput {
+    pub path: str
+    pub ecosystem: str
+    pub content: str
+}
+
+/// Caps for inline content.
+pub const MAX_INLINE_FILE_BYTES: u64 = 262144
+pub const MAX_INLINE_FILES: u64 = 64
+pub const MAX_INLINE_TOKENS: u64 = 100000
+
+/// Supported ecosystems for inline input.
+pub fn ecosystem_supported(eco: str) -> bool {
+    eco == "npm" || eco == "bun" || eco == "pnpm" || eco == "yarn" || eco.is_empty()
+}
+
+/// Normalize an ecosystem label, defaulting to npm.
+pub fn normalize_ecosystem(eco: str) -> str {
+    let e = eco.trim().lower()
+    if e.is_empty() { "npm" } else { e }
+}
+
+/// Whether a path is a safe relative label (no traversal, no absolute).
+pub fn safe_relative_path(path: str) -> bool {
+    if path.is_empty() { return false }
+    if path.starts_with("/") || path.starts_with("\\") { return false }
+    if path.contains("..") { return false }
+    if path.contains("\\") { return false }
+    true
+}
+
+/// Whether a path names a secret-bearing file.
+pub fn secret_path(path: str) -> bool {
+    let base = if path.contains("/") {
+        let at = path.rfind("/") catch { std.NotFound { .. } => 0 }
+        path[at + 1..path.len()].clone()
+    } else { path.clone() }
+    let low = base.lower()
+    if low == ".env" { return true }
+    if low.starts_with(".env.") { return true }
+    if low.ends_with(".env") { return true }
+    if low.contains("credentials") || low.contains("secret") { return true }
+    false
+}
+
+/// Validate a manifest input.
+pub fn validate_manifest_input(m: ManifestInput) -> () fails { core.CoreError } {
+    if !safe_relative_path(m.path.clone()) { fail core.CoreError.InvalidManifest { detail: "unsafe path '${m.path}'" } }
+    if secret_path(m.path.clone()) { fail core.CoreError.InvalidManifest { detail: "secret-bearing file '${m.path}'" } }
+    let eco = normalize_ecosystem(m.ecosystem.clone())
+    if !ecosystem_supported(eco.clone()) { fail core.CoreError.UnsupportedEcosystem { ecosystem: eco.clone() } }
+    if m.content.len() > MAX_INLINE_FILE_BYTES { fail core.CoreError.PayloadTooLarge { detail: "manifest '${m.path}' exceeds ${MAX_INLINE_FILE_BYTES} bytes" } }
+    if m.content.contains("BEGIN PRIVATE KEY") || m.content.contains("BEGIN RSA PRIVATE KEY") { fail core.CoreError.InvalidManifest { detail: "secret material in '${m.path}'" } }
+}
+
+/// Validate a lockfile input (includes secret-content scan).
+pub fn validate_lockfile_input(l: LockfileInput) -> () fails { core.CoreError } {
+    if !safe_relative_path(l.path.clone()) { fail core.CoreError.InvalidManifest { detail: "unsafe path '${l.path}'" } }
+    if secret_path(l.path.clone()) { fail core.CoreError.InvalidManifest { detail: "secret-bearing file '${l.path}'" } }
+    let eco = normalize_ecosystem(l.ecosystem.clone())
+    if !ecosystem_supported(eco.clone()) { fail core.CoreError.UnsupportedEcosystem { ecosystem: eco.clone() } }
+    if l.content.len() > MAX_INLINE_FILE_BYTES { fail core.CoreError.PayloadTooLarge { detail: "lockfile '${l.path}' exceeds ${MAX_INLINE_FILE_BYTES} bytes" } }
+    if l.content.contains("BEGIN PRIVATE KEY") || l.content.contains("BEGIN RSA PRIVATE KEY") { fail core.CoreError.InvalidManifest { detail: "secret material in '${l.path}'" } }
+}
+
+/// Validate inline batch caps.
+pub fn validate_inline_batch(manifests: Vec<ManifestInput>, lockfiles: Vec<LockfileInput>) -> () fails { core.CoreError } {
+    let total = manifests.len() + lockfiles.len()
+    if total == 0 { return }
+    if total > MAX_INLINE_FILES { fail core.CoreError.PayloadTooLarge { detail: "too many inline files: $total > $MAX_INLINE_FILES" } }
+    let tokens: u64 = 0
+    for m in manifests.clone() { tokens += (m.content.len() + 3) / 4 }
+    for l in lockfiles.clone() { tokens += (l.content.len() + 3) / 4 }
+    if tokens > MAX_INLINE_TOKENS { fail core.CoreError.PayloadTooLarge { detail: "inline content exceeds token cap" } }
+}
+
+/// Check a workspace path against hosted denial and allowed roots (fail-closed).
+pub fn check_workspace_path(path: str, hosted: bool, allowed_roots: Vec<str>) -> () fails { core.CoreError } {
+    if hosted { fail core.CoreError.WorkspacePathDenied { path: path.clone() } }
+    if !safe_relative_path(path.clone()) && !path.starts_with("/") {
+        fail core.CoreError.InvalidManifest { detail: "unsafe workspace path '${path}'" }
+    }
+    if path.contains("..") { fail core.CoreError.InvalidManifest { detail: "path traversal in '${path}'" } }
+    // symlink/escape check is lexical; callers should resolve symlinks before calling
+    let allowed = false
+    for root in allowed_roots.clone() {
+        if path.starts_with(root.clone()) { allowed = true }
+    }
+    if allowed_roots.len() > 0 && !allowed { fail core.CoreError.WorkspacePathDenied { path: path.clone() } }
+}

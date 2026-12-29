@@ -243,3 +243,25 @@ export const ERROR_CODES = {
   unsupportedEcosystem: "unsupported_ecosystem",
   workspacePathDenied: "workspace_path_denied",
 } as const;
+
+export interface CompositionRequest {
+  requested: string[];
+  manifests: ManifestInput[];
+  lockfiles: LockfileInput[];
+  hosted: boolean;
+  allowedRoots: string[];
+  workspacePath: string | null;
+}
+
+export interface PlanPreviewRequest {
+  targetEcosystem: string;
+  targetLibrary: string;
+  fromVersion: string | null;
+  toVersion: string | null;
+  evidenceRefs: string[];
+  summary: string;
+  findings: string[];
+  warnings: string[];
+  unknowns: string[];
+  citations: string[];
+}
