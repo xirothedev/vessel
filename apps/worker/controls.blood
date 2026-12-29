@@ -33,22 +33,6 @@ pub fn resume_allowed(current: QueueControl) -> bool {
     current == QueueControl.Paused || current == QueueControl.Draining
 }
 
-pub fn drain_keeps_queued() -> bool {
-    true
-}
-
-pub fn cancel_queued_immediate() -> bool {
-    true
-}
-
-pub fn cancel_running_cooperative() -> bool {
-    true
-}
-
-pub fn retry_creates_new_job() -> bool {
-    true
-}
-
 pub struct ControlResult {
     pub affected: u64
     pub state: str
@@ -63,7 +47,7 @@ test "queue control labels" {
     assert QueueControl.Paused.label() == "paused"
     assert pause_allowed(QueueControl.Running)
     assert !pause_allowed(QueueControl.Paused)
-    assert drain_keeps_queued()
+    assert resume_allowed(QueueControl.Paused)
 }
 
 test "audit event fields and retry semantics" {
@@ -74,7 +58,4 @@ test "audit event fields and retry semantics" {
     let r = control_result(2, "cancelled")
     assert r.affected == 2
     assert r.reason_required
-    assert retry_creates_new_job()
-    assert cancel_running_cooperative()
-    assert cancel_queued_immediate()
 }

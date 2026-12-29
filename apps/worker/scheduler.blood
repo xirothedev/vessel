@@ -116,10 +116,6 @@ pub fn fair_share_slot(tenants: Vec<FairShare>) -> str {
     best
 }
 
-pub fn fair_share_empty_returns_empty() -> bool {
-    true
-}
-
 pub fn aging_priority(base: i64, wait_seconds: u64) -> i64 {
     base - (wait_seconds.to_i64() / 10)
 }
