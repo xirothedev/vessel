@@ -73,6 +73,33 @@ pub fn pad_time(n: u64) -> str {
     out
 }
 
+pub struct AuditInput {
+    pub actor: str
+    pub action: str
+    pub target_kind: str
+    pub target_id: str
+    pub reason: str
+    pub metadata_json: str
+}
+
+@derive(Eq)
+pub struct AuditEventRow {
+    pub id: i64
+    pub actor: str
+    pub action: str
+    pub target_kind: str
+    pub target_id: str
+    pub reason: str
+}
+
+@derive(Copy, Eq)
+pub struct BulkCancelResult {
+    pub affected: u64
+    pub queued_cancelled: u64
+    pub running_requested: u64
+}
+
+
 test "lease times sort as text" {
     assert pad_time(7) == "000000000007"
     assert pad_time(7) < pad_time(1000)
