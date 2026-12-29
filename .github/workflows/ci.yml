@@ -159,6 +159,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
             sudo install -d /usr/share/postgresql-common/pgdg
             curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+            # shellcheck source=/dev/null
             . /etc/os-release
             echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
             sudo apt-get update
@@ -177,7 +178,7 @@ jobs:
       - name: Wait for Postgres
         run: |
           set -euo pipefail
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if pg_isready -h 127.0.0.1 -p 5433 -U postgres >/dev/null 2>&1; then
               echo "postgres ready"
               exit 0
