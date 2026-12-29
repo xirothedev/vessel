@@ -158,7 +158,7 @@ jobs:
           if ! apt-cache show postgresql-client-17 >/dev/null 2>&1; then
             sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
             sudo install -d /usr/share/postgresql-common/pgdg
-            curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+            curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --batch --yes --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
             # shellcheck source=/dev/null
             . /etc/os-release
             echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
