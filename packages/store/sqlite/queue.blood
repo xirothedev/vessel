@@ -1,7 +1,7 @@
 namespace store
 
 priv fn job_columns() -> str {
-    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state"
+    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state, source_kind, source_locator, profile, version, payload_json"
 }
 
 priv fn job_at(rs: bsqlite.RowSet, k: u64) -> JobRow {
@@ -14,6 +14,8 @@ priv fn job_at(rs: bsqlite.RowSet, k: u64) -> JobRow {
         priority: cell_i64(rs, k, 4), attempt: cell_i64(rs, k, 5).to_u64(), attempt_budget: cell_i64(rs, k, 6).to_u64(),
         lease_owner: cell_opt_str(rs, k, 7), lease_expires_at: if cell_opt_str(rs, k, 8).is_some() { .Some(lease) } else { .None },
         error: cell_opt_str(rs, k, 9), control_state: cell_str(rs, k, 10),
+        source_kind: cell_str(rs, k, 11), source_locator: cell_str(rs, k, 12), profile: cell_str(rs, k, 13),
+        version: cell_str(rs, k, 14), payload_json: cell_str(rs, k, 15),
     }
 }
 
@@ -36,9 +38,9 @@ pub fn sq_enqueue_job(cfg: SqliteConfig, scope: core.TenantScope, input: JobInpu
     }
     if input.library_id is .Some(lib) { sq_guard_ref(mut db, scope, "libraries", lib)? }
     let p = scope_params(scope)
-    let vals = [vt(input.coalescing_key), vt(input.kind), vi(input.priority), vu(input.attempt_budget), voi(input.library_id), vt(input.requested_by)]
+    let vals = [vt(input.coalescing_key), vt(input.kind), vi(input.priority), vu(input.attempt_budget), voi(input.library_id), vt(input.requested_by), vt(input.source_kind), vt(input.source_locator), vt(input.profile), vt(input.version), vt(input.payload_json)]
     for v in vals { p.push(v.clone()) }
-    let id = sq_insert(mut db, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9)", p)?
+    let id = sq_insert(mut db, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by, source_kind, source_locator, profile, version, payload_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9, ?10, ?11, ?12, ?13, ?14)", p)?
     sq_exec(mut db, "COMMIT")?
     Enqueued.Created { id }
 }

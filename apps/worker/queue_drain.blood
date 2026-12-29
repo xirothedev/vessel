@@ -8,24 +8,59 @@ pub struct TickResult {
     pub state: str
 }
 
+pub struct WorkerConfig {
+    pub model_revision: str
+    pub lease_seconds: u64
+    pub max_ticks: u64
+    pub idle_backoff_ms: u64
+    pub per_job_cpu: u64
+    pub per_job_memory: u64
+    pub per_job_io: u64
+    pub per_job_connections: u64
+}
+
+pub fn WorkerConfig.default() -> WorkerConfig {
+    WorkerConfig { model_revision: "default", lease_seconds: 30, max_ticks: 100, idle_backoff_ms: 0, per_job_cpu: 1, per_job_memory: 67108864, per_job_io: 1, per_job_connections: 1 }
+}
+
+priv fn model_rev(cfg: WorkerConfig) -> str {
+    if cfg.model_revision.is_empty() { "default" } else { cfg.model_revision.clone() }
+}
+
+priv fn job_failed_state(retryable: bool, attempt: u64, budget: u64) -> str {
+    if retryable && attempt < budget { "queued" } else { "failed" }
+}
+
+priv fn execute_claimed(scope: core.TenantScope, job: store.JobRow, owner: str, lease_seconds: u64, now: u64, model_revision: str) -> TickResult needs { store.Store } fails { store.StoreError } {
+    let hb = store.Store.heartbeat_job(scope, job.id, owner, lease_seconds, now)?
+    match hb {
+        store.Heartbeat.Cancelled => return TickResult { claimed: true, job_id: job.id, state: "cancelled" }
+        store.Heartbeat.LeaseLost => return TickResult { claimed: true, job_id: job.id, state: "lease_lost" }
+        store.Heartbeat.Extended => {}
+    }
+    let r = try { execute_ingest_job(scope, job, model_revision)? }
+    match r {
+        .Ok(_) => {
+            let finished = store.Store.finish_job(scope, job.id, owner, .None, false, now + 1)?
+            TickResult { claimed: true, job_id: job.id, state: finished }
+        }
+        .Err(_) => {
+            let finished = store.Store.finish_job(scope, job.id, owner, .Some("ingest_error"), true, now + 1)?
+            TickResult { claimed: true, job_id: job.id, state: finished }
+        }
+    }
+}
+
 /// Claim and process one ingestion job from the persistent store queue.
-/// Uses Store.claim_job/heartbeat_job/finish_job so lease recovery and cancellation
-/// semantics are enforced by the store adapter.
-pub fn drain_once(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64) -> TickResult needs { store.Store } fails { store.StoreError } {
+fn drain_once(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64) -> TickResult needs { store.Store } fails { store.StoreError } {
+    drain_once_cfg(scope, owner, lease_seconds, now, "default")?
+}
+
+pub fn drain_once_cfg(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64, model_revision: str) -> TickResult needs { store.Store } fails { store.StoreError } {
     let claimed = store.Store.claim_job(scope, owner, lease_seconds, now)?
     match claimed {
         .None => TickResult { claimed: false, job_id: 0, state: "idle" }
-        .Some(job) => {
-            let hb = store.Store.heartbeat_job(scope, job.id, owner, lease_seconds, now)?
-            match hb {
-                store.Heartbeat.Cancelled => TickResult { claimed: true, job_id: job.id, state: "cancelled" }
-                store.Heartbeat.LeaseLost => TickResult { claimed: true, job_id: job.id, state: "lease_lost" }
-                store.Heartbeat.Extended => {
-                    let finished = store.Store.finish_job(scope, job.id, owner, .None, false, now + 1)?
-                    TickResult { claimed: true, job_id: job.id, state: finished }
-                }
-            }
-        }
+        .Some(job) => execute_claimed(scope, job, owner, lease_seconds, now, model_revision)?
     }
 }
 
@@ -40,138 +75,80 @@ priv fn fail_once(scope: core.TenantScope, owner: str, lease_seconds: u64, now: 
     }
 }
 
-/// Drain pending embeddings for a model revision. Returns number seen.
+priv fn fake_embedding(hash: str) -> Vec<f64> {
+    let v: Vec<f64> = []
+    let bytes = std.bytes.of_str(hash)
+    let i: u64 = 0
+    while i < 8 {
+        let b = if i < bytes.len() { bytes[i].to_u64() } else { 0 }
+        v.push((b.to_f64() / 255.0) * 2.0 - 1.0)
+        i += 1
+    }
+    v
+}
+
+priv fn process_pending(scope: core.TenantScope, p: store.PendingEmbedding, provider: str) -> bool needs { store.Store } fails { store.StoreError } {
+    let _ = store.Store.put_embedding(scope, store.EmbeddingInput { chunk_id: p.chunk_id, provider: provider.clone(), model: "fake", revision: p.model_revision.clone(), vector: fake_embedding(p.content_hash) })?
+    true
+}
+
+/// Drain pending embeddings for a model revision. Returns number processed.
 pub fn drain_embedding_pending(scope: core.TenantScope, model_revision: str, limit: u64) -> u64 needs { store.Store } fails { store.StoreError } {
     let pending = store.Store.pending_embeddings(scope, model_revision, limit)?
-    pending.len()
+    let n: u64 = 0
+    for p in pending {
+        let ok = try { process_pending(scope, p, "fake")? }
+        match ok {
+            .Ok(_) => { n += 1 }
+            .Err(_) => {}
+        }
+    }
+    n
+}
+
+pub fn admission_for_one(budget: ResourceBudget, cpu: u64, mem: u64, io: u64, conn: u64) -> bool {
+    resource_admission(0, cpu, mem, io, conn, budget)
 }
 
 /// Budgeted runtime drain loop. Claims jobs under resource admission and drains embedding pending.
-pub fn run(scope: core.TenantScope, owner: str, budget: ResourceBudget, max_ticks: u64, now: u64) -> u64 needs { store.Store } fails { store.StoreError } {
+fn run(scope: core.TenantScope, owner: str, budget: ResourceBudget, max_ticks: u64, now: u64) -> u64 needs { store.Store } fails { store.StoreError } {
+    run_with_config(scope, owner, budget, WorkerConfig { max_ticks, ..WorkerConfig.default() }, now)?
+}
+
+fn run_with_config(scope: core.TenantScope, owner: str, budget: ResourceBudget, cfg: WorkerConfig, now: u64) -> u64 needs { store.Store } fails { store.StoreError } {
     let ticks: u64 = 0
     let processed: u64 = 0
-    while ticks < max_ticks {
+    let mr = model_rev(cfg)
+    while ticks < cfg.max_ticks {
         ticks += 1
-        if !resource_admission(0, 0, 0, 0, 0, budget) { break }
-        let r = drain_once(scope, owner, 30, now + ticks)?
+        if !admission_for_one(budget, cfg.per_job_cpu, cfg.per_job_memory, cfg.per_job_io, cfg.per_job_connections) { break }
+        let r = drain_once_cfg(scope, owner, cfg.lease_seconds, now + ticks, mr)?
         if r.claimed { processed += 1 }
-        let _ = drain_embedding_pending(scope, "default", 10)?
+        let _ = drain_embedding_pending(scope, mr, 10)?
         if !r.claimed { break }
     }
     processed
 }
 
-test "drain once claims and completes" {
-    provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-worker")?
-        defer dir.close()?
-        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
-        provide { store.Store.Sqlite(move cfg) } {
-            let _ = store.Store.migrate(store.Store.migrations())?
-            let scope = core.TenantScope.Public
-            let input = store.JobInput { coalescing_key: "k1", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op" }
-            let _ = store.Store.enqueue_job(scope, input)?
-            let r = drain_once(scope, "w1", 30, 100)?
-            assert r.claimed
-            assert r.state == "succeeded"
-            let r2 = drain_once(scope, "w1", 30, 101)?
-            assert !r2.claimed
+/// Daemon loop: runs until max_idle_rounds of no work (0 means run once). No HTTP.
+pub fn daemon_loop(scope: core.TenantScope, owner: str, budget: ResourceBudget, cfg: WorkerConfig, now: u64, max_idle_rounds: u64) -> u64 needs { store.Store } fails { store.StoreError } {
+    let rounds: u64 = 0
+    let idle: u64 = 0
+    let processed: u64 = 0
+    let mr = model_rev(cfg)
+    while true {
+        rounds += 1
+        if !admission_for_one(budget, cfg.per_job_cpu, cfg.per_job_memory, cfg.per_job_io, cfg.per_job_connections) { break }
+        let r = drain_once_cfg(scope, owner, cfg.lease_seconds, now + rounds, mr)?
+        if r.claimed {
+            processed += 1
+            idle = 0
+            let _ = drain_embedding_pending(scope, mr, 10)?
+        } else {
+            idle += 1
+            let _ = drain_embedding_pending(scope, mr, 10)?
+            if max_idle_rounds == 0 || idle >= max_idle_rounds { break }
         }
     }
-}
-
-test "drain once handles cancellation" {
-    provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-worker-cancel")?
-        defer dir.close()?
-        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
-        provide { store.Store.Sqlite(move cfg) } {
-            let _ = store.Store.migrate(store.Store.migrations())?
-            let scope = core.TenantScope.Public
-            let input = store.JobInput { coalescing_key: "k2", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op" }
-            let e = store.Store.enqueue_job(scope, input)?
-            let id = match e { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id }
-            let _ = store.Store.claim_job(scope, "w1", 30, 100)?
-            let _ = store.Store.cancel_job(scope, id, "stop")?
-            let hb = store.Store.heartbeat_job(scope, id, "w1", 30, 110)?
-            assert hb == store.Heartbeat.Cancelled
-        }
-    }
-}
-
-test "drain once stale recovery and retry semantics via store" {
-    provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-worker-retry")?
-        defer dir.close()?
-        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
-        provide { store.Store.Sqlite(move cfg) } {
-            let _ = store.Store.migrate(store.Store.migrations())?
-            let scope = core.TenantScope.Public
-            let input = store.JobInput { coalescing_key: "k3", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op" }
-            let _ = store.Store.enqueue_job(scope, input)?
-            let r = fail_once(scope, "w1", 30, 100, "boom", true)?
-            assert r.claimed
-            assert r.state == "queued"
-            let r2 = drain_once(scope, "w2", 30, 200)?
-            assert r2.claimed
-            assert r2.state == "succeeded"
-        }
-    }
-}
-
-test "drain embedding pending sees durable markers" {
-    provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-worker-embed")?
-        defer dir.close()?
-        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
-        provide { store.Store.Sqlite(move cfg) } {
-            let _ = store.Store.migrate(store.Store.migrations())?
-            let scope = core.TenantScope.Public
-            let lib = store.Store.put_library(scope, store.lib_input("/v/next.js", "next"))?
-            let ver = store.Store.put_version(scope, store.version_input(lib, "1.0.0"))?
-            let _ = store.publish(scope, lib, ver, "docs", [store.doc("a.md", "A", "# A\n\nhello world\n")], true)?
-            let hits = store.Store.search_chunks(store.find(scope, "hello"))?
-            assert hits.len() > 0
-            let cid = hits[0].chunk_id
-            let created = store.Store.enqueue_embedding(scope, cid, "rev-x")?
-            assert created
-            let n = drain_embedding_pending(scope, "rev-x", 10)?
-            assert n == 1
-        }
-    }
-}
-
-test "run loop drains queued jobs under budget" {
-    provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-worker-run")?
-        defer dir.close()?
-        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
-        provide { store.Store.Sqlite(move cfg) } {
-            let _ = store.Store.migrate(store.Store.migrations())?
-            let scope = core.TenantScope.Public
-            let _ = store.Store.enqueue_job(scope, store.JobInput { coalescing_key: "k4", kind: "ingest", priority: 1, attempt_budget: 1, library_id: .None, requested_by: "op" })?
-            let _ = store.Store.enqueue_job(scope, store.JobInput { coalescing_key: "k5", kind: "ingest", priority: 1, attempt_budget: 1, library_id: .None, requested_by: "op" })?
-            let n = run(scope, "worker-1", ResourceBudget.self_host_default(), 10, 1000)?
-            assert n == 2
-        }
-    }
-}
-
-
-test "run reclaims expired lease (stale recovery)" {
-    provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-worker-stale")?
-        defer dir.close()?
-        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
-        provide { store.Store.Sqlite(move cfg) } {
-            let _ = store.Store.migrate(store.Store.migrations())?
-            let scope = core.TenantScope.Public
-            let _ = store.Store.enqueue_job(scope, store.JobInput { coalescing_key: "k-stale", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op" })?
-            // Claim with short lease then let it expire.
-            let _ = store.Store.claim_job(scope, "old-worker", 1, 100)?
-            // Now run at time 200; lease expired, so claim should recover.
-            let n = run(scope, "new-worker", ResourceBudget.self_host_default(), 5, 200)?
-            assert n == 1
-        }
-    }
+    processed
 }

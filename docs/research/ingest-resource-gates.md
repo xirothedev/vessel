@@ -43,13 +43,13 @@ Verified by unit/contract tests:
 
 No live provider accounts or secrets used. Firecrawl/embedding are contract/config boundaries with deterministic fakes. No apply/codemod/source-mutation path exists.
 
-## Measured run (2026-12-29)
+## Measured run (2026-12-29, Stage 1 runtime)
 
 - Environment: Linux xiroserver 7.0.0-56-generic #56~24.04.1-Ubuntu SMP x86_64, bun 1.5.0, blood 0.0.23 (#304e45c1).
-- `blood test` (full workspace): `ok listed=0 picked=150 executed=28 passed=150 failed=0 skipped=0 refused=0 cached=122` (real 34.95s, user 94.44s, sys 4.93s).
+- `blood test` (full workspace): `ok listed=0 picked=157 executed=31 passed=157 failed=0 skipped=0 refused=0 cached=126`.
 - `bun run check`: turbo 4 successful (4 cached), blood check ok.
 - `bun run test`: turbo 2 successful (2 cached), blood tests pass.
-- `bun run lint`: turbo 4 successful (4 cached), blood lint 0 findings.
-- `scripts/test-pg.sh`: pass (Postgres/Redis throwaway service suites), blood tests passed with cached/non-cached mix.
-- Backpressure/resource unit tests: admission/backpressure/concurrency/fair-share tests pass in `apps/worker/scheduler.blood`.
-- Runtime drain evidence: `run()` loop test drains queued jobs under budget; stale-lease reclaim test recovers expired claim and completes job; embedding pending drain test observes durable marker.
+- `bun run lint`: bun lint clean; blood lint warnings only (unwired public test APIs in worker).
+- `scripts/test-pg.sh`: pass (throwaway Postgres/Redis; contract + parity + worker PG drain path).
+- Backpressure/resource unit tests: admission/backpressure/concurrency/fair-share tests pass in `apps/worker/scheduler.blood`; worker run() stops on zero-budget admission (test proves backpressure stops admission).
+- Runtime drain evidence: real queue->ingest->snapshot->activate path executes for all five source kinds (registry/docs_site/git/openapi/local_dir) with deterministic payload fixtures; stale-lease reclaim + retry semantics pass; embedding pending drain processes pending rows with model revision; daemon_loop stops on idle; Postgres runtime drain path passes under test-pg.sh.

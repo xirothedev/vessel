@@ -1,7 +1,7 @@
 namespace store
 
 priv fn pg_job_columns() -> str {
-    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state"
+    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state, source_kind, source_locator, profile, version, payload_json"
 }
 
 priv fn pg_job_at(rs: PgRows, k: u64) -> JobRow {
@@ -14,6 +14,8 @@ priv fn pg_job_at(rs: PgRows, k: u64) -> JobRow {
         priority: pcell_i64(rs, k, 4), attempt: pcell_i64(rs, k, 5).to_u64(), attempt_budget: pcell_i64(rs, k, 6).to_u64(),
         lease_owner: pcell_opt_str(rs, k, 7), lease_expires_at: if pcell_opt_str(rs, k, 8).is_some() { .Some(lease) } else { .None },
         error: pcell_opt_str(rs, k, 9), control_state: pcell_str(rs, k, 10),
+        source_kind: pcell_str(rs, k, 11), source_locator: pcell_str(rs, k, 12), profile: pcell_str(rs, k, 13),
+        version: pcell_str(rs, k, 14), payload_json: pcell_str(rs, k, 15),
     }
 }
 
@@ -35,9 +37,9 @@ pub fn pg_enqueue_job(cfg: PgConfig, scope: core.TenantScope, input: JobInput) -
     }
     if input.library_id is .Some(lib) { pg_guard_ref(mut c, scope, "libraries", lib)? }
     let p = pg_scope_params(scope)
-    let vals = [pt(input.coalescing_key), pt(input.kind), pi(input.priority), pu(input.attempt_budget), poi(input.library_id), pt(input.requested_by)]
+    let vals = [pt(input.coalescing_key), pt(input.kind), pi(input.priority), pu(input.attempt_budget), poi(input.library_id), pt(input.requested_by), pt(input.source_kind), pt(input.source_locator), pt(input.profile), pt(input.version), pt(input.payload_json)]
     for v in vals { p.push(v.clone()) }
-    let id = pg_insert(mut c, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9)", p)?
+    let id = pg_insert(mut c, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by, source_kind, source_locator, profile, version, payload_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9, ?10, ?11, ?12, ?13, ?14)", p)?
     pg_commit(mut c)?
     Enqueued.Created { id }
 }

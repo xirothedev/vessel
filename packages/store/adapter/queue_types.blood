@@ -10,6 +10,16 @@ pub struct JobInput {
     pub attempt_budget: u64
     pub library_id: Option<i64>
     pub requested_by: str
+    /// Source kind (registry/docs_site/git/openapi/local_dir). Empty for non-ingestion jobs.
+    pub source_kind: str
+    /// Canonical source locator (URL, repo, or allowed local path).
+    pub source_locator: str
+    /// Crawl/profile name (quick/default/deep) or empty.
+    pub profile: str
+    /// Requested version/ref or empty.
+    pub version: str
+    /// Deterministic JSON payload/fixture for offline execution.
+    pub payload_json: str
 }
 
 @derive(Copy, Eq)
@@ -34,6 +44,12 @@ pub struct JobRow {
     pub error: Option<str>
     /// `active` or `cancel_requested` (a running job is asked to stop at its next heartbeat).
     pub control_state: str
+    /// Source kind for ingestion jobs; empty for legacy/non-ingestion rows.
+    pub source_kind: str
+    pub source_locator: str
+    pub profile: str
+    pub version: str
+    pub payload_json: str
 }
 
 @derive(Eq)

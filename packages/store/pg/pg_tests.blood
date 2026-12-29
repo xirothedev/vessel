@@ -32,8 +32,8 @@ test "postgres claims skip rows locked by another worker" {
         let ps = core.TenantScope.Public
         provide { Store.Pg(move f.cfg.clone()) } {
             let _ = Store.migrate(Store.migrations())?
-            let first = Store.enqueue_job(ps, JobInput { coalescing_key: "k1", kind: "ingest", priority: 9, attempt_budget: 2, library_id: .None, requested_by: "op" })?
-            let second = Store.enqueue_job(ps, JobInput { coalescing_key: "k2", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op" })?
+            let first = Store.enqueue_job(ps, JobInput { coalescing_key: "k1", kind: "ingest", priority: 9, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: "", source_locator: "", profile: "", version: "", payload_json: "" })?
+            let second = Store.enqueue_job(ps, JobInput { coalescing_key: "k2", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: "", source_locator: "", profile: "", version: "", payload_json: "" })?
             // Another worker holds the highest-priority job's row lock mid-claim.
             let other = pg_begin(f.cfg, ps, false)?
             defer pg_close(move other)
@@ -57,7 +57,7 @@ test "postgres migrations apply one at a time and a failed one leaves the last g
             broken[2].statements.push("SELECT * FROM no_such_table")
             assert (try Store.migrate(broken)) is .Err(StoreError.Backend { .. })
             assert Store.applied()?.len() == 2
-            assert Store.migrate(known)?.applied == 4
+            assert Store.migrate(known)?.applied == 5
             let moved = known.clone()
             moved[0].statements.push("SELECT 1")
             assert (try Store.migrate(moved)) is .Err(StoreError.ChecksumMismatch { .. })
@@ -72,10 +72,10 @@ test "postgres rejects a database written by a newer binary and unreachable serv
         provide { Store.Pg(move f.cfg.clone()) } { let _ = Store.migrate(Store.migrations())? }
         let c = pg_open(f.cfg.migrate_url, f.cfg.schema)?
         defer pg_close(move c)
-        let _ = pg_run(mut c, "INSERT INTO schema_migrations (version, name, checksum) VALUES (7, 'future', 'x')", [])?
+        let _ = pg_run(mut c, "INSERT INTO schema_migrations (version, name, checksum) VALUES (8, 'future', 'x')", [])?
         provide { Store.Pg(move f.cfg.clone()) } {
-            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 7, supported: 6 })
-            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 7, supported: 6 })
+            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 8, supported: 7 })
+            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 8, supported: 7 })
         }
         let dead = PgConfig { url: "postgresql://nobody@127.0.0.1:1/none?sslmode=disable", migrate_url: "", app_role: "", schema: "" }
         provide { Store.Pg(move dead) } {

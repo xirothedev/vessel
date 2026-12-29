@@ -30,7 +30,11 @@ pub fn main() needs { std.sys.Host } fails { store.StoreError } {
         let cfg = store.SqliteConfig { path: "vessel.db", read_only: false }
         provide { store.Store.Sqlite(move cfg) } {
             let _ = store.Store.migrate(store.Store.migrations())?
-            let _ = run(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), 100, 0)?
+            let cfg = WorkerConfig { model_revision: "default", ..WorkerConfig.default() }
+            let _ = drain_once(core.TenantScope.LocalOwner, "worker-1", 30, 0)?
+            let _ = run(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), 1, 0)?
+            let _ = run_with_config(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), cfg, 0)?
+            let _ = daemon_loop(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), cfg, 0, 5)?
         }
     }
 }

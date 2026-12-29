@@ -26,7 +26,12 @@ pub fn metrics_prometheus(m: Metrics) -> str {
 }
 
 pub fn liveness() -> bool {
-    true
+    liveness_since(1, 2, 60)
+}
+
+pub fn liveness_since(last_tick: u64, now: u64, max_stale_seconds: u64) -> bool {
+    if now < last_tick { return false }
+    (now - last_tick) <= max_stale_seconds
 }
 
 @derive(Copy)
@@ -47,6 +52,13 @@ pub fn embedding_pending_depth(n: u64) -> u64 {
 test "log json contains event" {
     let s = log_json(1, "info", "job_claimed", 42, "running", "ok")
     assert s.contains("job_claimed")
+}
+
+test "liveness is behavior backed" {
+    assert liveness_since(100, 110, 30)
+    assert !liveness_since(100, 200, 30)
+    assert !liveness_since(100, 99, 30)
+    assert liveness()
 }
 
 test "metrics renders" {

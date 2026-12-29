@@ -1,0 +1,161 @@
+namespace vessel_worker
+
+@derive(Eq)
+pub struct IngestResult {
+    pub snapshot_id: i64
+    pub documents: u64
+    pub chunks: u64
+    pub partial_reason: str
+}
+
+priv fn default_profile(p: str) -> str {
+    if p.is_empty() { "default" } else { p.clone() }
+}
+
+priv fn version_or_default(v: str) -> str {
+    if v.is_empty() { "0.0.0" } else { v.clone() }
+}
+
+priv fn doc_kind_for(source_kind: str) -> str {
+    if source_kind == "openapi" { "api" } else if source_kind == "git" { "source_code" } else { "guide" }
+}
+
+priv fn parse_docs(payload: str, source_kind: str) -> Vec<store.DocInput> {
+    let docs: Vec<store.DocInput> = []
+    let lines = payload.lines()
+    let i: u64 = 0
+    let path = "doc.md"
+    let title = "Doc"
+    let kind = doc_kind_for(source_kind)
+    let body = ""
+    let in_body = false
+    while i < lines.len() {
+        let line = lines[i].clone()
+        if line.starts_with("@path:") {
+            path = line[6..line.len()].trim().clone()
+            in_body = false
+        } else if line.starts_with("@title:") {
+            title = line[7..line.len()].trim().clone()
+            in_body = false
+        } else if line.starts_with("@kind:") {
+            kind = line[6..line.len()].trim().clone()
+            in_body = false
+        } else if line.trim() == "@body" {
+            body = ""
+            in_body = true
+        } else if line.trim() == "@end" {
+            let b = body.clone()
+            let chunks = ingest.chunk_markdown(b)
+            docs.push(store.DocInput { url_or_path: path.clone(), title: title.clone(), language: "en", page_kind: kind.clone(), content: b, chunks })
+            path = "doc.md"
+            title = "Doc"
+            kind = doc_kind_for(source_kind)
+            body = ""
+            in_body = false
+        } else if in_body {
+            if !body.is_empty() { body.push("\n") }
+            body.push(line)
+        }
+        i += 1
+    }
+    if docs.is_empty() {
+        let b = payload.clone()
+        let p = if source_kind == "openapi" { "openapi.yaml" } else if source_kind == "git" { "README.md" } else { "doc.md" }
+        let t = if source_kind == "openapi" { "OpenAPI" } else { "Document" }
+        docs.push(store.DocInput { url_or_path: p, title: t, language: "en", page_kind: doc_kind_for(source_kind), content: b.clone(), chunks: ingest.chunk_markdown(b) })
+    }
+    docs
+}
+
+priv fn canonical_for(locator: str, source_kind: str) -> str {
+    if source_kind == "registry" {
+        if locator.starts_with("/") { return locator.clone() }
+        let parts = locator.split("/")
+        if parts.len() == 2 { return "/${parts[0]}/${parts[1]}" }
+        return "/registry/${locator}"
+    }
+    if locator.contains("github.com/") {
+        let at = locator.find("github.com/") ?? 0
+        let rest = locator[at + 11..locator.len()].clone()
+        let rest2 = if rest.contains("#") { rest[0..(rest.find("#") ?? rest.len())].clone() } else { rest.clone() }
+        let rest3 = if rest2.contains("@") { rest2[0..(rest2.find("@") ?? rest2.len())].clone() } else { rest2.clone() }
+        let parts = rest3.split("/")
+        if parts.len() >= 2 { return "/${parts[0]}/${parts[1]}" }
+    }
+    let h = ingest.content_hash(locator)
+    let short = h[0..12].clone()
+    let kind = if source_kind.is_empty() { "src" } else { source_kind.clone() }
+    "/${kind}/${short}"
+}
+
+priv fn ensure_library(scope: core.TenantScope, canonical: str) -> i64 needs { store.Store } fails { store.StoreError } {
+    let found = store.Store.find_library(scope, canonical)?
+    match found {
+        .Some(lib) => lib.id
+        .None => {
+            let parts = canonical.split("/")
+            let pkg = if parts.len() > 0 { parts[parts.len() - 1].clone() } else { canonical.clone() }
+            let eco = if canonical.starts_with("/local/") { "local" } else { "git" }
+            store.Store.put_library(scope, store.LibraryInput { canonical_id: canonical.clone(), ecosystem: eco, package_name: pkg.clone(), display_name: pkg })?
+        }
+    }
+}
+
+priv fn commit_and_activate(scope: core.TenantScope, lib: i64, ver: i64, source_kind: str, docs: Vec<store.DocInput>) -> IngestResult needs { store.Store } fails { store.StoreError } {
+    let source_set = if source_kind == "git" { "git" } else if source_kind == "openapi" { "openapi" } else { "docs" }
+    let input = store.SnapshotInput { library_id: lib, version_id: ver, source_set_key: source_set, completeness: store.Completeness.Completed, reason: "", documents: docs.clone() }
+    let receipt = store.Store.commit_snapshot(scope, input)?
+    let _ = store.Store.activate_snapshot(scope, receipt.snapshot_id, false)?
+    let n_docs = docs.len()
+    let n_chunks = receipt.chunks_new + receipt.chunks_reused
+    IngestResult { snapshot_id: receipt.snapshot_id, documents: n_docs, chunks: n_chunks, partial_reason: "" }
+}
+
+fn enqueue_chunk_embeddings(scope: core.TenantScope, snapshot_id: i64, model_revision: str) -> u64 needs { store.Store } fails { store.StoreError } {
+    let chunks = store.Store.snapshot_chunks(scope, snapshot_id)?
+    let n: u64 = 0
+    for ch in chunks {
+        let created = store.Store.enqueue_embedding(scope, ch.id, model_revision)?
+        if created { n += 1 }
+    }
+    n
+}
+
+pub fn execute_ingest_job(scope: core.TenantScope, job: store.JobRow, model_revision: str) -> IngestResult needs { store.Store } fails { store.StoreError } {
+    let kind = if job.source_kind.is_empty() { "local_dir" } else { job.source_kind.clone() }
+    let locator = job.source_locator.clone()
+    let profile = default_profile(job.profile)
+    let _ = profile
+    let parsed = ingest.parse_source_kind(kind) ?? ingest.SourceKind.LocalDir
+    let roots: Vec<str> = ["/tmp", "/private/tmp", "/var/folders"]
+    let valid = try { ingest.validate_source(parsed, locator, roots)? }
+    match valid {
+        .Ok(_) => {}
+        .Err(_) => { fail store.StoreError.Conflict { detail: "invalid source" } }
+    }
+    let docs = parse_docs(job.payload_json, kind)
+    let canonical = canonical_for(locator, kind)
+    let lib = ensure_library(scope, canonical)?
+    let src = store.Store.put_source(scope, store.SourceInput { library_id: .Some(lib), kind: kind.clone(), raw_locator: locator.clone(), canonical_locator: ingest.canonicalize_url(locator) })?
+    let _ = src
+    let ver_str = version_or_default(job.version)
+    let commit = ingest.extract_git_commit(locator)
+    let ver = store.Store.put_version(scope, store.VersionInput { library_id: lib, raw_version: ver_str.clone(), is_prerelease: false, release_date: .None, release_date_precision: .None, release_date_source: .None, resolved_commit: if commit.is_empty() { .None } else { .Some(commit) } })?
+    let result = commit_and_activate(scope, lib, ver, kind, docs)?
+    let _ = enqueue_chunk_embeddings(scope, result.snapshot_id, model_revision)?
+    result
+}
+
+test "parse_docs single payload" {
+    let docs = parse_docs("# Hello\n\nWorld\n", "docs_site")
+    assert docs.len() == 1
+    assert docs[0].url_or_path == "doc.md"
+}
+
+test "parse_docs multi format" {
+    let p = "@path: a.md\n@title: A\n@kind: guide\n@body\n# A\nhello\n@end\n@path: b.md\n@title: B\n@kind: guide\n@body\n# B\nbye\n@end\n"
+    let docs = parse_docs(p, "docs_site")
+    assert docs.len() == 2
+    assert docs[0].url_or_path == "a.md"
+    assert docs[1].title == "B"
+}
