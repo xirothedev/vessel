@@ -15,6 +15,8 @@ pub fn main() needs { std.sys.Host } fails { store.StoreError } {
         let _ = fair_share_slot(tenants)
         let _ = pause_allowed(QueueControl.Running)
         let _ = resume_allowed(QueueControl.Paused)
+        let _ = deep_profile_override("default", false, "ok") ?? "default"
+        match try { override_hard_cap(b, 1, 0, 0, 0, 0, "ok")? } { .Ok(_) => {}, .Err(_) => {} }
         let _ = QueueControl.Running.label()
         let _ = readiness(true, true)
         let _ = liveness()
@@ -35,6 +37,13 @@ pub fn main() needs { std.sys.Host } fails { store.StoreError } {
             let _ = run(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), 1, 0)?
             let _ = run_with_config(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), cfg, 0)?
             let _ = daemon_loop(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), cfg, 0, 5)?
+            let _ = pause_queue(core.TenantScope.LocalOwner, "system", "boot")?
+            let _ = drain_queue(core.TenantScope.LocalOwner, "system", "boot")?
+            let _ = resume_queue(core.TenantScope.LocalOwner, "system", "boot")?
+            let ids: Vec<i64> = []
+            let _ = bulk_cancel_control(core.TenantScope.LocalOwner, ids, "system", "boot")?
+            let _ = drain_embedding_pending(core.TenantScope.LocalOwner, "default", 0)?
+            match try { retry_job_control(core.TenantScope.LocalOwner, 0, "system", "noop", 0)? } { .Ok(_) => {}, .Err(_) => {} }
         }
     }
 }

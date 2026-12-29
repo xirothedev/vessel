@@ -1,7 +1,7 @@
 namespace store
 
 priv fn job_columns() -> str {
-    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state, source_kind, source_locator, profile, version, payload_json"
+    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state, source_kind, source_locator, profile, version, payload_json, retry_of"
 }
 
 priv fn job_at(rs: bsqlite.RowSet, k: u64) -> JobRow {
@@ -16,6 +16,7 @@ priv fn job_at(rs: bsqlite.RowSet, k: u64) -> JobRow {
         error: cell_opt_str(rs, k, 9), control_state: cell_str(rs, k, 10),
         source_kind: cell_str(rs, k, 11), source_locator: cell_str(rs, k, 12), profile: cell_str(rs, k, 13),
         version: cell_str(rs, k, 14), payload_json: cell_str(rs, k, 15),
+        retry_of: cell_opt_i64(rs, k, 16),
     }
 }
 
@@ -38,9 +39,9 @@ pub fn sq_enqueue_job(cfg: SqliteConfig, scope: core.TenantScope, input: JobInpu
     }
     if input.library_id is .Some(lib) { sq_guard_ref(mut db, scope, "libraries", lib)? }
     let p = scope_params(scope)
-    let vals = [vt(input.coalescing_key), vt(input.kind), vi(input.priority), vu(input.attempt_budget), voi(input.library_id), vt(input.requested_by), vt(input.source_kind), vt(input.source_locator), vt(input.profile), vt(input.version), vt(input.payload_json)]
+    let vals = [vt(input.coalescing_key), vt(input.kind), vi(input.priority), vu(input.attempt_budget), voi(input.library_id), vt(input.requested_by), vt(input.source_kind), vt(input.source_locator), vt(input.profile), vt(input.version), vt(input.payload_json), voi(input.retry_of)]
     for v in vals { p.push(v.clone()) }
-    let id = sq_insert(mut db, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by, source_kind, source_locator, profile, version, payload_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9, ?10, ?11, ?12, ?13, ?14)", p)?
+    let id = sq_insert(mut db, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by, source_kind, source_locator, profile, version, payload_json, retry_of) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)", p)?
     sq_exec(mut db, "COMMIT")?
     Enqueued.Created { id }
 }
@@ -57,6 +58,7 @@ pub fn sq_claim_job(cfg: SqliteConfig, scope: core.TenantScope, owner: str, leas
     sq_exec(mut db, "BEGIN IMMEDIATE")?
     let _ = sq_run(mut db, "UPDATE ingestion_job_attempts SET outcome = 'lease_expired', finished_at = ?2 WHERE scope_key = ?1 AND outcome = 'running' AND job_id IN (SELECT id FROM ingestion_jobs WHERE scope_key = ?1 AND state = 'running' AND lease_expires_at < ?2)", [vt(key), vt(at)])?
     let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'cancelled', lease_owner = NULL, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1 AND state = 'running' AND control_state = 'cancel_requested' AND lease_expires_at < ?2", [vt(key), vt(at)])?
+    let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'superseded', lease_owner = NULL, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1 AND state = 'running' AND control_state = 'supersede_requested' AND lease_expires_at < ?2", [vt(key), vt(at)])?
     let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'failed', lease_owner = NULL, error = 'lease expired with the attempt budget spent', updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1 AND state = 'running' AND lease_expires_at < ?2 AND attempt >= attempt_budget", [vt(key), vt(at)])?
     let rs = sq_query(mut db, "SELECT id FROM ingestion_jobs WHERE scope_key = ?1 AND control_state = 'active' AND (state = 'queued' OR (state = 'running' AND lease_expires_at < ?2)) ORDER BY priority DESC, id LIMIT 1", [vt(key), vt(at)])?
     if rs.len() == 0 {
@@ -97,6 +99,12 @@ pub fn sq_heartbeat_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, own
         close_attempt(mut db, job, "cancelled", .None, now)?
         sq_exec(mut db, "COMMIT")?
         return Heartbeat.Cancelled
+    }
+    if job.control_state == "supersede_requested" {
+        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'superseded', lease_owner = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id)])?
+        close_attempt(mut db, job, "superseded", .None, now)?
+        sq_exec(mut db, "COMMIT")?
+        return Heartbeat.Superseded
     }
     let _ = sq_run(mut db, "UPDATE ingestion_jobs SET lease_expires_at = ?2, heartbeat_at = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(pad_time(now + lease_s)), vt(pad_time(now))])?
     sq_exec(mut db, "COMMIT")?
@@ -158,23 +166,40 @@ pub fn sq_supersede_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, rea
     if job.state == "queued" {
         let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'superseded', control_state = 'superseded', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
     } else if job.state == "running" {
-        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET control_state = 'cancel_requested', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
+        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET control_state = 'supersede_requested', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
     }
     sq_exec(mut db, "COMMIT")?
     state
 }
 
 pub fn sq_bulk_cancel_jobs(cfg: SqliteConfig, scope: core.TenantScope, ids: Vec<i64>, reason: str, actor: str) -> BulkCancelResult needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let _ = actor
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    for id in ids.clone() {
+        let rs = sq_query(mut db, "SELECT state FROM ingestion_jobs WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key())])?
+        if rs.len() == 0 { fail StoreError.NotFound { what: "ingestion_job $id" } }
+    }
     let affected: u64 = 0
     let queued: u64 = 0
     let running: u64 = 0
-    let reason2 = reason.clone()
     for id in ids {
-        let st = sq_cancel_job(cfg, scope, id, reason2)?
-        affected += 1
-        if st == "cancelled" { queued += 1 } else { running += 1 }
+        let rs = sq_query(mut db, "SELECT state FROM ingestion_jobs WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key())])?
+        let st = cell_str(rs, 0, 0)
+        if st == "queued" {
+            let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'cancelled', control_state = 'cancelled', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
+            affected += 1
+            queued += 1
+        } else if st == "running" {
+            let _ = sq_run(mut db, "UPDATE ingestion_jobs SET control_state = 'cancel_requested', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
+            affected += 1
+            running += 1
+        } else {
+            affected += 1
+        }
     }
-    let _ = sq_record_audit_event(cfg, scope, AuditInput { actor: actor.clone(), action: "bulk_cancel", target_kind: "ingestion_job", target_id: "", reason: reason.clone(), metadata_json: "{}" })?
+    sq_exec(mut db, "COMMIT")?
     BulkCancelResult { affected, queued_cancelled: queued, running_requested: running }
 }
 
