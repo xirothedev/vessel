@@ -1,0 +1,171 @@
+namespace codemod
+
+/// Breaking tri-state.
+@derive(Copy, Eq)
+pub enum TriState {
+    Yes
+    No
+    Unknown
+}
+
+/// A normalized release entry (deterministic extract, not a summary).
+@derive(Eq)
+pub struct ReleaseEntry {
+    pub library_id: str
+    pub version: str
+    pub category: str
+    pub title: str
+    pub body: str
+    pub published_at: Option<str>
+    pub source_url: str
+    pub document_id: Option<i64>
+    pub provenance: str
+    pub extractor_version: u64
+    pub code_fences: Vec<str>
+    pub api_names: Vec<str>
+    pub links: Vec<str>
+    pub citations: Vec<str>
+    pub confidence_bp: u64
+}
+
+/// A change event derived from a release entry.
+@derive(Eq)
+pub struct ChangeEvent {
+    pub release_entry_id: Option<i64>
+    pub library_id: str
+    pub from_version: Option<str>
+    pub to_version: str
+    pub change_kind: str
+    pub breaking: TriState
+    pub breaking_basis: str
+    pub summary: str
+    pub evidence: str
+    pub replacement: Option<str>
+    pub migration_text: Option<str>
+    pub code_examples: Vec<str>
+    pub recipe_refs: Vec<str>
+    pub citation: str
+    pub confidence_bp: u64
+}
+
+/// A compatibility constraint.
+@derive(Eq)
+pub struct CompatibilityConstraint {
+    pub library_id: str
+    pub version_range: str
+    pub target_package: str
+    pub target_ecosystem: str
+    pub target_range: str
+    pub constraint_kind: str
+    pub provenance: str
+    pub citation: str
+    pub evaluation: str
+}
+
+/// Extract inline code spans (`name`) from text.
+pub fn extract_api_names(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split("`")
+    // parts at odd indices are inside backticks
+    let i: u64 = 1
+    while i < parts.len() {
+        let seg = parts[i].clone()
+        if !seg.is_empty() && !out.contains(seg.clone()) { out.push(seg.clone()) }
+        i += 2
+    }
+    out
+}
+
+/// Detect breaking from evidence text only.
+pub fn detect_breaking(text: str) -> TriState {
+    let low = text.lower()
+    if low.contains("breaking change") || low.contains("breaking:") || low.contains("!:") { return TriState.Yes }
+    if low.contains("not breaking") { return TriState.No }
+    TriState.Unknown
+}
+
+/// Breaking basis from evidence.
+pub fn breaking_basis(text: str, semver_major: bool) -> str {
+    let low = text.lower()
+    if low.contains("breaking change") { return "explicit_note" }
+    if low.contains("changeset") && low.contains("major") { return "changeset_major" }
+    if low.contains("feat!") || low.contains("fix!") { return "conventional_breaking" }
+    if semver_major { return "semver_major" }
+    "unknown"
+}
+
+/// Change kind from conventional commit prefix or heading.
+pub fn extract_change_kind(text: str) -> str {
+    let low = text.trim().lower()
+    if low.starts_with("feat") { return "added" }
+    if low.starts_with("fix") { return "fixed" }
+    if low.starts_with("deprecat") { return "deprecated" }
+    if low.starts_with("remove") || low.starts_with("drop") { return "removed" }
+    if low.starts_with("refactor") || low.starts_with("perf") { return "changed" }
+    "changed"
+}
+
+/// Extract fenced code blocks.
+pub fn extract_code_fences(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines = text.lines()
+    let in_fence = false
+    let buf = ""
+    for line in lines {
+        if line.starts_with("```") {
+            if in_fence {
+                out.push(buf.clone())
+                buf = ""
+                in_fence = false
+            } else {
+                in_fence = true
+                buf = ""
+            }
+        } else if in_fence {
+            if !buf.is_empty() { buf.push("\n") }
+            buf.push(line.clone())
+        }
+    }
+    out
+}
+
+/// Major version segment of a version string.
+priv fn major_of_str(v: str) -> str {
+    let parts = v.split(".")
+    if parts.len() == 0 { v } else { parts[0].clone() }
+}
+
+pub fn change_event_from_entry(e: ReleaseEntry, from_version: Option<str>) -> ChangeEvent {
+    let breaking = detect_breaking(e.body.clone())
+    let major_bump = if from_version.is_some() {
+        let f = from_version.clone().unwrap_or("")
+        major_of_str(f) != major_of_str(e.version.clone()) && !f.is_empty()
+    } else { false }
+    let basis = breaking_basis(e.body.clone(), major_bump)
+    ChangeEvent {
+        release_entry_id: e.document_id,
+        library_id: e.library_id.clone(),
+        from_version: from_version.clone(),
+        to_version: e.version.clone(),
+        change_kind: extract_change_kind(e.title.clone()),
+        breaking: breaking,
+        breaking_basis: basis,
+        summary: e.title.clone(),
+        evidence: e.body.clone(),
+        replacement: .None,
+        migration_text: .None,
+        code_examples: e.code_fences.clone(),
+        recipe_refs: [],
+        citation: if e.citations.len() > 0 { e.citations[0].clone() } else { e.source_url.clone() },
+        confidence_bp: e.confidence_bp,
+    }
+}
+
+/// Tri-state to string.
+pub fn tri_state_str(t: TriState) -> str {
+    match t {
+        TriState.Yes => "yes"
+        TriState.No => "no"
+        TriState.Unknown => "unknown"
+    }
+}

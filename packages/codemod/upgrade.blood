@@ -1,0 +1,53 @@
+namespace codemod
+
+/// Filter change events by from..to version range and return cited guidance.
+pub fn filter_change_events(events: Vec<ChangeEvent>, from_version: Option<str>, to_version: Option<str>) -> Vec<ChangeEvent> {
+    let out: Vec<ChangeEvent> = []
+    for e in events.clone() {
+        // simple: include if to_version in range
+        let include = true
+        if from_version.is_some() {
+            let f = from_version.clone().unwrap_or("")
+            if !f.is_empty() && cmp_versions_simple(e.to_version.clone(), f.clone()) < 0 { include = false }
+        }
+        if to_version.is_some() {
+            let t = to_version.clone().unwrap_or("")
+            if !t.is_empty() && cmp_versions_simple(e.to_version.clone(), t.clone()) > 0 { include = false }
+        }
+        if include { out.push(e.clone()) }
+    }
+    out
+}
+
+priv fn cmp_versions_simple(a: str, b: str) -> i64 {
+    let pa = a.split(".")
+    let pb = b.split(".")
+    let n = if pa.len() < pb.len() { pa.len() } else { pb.len() }
+    let i: u64 = 0
+    while i < n {
+        let x = parse_num_simple(pa[i].clone())
+        let y = parse_num_simple(pb[i].clone())
+        if x < y { return -1 }
+        if x > y { return 1 }
+        i += 1
+    }
+    if pa.len() < pb.len() { -1 } else if pa.len() > pb.len() { 1 } else { 0 }
+}
+
+priv fn parse_num_simple(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() {
+        if c >= '0' && c <= '9' { n = n * 10 + (c.to_u64() - 48) } else { break }
+    }
+    n
+}
+
+/// Whether a source diff should populate ChangeEvent (never).
+pub fn source_diff_creates_change_event() -> bool {
+    false
+}
+
+/// Whether api_diff is reserved (never emitted).
+pub fn api_diff_reserved() -> bool {
+    true
+}

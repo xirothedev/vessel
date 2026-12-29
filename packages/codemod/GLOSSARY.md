@@ -14,3 +14,5 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **BYOK analysis**: An upgrade analysis run with a model credential supplied by the user on the user side; Vessel stores no model credential and the credential never enters the plan, database, logs, or telemetry.
 - **Release-date precedence**: Deterministic ordering for release dates: registry publish timestamp, then Git release/tag/commit, then structured first-party release note, else null. Crawl, sitemap, HTTP, and file-time values are never release dates.
 - **Plan preview**: A read-only deterministic planning preview assembled from indexed evidence and allowed workspace facts; it is not the persisted BYOK-generated plan file and never applies changes.
+
+- **Transport wiring**: Full API/CLI/MCP transport wiring is deferred to #30; this PR delivers shared Blood/TS contract shapes and dispatch entrypoints (composition resolve + plan preview) only.

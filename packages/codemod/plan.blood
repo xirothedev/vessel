@@ -1,0 +1,219 @@
+namespace codemod
+
+pub const PLAN_SCHEMA_VERSION: u64 = 1
+pub const PLAN_SCHEMA_ID: str = "vessel.plan/v1"
+pub const PLAN_PREVIEW_APPLY_AVAILABLE: bool = false
+
+@derive(Eq)
+pub struct WorkspaceComposition {
+    pub tenant_scope: str
+    pub workspace_fingerprint: str
+    pub manifest_paths: Vec<str>
+    pub lockfile_paths: Vec<str>
+    pub dependency_edges: u64
+    pub canonical_ids: Vec<str>
+    pub resolved_versions: Vec<str>
+    pub constraints: Vec<str>
+    pub verdict: str
+    pub confidence_bp: u64
+    pub warnings: Vec<str>
+    pub citations: Vec<str>
+}
+
+@derive(Eq)
+pub struct UpgradePlan {
+    pub plan_id: str
+    pub schema_version: u64
+    pub schema_id: str
+    pub target_ecosystem: str
+    pub target_library: str
+    pub from_version: Option<str>
+    pub to_version: Option<str>
+    pub workspace_fingerprint: Option<str>
+    pub evidence_refs: Vec<str>
+    pub analysis_summary: str
+    pub findings: Vec<str>
+    pub breaking_notes: Vec<str>
+    pub deprecation_notes: Vec<str>
+    pub behavior_notes: Vec<str>
+    pub migration_guidance: Vec<str>
+    pub manual_items: Vec<str>
+    pub prerequisites: Vec<str>
+    pub steps: Vec<str>
+    pub affected_paths: Vec<str>
+    pub safety_preconditions: Vec<str>
+    pub verification_expectations: Vec<str>
+    pub rollback_guidance: Vec<str>
+    pub warnings: Vec<str>
+    pub unknowns: Vec<str>
+    pub confidence_bp: u64
+    pub model_provider: Option<str>
+    pub model_name: Option<str>
+    pub prompt_version: Option<str>
+    pub output_schema_version: Option<str>
+    pub analysis_run_id: Option<str>
+    pub citations: Vec<str>
+}
+
+@derive(Eq)
+pub struct PlanFile {
+    pub schema_version: u64
+    pub schema_id: str
+    pub plan_id: str
+    pub created_at: str
+    pub target_ecosystem: str
+    pub target_library: str
+    pub from_version: Option<str>
+    pub to_version: Option<str>
+    pub workspace_fingerprint: Option<str>
+    pub evidence_refs: Vec<str>
+    pub analysis_summary: str
+    pub findings: Vec<str>
+    pub breaking_notes: Vec<str>
+    pub deprecation_notes: Vec<str>
+    pub behavior_notes: Vec<str>
+    pub migration_guidance: Vec<str>
+    pub manual_items: Vec<str>
+    pub prerequisites: Vec<str>
+    pub steps: Vec<str>
+    pub affected_paths: Vec<str>
+    pub safety_preconditions: Vec<str>
+    pub verification_expectations: Vec<str>
+    pub rollback_guidance: Vec<str>
+    pub warnings: Vec<str>
+    pub unknowns: Vec<str>
+    pub confidence_bp: u64
+    pub model_provider: Option<str>
+    pub model_name: Option<str>
+    pub prompt_version: Option<str>
+    pub output_schema_version: Option<str>
+    pub analysis_run_id: Option<str>
+    pub citations: Vec<str>
+    pub sha256: str
+    pub body_markdown: str
+}
+
+@derive(Eq)
+pub struct AnalysisRun {
+    pub run_id: str
+    pub plan_id: Option<str>
+    pub kind: str
+    pub state: str
+    pub model_provider: Option<str>
+    pub model_name: Option<str>
+    pub prompt_version: Option<str>
+    pub output_schema_version: Option<str>
+    pub input_hash: str
+    pub warnings: Vec<str>
+    pub error: Option<str>
+    pub started_at: str
+    pub finished_at: Option<str>
+}
+
+@derive(Eq)
+pub struct PlanUpgradePreview {
+    pub target_ecosystem: str
+    pub target_library: str
+    pub from_version: Option<str>
+    pub to_version: Option<str>
+    pub evidence_refs: Vec<str>
+    pub summary: str
+    pub findings: Vec<str>
+    pub warnings: Vec<str>
+    pub unknowns: Vec<str>
+    pub next_steps: Vec<str>
+    pub citations: Vec<str>
+    pub apply_available: bool
+}
+
+pub fn plan_upgrade_preview(
+    target_ecosystem: str,
+    target_library: str,
+    from_version: Option<str>,
+    to_version: Option<str>,
+    evidence_refs: Vec<str>,
+    summary: str,
+    findings: Vec<str>,
+    warnings: Vec<str>,
+    unknowns: Vec<str>,
+    citations: Vec<str>,
+) -> PlanUpgradePreview {
+    PlanUpgradePreview {
+        target_ecosystem: target_ecosystem.clone(),
+        target_library: target_library.clone(),
+        from_version: from_version.clone(),
+        to_version: to_version.clone(),
+        evidence_refs: evidence_refs.clone(),
+        summary: summary.clone(),
+        findings: findings.clone(),
+        warnings: warnings.clone(),
+        unknowns: unknowns.clone(),
+        next_steps: [
+            "Review cited evidence and upgrade guide",
+            "Run user-side 'upgrade plan' with your own model key to generate a plan file",
+        ],
+        citations: citations.clone(),
+        apply_available: PLAN_PREVIEW_APPLY_AVAILABLE,
+    }
+}
+
+pub fn render_plan_file(p: PlanFile) -> str {
+    let out = ""
+    out.push("---\n")
+    out.push("schemaVersion: ${p.schema_version}\n")
+    out.push("schemaId: ${p.schema_id}\n")
+    out.push("planId: ${p.plan_id}\n")
+    out.push("createdAt: ${p.created_at}\n")
+    out.push("targetEcosystem: ${p.target_ecosystem}\n")
+    out.push("targetLibrary: ${p.target_library}\n")
+    if p.from_version.is_some() { out.push("fromVersion: ${p.from_version.clone().unwrap_or("")}\n") }
+    if p.to_version.is_some() { out.push("toVersion: ${p.to_version.clone().unwrap_or("")}\n") }
+    if p.workspace_fingerprint.is_some() { out.push("workspaceFingerprint: ${p.workspace_fingerprint.clone().unwrap_or("")}\n") }
+    out.push("evidenceRefs: ${std.text.join(p.evidence_refs.clone(), ",")}\n")
+    out.push("analysisSummary: ${p.analysis_summary}\n")
+    out.push("findings: ${std.text.join(p.findings.clone(), ",")}\n")
+    out.push("breakingNotes: ${std.text.join(p.breaking_notes.clone(), ",")}\n")
+    out.push("deprecationNotes: ${std.text.join(p.deprecation_notes.clone(), ",")}\n")
+    out.push("behaviorNotes: ${std.text.join(p.behavior_notes.clone(), ",")}\n")
+    out.push("migrationGuidance: ${std.text.join(p.migration_guidance.clone(), ",")}\n")
+    out.push("manualItems: ${std.text.join(p.manual_items.clone(), ",")}\n")
+    out.push("prerequisites: ${std.text.join(p.prerequisites.clone(), ",")}\n")
+    out.push("steps: ${std.text.join(p.steps.clone(), ",")}\n")
+    out.push("affectedPaths: ${std.text.join(p.affected_paths.clone(), ",")}\n")
+    out.push("safetyPreconditions: ${std.text.join(p.safety_preconditions.clone(), ",")}\n")
+    out.push("verificationExpectations: ${std.text.join(p.verification_expectations.clone(), ",")}\n")
+    out.push("rollbackGuidance: ${std.text.join(p.rollback_guidance.clone(), ",")}\n")
+    out.push("warnings: ${std.text.join(p.warnings.clone(), ",")}\n")
+    out.push("unknowns: ${std.text.join(p.unknowns.clone(), ",")}\n")
+    out.push("confidenceBp: ${p.confidence_bp}\n")
+    if p.model_provider.is_some() { out.push("modelProvider: ${p.model_provider.clone().unwrap_or("")}\n") }
+    if p.model_name.is_some() { out.push("modelName: ${p.model_name.clone().unwrap_or("")}\n") }
+    if p.prompt_version.is_some() { out.push("promptVersion: ${p.prompt_version.clone().unwrap_or("")}\n") }
+    if p.output_schema_version.is_some() { out.push("outputSchemaVersion: ${p.output_schema_version.clone().unwrap_or("")}\n") }
+    if p.analysis_run_id.is_some() { out.push("analysisRunId: ${p.analysis_run_id.clone().unwrap_or("")}\n") }
+    out.push("citations: ${std.text.join(p.citations.clone(), ",")}\n")
+    out.push("sha256: ${p.sha256}\n")
+    out.push("---\n\n")
+    out.push("# ${p.target_library} upgrade plan\n\n")
+    out.push(p.body_markdown.clone())
+    out.push("\n")
+    out
+}
+
+pub fn validate_plan_text(text: str) -> bool {
+    if !text.starts_with("---\n") { return false }
+    let rest = text[4..text.len()].clone()
+    let endr = try rest.find("\n---\n")
+    if endr.is_err() { return false }
+    let end = endr.unwrap_or(0)
+    let fm = rest[0..end].clone()
+    let required = ["schemaVersion:", "schemaId:", "planId:", "targetEcosystem:", "targetLibrary:"]
+    for k in required {
+        if !fm.contains(k.clone()) { return false }
+    }
+    true
+}
+
+pub fn plan_text_valid(text: str) -> bool {
+    validate_plan_text(text.clone())
+}
