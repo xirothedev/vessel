@@ -165,9 +165,14 @@ jobs:
             sudo apt-get update
           fi
           sudo apt-get install -y --no-install-recommends postgresql-client-17
+          if [ -d /usr/lib/postgresql/17/bin ]; then
+            echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+            export PATH="/usr/lib/postgresql/17/bin:$PATH"
+          fi
           psql --version
           psql --version | grep -F 'psql (PostgreSQL) 17.'
           pg_dump --version | grep -F 'pg_dump (PostgreSQL) 17.'
+          pg_restore --version | grep -F 'pg_restore (PostgreSQL) 17.'
 
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
