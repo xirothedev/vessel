@@ -55,7 +55,7 @@ pub struct ControlResult {
     pub reason_required: bool
 }
 
-pub fn control_result(affected: u64, state: str) -> ControlResult {
+priv fn control_result(affected: u64, state: str) -> ControlResult {
     ControlResult { affected, state: state.clone(), reason_required: true }
 }
 
@@ -64,4 +64,17 @@ test "queue control labels" {
     assert pause_allowed(QueueControl.Running)
     assert !pause_allowed(QueueControl.Paused)
     assert drain_keeps_queued()
+}
+
+test "audit event fields and retry semantics" {
+    let e = AuditEvent { actor: "op", action: "cancel", target: "job:1", reason: "test", affected: 1 }
+    assert e.actor == "op"
+    assert e.reason == "test"
+    assert e.affected == 1
+    let r = control_result(2, "cancelled")
+    assert r.affected == 2
+    assert r.reason_required
+    assert retry_creates_new_job()
+    assert cancel_running_cooperative()
+    assert cancel_queued_immediate()
 }

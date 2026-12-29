@@ -90,3 +90,11 @@ test "estimate job" {
     assert e.depth == 2
     assert e.credits == 100
 }
+
+test "partial reason semantics" {
+    assert partial_reason(true, 0) == "profile_early_stop"
+    assert partial_reason(false, 2) == "partial_failure"
+    assert partial_reason(false, 0) == "none"
+    assert job_state_to_store(JobState.Completed) == "succeeded"
+    assert job_state_from_store("succeeded").is_some()
+}

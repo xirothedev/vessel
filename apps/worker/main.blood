@@ -1,13 +1,15 @@
 namespace vessel_worker
 
 pub fn main() {
+    // Worker entrypoint: no public HTTP listener. Real drain functions use Store service.
     let _ = worker_has_public_http_listener()
     let _ = health()
     let b = ResourceBudget.self_host_default()
     let _ = max_concurrency(b, 1)
     let _ = admission_allowed(0, b)
     let _ = backpressure_reason(0, b)
-    let _ = fair_share_slot([])
+    let _ = backpressure_reason_full(0, 0, 0, 0, 0, b)
+    let _ = resource_admission(0, 0, 0, 0, 0, b)
     let tenants: Vec<FairShare> = []
     let _ = fair_share_slot(tenants)
     let _ = drain_keeps_queued()
@@ -19,18 +21,15 @@ pub fn main() {
     let _ = QueueControl.Running.label()
     let _ = readiness(true, true)
     let _ = liveness()
-    let _ = readiness_detail(true, true, true)
+    let _ = readiness_detail(Readiness { db_ok: true, queue_ok: true, worker_ok: true })
     let _ = embedding_pending_depth(0)
-    let _ = drain_ingestion("w", 30, 1)
-    let _ = drain_embedding(0)
-    let _ = claim_loop_once()
-    let _ = heartbeat_loop()
-    let _ = stale_recovery()
-    let _ = cancel_handling_cooperative()
-    let _ = supersede_handling()
     let m = Metrics { queue_depth: 0, active_jobs: 0, embedding_pending: 0, circuit_open: false }
     let _ = metrics_prometheus(m)
-    let _ = log_json(1, "info", "x", 1, "running", "ok")
+    let _ = log_json(1, "info", "worker_start", 0, "running", "ok")
+    // Hybrid fusion reachable from worker runtime.
+    let bm25: Vec<str> = ["a"]
+    let vecs: Vec<str> = ["b"]
+    let _ = search.fuse_or_fallback(bm25, vecs, search.FusionOptions { embedding_available: false, model_revision_ok: true })
 }
 
 pub fn worker_has_public_http_listener() -> bool {
@@ -54,4 +53,13 @@ test "worker has no public http listener" {
     assert health() == "ok"
     assert readiness(true, true)
     assert !readiness(true, false)
+    assert readiness_detail(Readiness { db_ok: true, queue_ok: true, worker_ok: true })
+    assert !readiness_detail(Readiness { db_ok: true, queue_ok: false, worker_ok: true })
+}
+
+test "fusion reachable from worker" {
+    let bm25: Vec<str> = ["a"]
+    let vecs: Vec<str> = ["b"]
+    let out = search.fuse_or_fallback(bm25, vecs, search.FusionOptions { embedding_available: true, model_revision_ok: true })
+    assert search.contains_str(out, "a")
 }

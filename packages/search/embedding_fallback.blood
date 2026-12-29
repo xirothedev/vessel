@@ -58,8 +58,14 @@ pub fn rrf_fuse(bm25: Vec<str>, vectors: Vec<str>, k: u64) -> Vec<str> {
     out
 }
 
-priv fn fuse_or_fallback(bm25: Vec<str>, vectors: Vec<str>, embedding_available: bool, model_revision_ok: bool) -> Vec<str> {
-    if !embedding_available || !model_revision_ok {
+@derive(Copy)
+pub struct FusionOptions {
+    pub embedding_available: bool
+    pub model_revision_ok: bool
+}
+
+pub fn fuse_or_fallback(bm25: Vec<str>, vectors: Vec<str>, opts: FusionOptions) -> Vec<str> {
+    if !opts.embedding_available || !opts.model_revision_ok {
         return bm25.clone()
     }
     if vectors.is_empty() {
@@ -71,14 +77,14 @@ priv fn fuse_or_fallback(bm25: Vec<str>, vectors: Vec<str>, embedding_available:
 test "embedding fallback keeps bm25 when unhealthy" {
     let bm25: Vec<str> = ["a", "b"]
     let v: Vec<str> = ["c"]
-    let out = fuse_or_fallback(bm25, v, false, true)
+    let out = fuse_or_fallback(bm25, v, FusionOptions { embedding_available: false, model_revision_ok: true })
     assert out == ["a", "b"]
 }
 
 test "rrf fusion includes vectors when healthy" {
     let bm25: Vec<str> = ["a", "b"]
     let v: Vec<str> = ["b", "c"]
-    let out = fuse_or_fallback(bm25, v, true, true)
+    let out = fuse_or_fallback(bm25, v, FusionOptions { embedding_available: true, model_revision_ok: true })
     assert contains_str(out, "a")
     assert contains_str(out, "b")
     assert contains_str(out, "c")
@@ -87,6 +93,6 @@ test "rrf fusion includes vectors when healthy" {
 test "stale revision falls back" {
     let bm25: Vec<str> = ["a"]
     let v: Vec<str> = ["z"]
-    let out = fuse_or_fallback(bm25, v, true, false)
+    let out = fuse_or_fallback(bm25, v, FusionOptions { embedding_available: true, model_revision_ok: false })
     assert out == ["a"]
 }

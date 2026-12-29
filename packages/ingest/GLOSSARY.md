@@ -19,4 +19,3 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Benchmark corpus**: The deterministic synthetic documentation set (about 270 chunks per library) the storage benchmark generates through the production chunker, so chunking changes show up in benchmark numbers.
 - **Firecrawl sidecar**: An external public-HTTP crawler service referenced by configuration and never rebuilt or vendored by Vessel.
 - **Circuit breaker**: A per-provider guard that opens after consecutive embedding failures, cools down, and probes half-open while pending work stays durable.
-  EOF

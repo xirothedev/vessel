@@ -29,8 +29,15 @@ pub fn liveness() -> bool {
     true
 }
 
-priv fn readiness_detail(db_ok: bool, queue_ok: bool, worker_ok: bool) -> bool {
-    db_ok && queue_ok && worker_ok
+@derive(Copy)
+pub struct Readiness {
+    pub db_ok: bool
+    pub queue_ok: bool
+    pub worker_ok: bool
+}
+
+pub fn readiness_detail(r: Readiness) -> bool {
+    r.db_ok && r.queue_ok && r.worker_ok
 }
 
 pub fn embedding_pending_depth(n: u64) -> u64 {
