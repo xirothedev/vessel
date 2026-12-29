@@ -1,0 +1,98 @@
+namespace search
+
+pub fn bm25_fallback_on_embedding_failure(embedding_available: bool) -> bool {
+    !embedding_available
+}
+
+pub fn contains_str(items: Vec<str>, x: str) -> bool {
+    for i in items {
+        if i == x { return true }
+    }
+    false
+}
+
+pub fn index_of(items: Vec<str>, x: str) -> i64 {
+    for i in 0..items.len() {
+        if items[i] == x { return i.to_i64() }
+    }
+    -1
+}
+
+pub fn rrf_fuse(bm25: Vec<str>, vectors: Vec<str>, k: u64) -> Vec<str> {
+    let kk = if k == 0 { 60 } else { k }
+    let ids: Vec<str> = []
+    let scores: Vec<u64> = []
+    for i in 0..bm25.len() {
+        ids.push(bm25[i].clone())
+        scores.push(1000000u64 / (kk + (i + 1)))
+    }
+    for j in 0..vectors.len() {
+        let idx = index_of(ids, vectors[j])
+        let vscore = 1000000u64 / (kk + (j + 1))
+        if idx >= 0 {
+            let i = idx.to_u64()
+            scores[i] = scores[i] + vscore
+        } else {
+            ids.push(vectors[j].clone())
+            scores.push(vscore)
+        }
+    }
+    // selection sort descending by score; tie: bm25 presence first (approx by index)
+    let used: Vec<bool> = []
+    for _ in 0..ids.len() { used.push(false) }
+    let out: Vec<str> = []
+    for _ in 0..ids.len() {
+        let best: i64 = -1
+        for i in 0..ids.len() {
+            if !used[i] {
+                if best == -1 || scores[i] > scores[best.to_u64()] {
+                    best = i.to_i64()
+                }
+            }
+        }
+        if best >= 0 {
+            used[best.to_u64()] = true
+            out.push(ids[best.to_u64()].clone())
+        }
+    }
+    out
+}
+
+@derive(Copy)
+pub struct FusionOptions {
+    pub embedding_available: bool
+    pub model_revision_ok: bool
+}
+
+pub fn fuse_or_fallback(bm25: Vec<str>, vectors: Vec<str>, opts: FusionOptions) -> Vec<str> {
+    if !opts.embedding_available || !opts.model_revision_ok {
+        return bm25.clone()
+    }
+    if vectors.is_empty() {
+        return bm25.clone()
+    }
+    rrf_fuse(bm25, vectors, 60)
+}
+
+test "embedding fallback keeps bm25 when unhealthy" {
+    let bm25: Vec<str> = ["a", "b"]
+    let v: Vec<str> = ["c"]
+    let out = fuse_or_fallback(bm25, v, FusionOptions { embedding_available: false, model_revision_ok: true })
+    assert out == ["a", "b"]
+}
+
+test "rrf fusion includes vectors when healthy" {
+    let bm25: Vec<str> = ["a", "b"]
+    let v: Vec<str> = ["b", "c"]
+    let out = fuse_or_fallback(bm25, v, FusionOptions { embedding_available: true, model_revision_ok: true })
+    assert contains_str(out, "a")
+    assert contains_str(out, "b")
+    assert contains_str(out, "c")
+}
+
+test "stale revision falls back" {
+    let bm25: Vec<str> = ["a"]
+    let v: Vec<str> = ["z"]
+    let out = fuse_or_fallback(bm25, v, FusionOptions { embedding_available: true, model_revision_ok: false })
+    assert out == ["a"]
+}

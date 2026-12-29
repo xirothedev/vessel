@@ -1,0 +1,142 @@
+namespace vessel_worker
+
+@derive(Copy, Eq)
+pub enum PriorityClass {
+    UserOperator
+    ScheduledRefresh
+    BulkBackground
+}
+
+pub fn PriorityClass.rank(p: PriorityClass) -> i64 {
+    match p {
+        PriorityClass.UserOperator => 0
+        PriorityClass.ScheduledRefresh => 1
+        PriorityClass.BulkBackground => 2
+    }
+}
+
+@derive(Copy)
+pub struct ResourceBudget {
+    pub cpu_quota: u64
+    pub memory_bytes: u64
+    pub io_concurrency: u64
+    pub db_connections: u64
+    pub queue_capacity: u64
+}
+
+pub fn ResourceBudget.self_host_default() -> ResourceBudget {
+    ResourceBudget { cpu_quota: 1, memory_bytes: 536870912, io_concurrency: 4, db_connections: 1, queue_capacity: 1000 }
+}
+
+pub fn ResourceBudget.hosted_default() -> ResourceBudget {
+    ResourceBudget { cpu_quota: 4, memory_bytes: 4294967296, io_concurrency: 16, db_connections: 5, queue_capacity: 10000 }
+}
+
+pub fn max_concurrency(budget: ResourceBudget, per_job_cpu: u64) -> u64 {
+    if per_job_cpu == 0 { return budget.cpu_quota }
+    let c = budget.cpu_quota / per_job_cpu
+    if c == 0 { 1 } else { c }
+}
+
+pub fn memory_concurrency(budget: ResourceBudget, per_job_memory: u64) -> u64 {
+    if per_job_memory == 0 { return budget.memory_bytes / 1 }
+    let c = budget.memory_bytes / per_job_memory
+    if c == 0 { 1 } else { c }
+}
+
+pub fn io_concurrency(budget: ResourceBudget, per_job_io: u64) -> u64 {
+    if per_job_io == 0 { return budget.io_concurrency }
+    let c = budget.io_concurrency / per_job_io
+    if c == 0 { 1 } else { c }
+}
+
+pub fn connection_concurrency(budget: ResourceBudget, per_job_connections: u64) -> u64 {
+    if per_job_connections == 0 { return budget.db_connections }
+    let c = budget.db_connections / per_job_connections
+    if c == 0 { 1 } else { c }
+}
+
+pub fn stage_concurrency(budget: ResourceBudget, per_job_cpu: u64, per_job_memory: u64, per_job_io: u64, per_job_connections: u64) -> u64 {
+    let c = max_concurrency(budget, per_job_cpu)
+    let m = memory_concurrency(budget, per_job_memory)
+    let i = io_concurrency(budget, per_job_io)
+    let d = connection_concurrency(budget, per_job_connections)
+    let best = c
+    if m < best { best = m }
+    if i < best { best = i }
+    if d < best { best = d }
+    if best == 0 { 1 } else { best }
+}
+
+pub fn resource_admission(queue_depth: u64, cpu_used: u64, mem_used: u64, io_used: u64, conn_used: u64, budget: ResourceBudget) -> bool {
+    if queue_depth >= budget.queue_capacity { return false }
+    if cpu_used > budget.cpu_quota { return false }
+    if mem_used > budget.memory_bytes { return false }
+    if io_used > budget.io_concurrency { return false }
+    if conn_used > budget.db_connections { return false }
+    true
+}
+
+pub fn backpressure_reason_full(queue_depth: u64, cpu_used: u64, mem_used: u64, io_used: u64, conn_used: u64, budget: ResourceBudget) -> str {
+    if queue_depth >= budget.queue_capacity { return "queue_full" }
+    if cpu_used > budget.cpu_quota { return "cpu_limit" }
+    if mem_used > budget.memory_bytes { return "memory_limit" }
+    if io_used > budget.io_concurrency { return "io_limit" }
+    if conn_used > budget.db_connections { return "connection_limit" }
+    "admitted"
+}
+
+pub fn admission_allowed(queue_depth: u64, budget: ResourceBudget) -> bool {
+    queue_depth < budget.queue_capacity
+}
+
+pub fn backpressure_reason(queue_depth: u64, budget: ResourceBudget) -> str {
+    if queue_depth >= budget.queue_capacity { "queue_full" } else { "admitted" }
+}
+
+pub struct FairShare {
+    pub tenant: str
+    pub weight: u64
+    pub active: u64
+    pub queued: u64
+    pub age_seconds: u64
+}
+
+pub fn fair_share_slot(tenants: Vec<FairShare>) -> str {
+    // Empty input returns "" (caller must guard); documented contract.
+    let best = ""
+    let best_score: i64 = -1
+    for t in tenants {
+        let score = t.weight.to_i64() - t.active.to_i64() + (t.age_seconds.to_i64() / 10)
+        if score > best_score {
+            best_score = score
+            best = t.tenant.clone()
+        }
+    }
+    best
+}
+
+pub fn aging_priority(base: i64, wait_seconds: u64) -> i64 {
+    base - (wait_seconds.to_i64() / 10)
+}
+
+test "max concurrency derives from budget" {
+    let b = ResourceBudget.self_host_default()
+    assert max_concurrency(b, 1) == 1
+    assert max_concurrency(b, 0) == 1
+}
+
+test "backpressure at capacity" {
+    let b = ResourceBudget.self_host_default()
+    assert admission_allowed(10, b)
+    assert !admission_allowed(1000, b)
+    assert backpressure_reason(1000, b) == "queue_full"
+}
+
+test "fair share picks highest weight" {
+    let tenants: Vec<FairShare> = [
+        FairShare { tenant: "a", weight: 1, active: 0, queued: 5, age_seconds: 0 },
+        FairShare { tenant: "b", weight: 3, active: 0, queued: 5, age_seconds: 0 },
+    ]
+    assert fair_share_slot(tenants) == "b"
+}

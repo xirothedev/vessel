@@ -1,7 +1,7 @@
 namespace store
 
 priv fn pg_job_columns() -> str {
-    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state"
+    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state, source_kind, source_locator, profile, version, payload_json"
 }
 
 priv fn pg_job_at(rs: PgRows, k: u64) -> JobRow {
@@ -14,6 +14,8 @@ priv fn pg_job_at(rs: PgRows, k: u64) -> JobRow {
         priority: pcell_i64(rs, k, 4), attempt: pcell_i64(rs, k, 5).to_u64(), attempt_budget: pcell_i64(rs, k, 6).to_u64(),
         lease_owner: pcell_opt_str(rs, k, 7), lease_expires_at: if pcell_opt_str(rs, k, 8).is_some() { .Some(lease) } else { .None },
         error: pcell_opt_str(rs, k, 9), control_state: pcell_str(rs, k, 10),
+        source_kind: pcell_str(rs, k, 11), source_locator: pcell_str(rs, k, 12), profile: pcell_str(rs, k, 13),
+        version: pcell_str(rs, k, 14), payload_json: pcell_str(rs, k, 15),
     }
 }
 
@@ -35,9 +37,9 @@ pub fn pg_enqueue_job(cfg: PgConfig, scope: core.TenantScope, input: JobInput) -
     }
     if input.library_id is .Some(lib) { pg_guard_ref(mut c, scope, "libraries", lib)? }
     let p = pg_scope_params(scope)
-    let vals = [pt(input.coalescing_key), pt(input.kind), pi(input.priority), pu(input.attempt_budget), poi(input.library_id), pt(input.requested_by)]
+    let vals = [pt(input.coalescing_key), pt(input.kind), pi(input.priority), pu(input.attempt_budget), poi(input.library_id), pt(input.requested_by), pt(input.source_kind), pt(input.source_locator), pt(input.profile), pt(input.version), pt(input.payload_json)]
     for v in vals { p.push(v.clone()) }
-    let id = pg_insert(mut c, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9)", p)?
+    let id = pg_insert(mut c, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by, source_kind, source_locator, profile, version, payload_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9, ?10, ?11, ?12, ?13, ?14)", p)?
     pg_commit(mut c)?
     Enqueued.Created { id }
 }
@@ -140,4 +142,49 @@ pub fn pg_job_attempts(cfg: PgConfig, scope: core.TenantScope, id: i64) -> Vec<J
     defer pg_close(move c)
     let rs = pg_query(mut c, "SELECT attempt, worker, outcome, error FROM ingestion_job_attempts WHERE job_id = ?1 AND scope_key = ?2 ORDER BY attempt", [pi(id), pt(scope.key())])?
     [JobAttempt { attempt: pcell_i64(rs, k, 0).to_u64(), worker: pcell_str(rs, k, 1), outcome: pcell_str(rs, k, 2), error: pcell_opt_str(rs, k, 3) } for k in 0..rs.len()]
+}
+
+pub fn pg_supersede_job(cfg: PgConfig, scope: core.TenantScope, id: i64, reason: str) -> str needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let job = pg_load_job(mut c, scope, id)?
+    let state = if job.state == "queued" { "superseded" } else { job.state.clone() }
+    if job.state == "queued" {
+        let _ = pg_run(mut c, "UPDATE ingestion_jobs SET state = 'superseded', control_state = 'superseded', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [pi(id), pt(reason)])?
+    } else if job.state == "running" {
+        let _ = pg_run(mut c, "UPDATE ingestion_jobs SET control_state = 'cancel_requested', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [pi(id), pt(reason)])?
+    }
+    pg_commit(mut c)?
+    state
+}
+
+pub fn pg_bulk_cancel_jobs(cfg: PgConfig, scope: core.TenantScope, ids: Vec<i64>, reason: str, actor: str) -> BulkCancelResult needs { PgHost } fails { StoreError } {
+    let affected: u64 = 0
+    let queued: u64 = 0
+    let running: u64 = 0
+    let reason2 = reason.clone()
+    for id in ids {
+        let st = pg_cancel_job(cfg, scope, id, reason2)?
+        affected += 1
+        if st == "cancelled" { queued += 1 } else { running += 1 }
+    }
+    let _ = pg_record_audit_event(cfg, scope, AuditInput { actor: actor.clone(), action: "bulk_cancel", target_kind: "ingestion_job", target_id: "", reason: reason.clone(), metadata_json: "{}" })?
+    BulkCancelResult { affected, queued_cancelled: queued, running_requested: running }
+}
+
+pub fn pg_record_audit_event(cfg: PgConfig, scope: core.TenantScope, input: AuditInput) -> i64 needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let p = pg_scope_params(scope)
+    for v in [pt(input.actor), pt(input.action), pt(input.target_kind), pt(input.target_id), pt(input.reason), pt(input.metadata_json)] { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO audit_events (tenant_id, visibility, scope_key, actor, action, target_kind, target_id, reason, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", p)?
+    pg_commit(mut c)?
+    id
+}
+
+pub fn pg_list_audit_events(cfg: PgConfig, scope: core.TenantScope, target_kind: str, target_id: str) -> Vec<AuditEventRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT id, actor, action, target_kind, target_id, reason FROM audit_events WHERE scope_key = ?1 AND target_kind = ?2 AND target_id = ?3 ORDER BY id", [pt(scope.key()), pt(target_kind), pt(target_id)])?
+    [AuditEventRow { id: pcell_i64(rs, k, 0), actor: pcell_str(rs, k, 1), action: pcell_str(rs, k, 2), target_kind: pcell_str(rs, k, 3), target_id: pcell_str(rs, k, 4), reason: pcell_str(rs, k, 5) } for k in 0..rs.len()]
 }

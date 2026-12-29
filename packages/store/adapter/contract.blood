@@ -79,8 +79,12 @@ pub service Store {
     /// Finish a leased job: `error: None` succeeds; otherwise it retries while retryable and attempts remain.
     fn finish_job(scope: core.TenantScope, id: i64, owner: str, error: Option<str>, retryable: bool, now: u64) -> str fails { StoreError };
     fn cancel_job(scope: core.TenantScope, id: i64, reason: str) -> str fails { StoreError };
+    fn supersede_job(scope: core.TenantScope, id: i64, reason: str) -> str fails { StoreError };
+    fn bulk_cancel_jobs(scope: core.TenantScope, ids: Vec<i64>, reason: str, actor: str) -> BulkCancelResult fails { StoreError };
     fn get_job(scope: core.TenantScope, id: i64) -> Option<JobRow> fails { StoreError };
     fn job_attempts(scope: core.TenantScope, id: i64) -> Vec<JobAttempt> fails { StoreError };
+    fn record_audit_event(scope: core.TenantScope, input: AuditInput) -> i64 fails { StoreError };
+    fn list_audit_events(scope: core.TenantScope, target_kind: str, target_id: str) -> Vec<AuditEventRow> fails { StoreError };
 
     /// Store a credential's prefix and secret hash. The secret itself is never stored.
     fn put_credential(scope: core.TenantScope, input: CredentialInput) -> i64 fails { StoreError };

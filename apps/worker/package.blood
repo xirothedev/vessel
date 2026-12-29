@@ -1,10 +1,11 @@
-/// `vessel-worker`: Vessel indexing and codemod worker.
+/// `vessel-worker`: Vessel ingestion and indexing worker (no codemod execution).
 Package {
     name: "vessel-worker"
     version: "0.1.0"
     entry: "vessel_worker.main"
     deps: [
         Dep { name: "core" }
+        Dep { name: "search", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
         Dep { name: "store", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
         Dep { name: "ingest" }
     ]

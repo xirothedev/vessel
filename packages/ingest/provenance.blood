@@ -1,0 +1,42 @@
+namespace ingest
+
+pub struct Provenance {
+    pub source_kind: str
+    pub locator: str
+    pub commit: str
+    pub content_hash: str
+    pub extractor_version: u64
+    pub chunker_version: u64
+}
+
+pub fn Provenance.new(source_kind: str, locator: str, content_hash: str) -> Provenance {
+    Provenance {
+        source_kind: source_kind.clone(),
+        locator: locator.clone(),
+        commit: "",
+        content_hash: content_hash.clone(),
+        extractor_version: core.EXTRACTOR_VERSION,
+        chunker_version: core.CHUNKER_VERSION,
+    }
+}
+
+pub fn Provenance.with_commit(p: Provenance, commit: str) -> Provenance {
+    Provenance {
+        source_kind: p.source_kind.clone(),
+        locator: p.locator.clone(),
+        commit: commit.clone(),
+        content_hash: p.content_hash.clone(),
+        extractor_version: p.extractor_version,
+        chunker_version: p.chunker_version,
+    }
+}
+
+pub fn provenance_label(p: Provenance) -> str {
+    "${p.source_kind}:${p.locator}@${p.commit}"
+}
+
+test "provenance carries versions" {
+    let p = Provenance.new("git", "https://repo", "abc")
+    assert p.extractor_version == core.EXTRACTOR_VERSION
+    assert p.chunker_version == core.CHUNKER_VERSION
+}

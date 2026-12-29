@@ -1,0 +1,154 @@
+namespace vessel_worker
+
+/// Result of one worker tick.
+@derive(Eq)
+pub struct TickResult {
+    pub claimed: bool
+    pub job_id: i64
+    pub state: str
+}
+
+pub struct WorkerConfig {
+    pub model_revision: str
+    pub lease_seconds: u64
+    pub max_ticks: u64
+    pub idle_backoff_ms: u64
+    pub per_job_cpu: u64
+    pub per_job_memory: u64
+    pub per_job_io: u64
+    pub per_job_connections: u64
+}
+
+pub fn WorkerConfig.default() -> WorkerConfig {
+    WorkerConfig { model_revision: "default", lease_seconds: 30, max_ticks: 100, idle_backoff_ms: 0, per_job_cpu: 1, per_job_memory: 67108864, per_job_io: 1, per_job_connections: 1 }
+}
+
+priv fn model_rev(cfg: WorkerConfig) -> str {
+    if cfg.model_revision.is_empty() { "default" } else { cfg.model_revision.clone() }
+}
+
+priv fn job_failed_state(retryable: bool, attempt: u64, budget: u64) -> str {
+    if retryable && attempt < budget { "queued" } else { "failed" }
+}
+
+priv fn execute_claimed(scope: core.TenantScope, job: store.JobRow, owner: str, lease_seconds: u64, now: u64, model_revision: str) -> TickResult needs { store.Store } fails { store.StoreError } {
+    let hb = store.Store.heartbeat_job(scope, job.id, owner, lease_seconds, now)?
+    match hb {
+        store.Heartbeat.Cancelled => return TickResult { claimed: true, job_id: job.id, state: "cancelled" }
+        store.Heartbeat.LeaseLost => return TickResult { claimed: true, job_id: job.id, state: "lease_lost" }
+        store.Heartbeat.Extended => {}
+    }
+    let r = try { execute_ingest_job(scope, job, model_revision)? }
+    match r {
+        .Ok(_) => {
+            let finished = store.Store.finish_job(scope, job.id, owner, .None, false, now + 1)?
+            TickResult { claimed: true, job_id: job.id, state: finished }
+        }
+        .Err(_) => {
+            let finished = store.Store.finish_job(scope, job.id, owner, .Some("ingest_error"), true, now + 1)?
+            TickResult { claimed: true, job_id: job.id, state: finished }
+        }
+    }
+}
+
+/// Claim and process one ingestion job from the persistent store queue.
+fn drain_once(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64) -> TickResult needs { store.Store } fails { store.StoreError } {
+    drain_once_cfg(scope, owner, lease_seconds, now, "default")?
+}
+
+pub fn drain_once_cfg(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64, model_revision: str) -> TickResult needs { store.Store } fails { store.StoreError } {
+    let claimed = store.Store.claim_job(scope, owner, lease_seconds, now)?
+    match claimed {
+        .None => TickResult { claimed: false, job_id: 0, state: "idle" }
+        .Some(job) => execute_claimed(scope, job, owner, lease_seconds, now, model_revision)?
+    }
+}
+
+priv fn fail_once(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64, err: str, retryable: bool) -> TickResult needs { store.Store } fails { store.StoreError } {
+    let claimed = store.Store.claim_job(scope, owner, lease_seconds, now)?
+    match claimed {
+        .None => TickResult { claimed: false, job_id: 0, state: "idle" }
+        .Some(job) => {
+            let finished = store.Store.finish_job(scope, job.id, owner, .Some(err.clone()), retryable, now + 1)?
+            TickResult { claimed: true, job_id: job.id, state: finished }
+        }
+    }
+}
+
+priv fn fake_embedding(hash: str) -> Vec<f64> {
+    let v: Vec<f64> = []
+    let bytes = std.bytes.of_str(hash)
+    let i: u64 = 0
+    while i < 8 {
+        let b = if i < bytes.len() { bytes[i].to_u64() } else { 0 }
+        v.push((b.to_f64() / 255.0) * 2.0 - 1.0)
+        i += 1
+    }
+    v
+}
+
+priv fn process_pending(scope: core.TenantScope, p: store.PendingEmbedding, provider: str) -> bool needs { store.Store } fails { store.StoreError } {
+    let _ = store.Store.put_embedding(scope, store.EmbeddingInput { chunk_id: p.chunk_id, provider: provider.clone(), model: "fake", revision: p.model_revision.clone(), vector: fake_embedding(p.content_hash) })?
+    true
+}
+
+/// Drain pending embeddings for a model revision. Returns number processed.
+pub fn drain_embedding_pending(scope: core.TenantScope, model_revision: str, limit: u64) -> u64 needs { store.Store } fails { store.StoreError } {
+    let pending = store.Store.pending_embeddings(scope, model_revision, limit)?
+    let n: u64 = 0
+    for p in pending {
+        let ok = try { process_pending(scope, p, "fake")? }
+        match ok {
+            .Ok(_) => { n += 1 }
+            .Err(_) => {}
+        }
+    }
+    n
+}
+
+pub fn admission_for_one(budget: ResourceBudget, cpu: u64, mem: u64, io: u64, conn: u64) -> bool {
+    resource_admission(0, cpu, mem, io, conn, budget)
+}
+
+/// Budgeted runtime drain loop. Claims jobs under resource admission and drains embedding pending.
+fn run(scope: core.TenantScope, owner: str, budget: ResourceBudget, max_ticks: u64, now: u64) -> u64 needs { store.Store } fails { store.StoreError } {
+    run_with_config(scope, owner, budget, WorkerConfig { max_ticks, ..WorkerConfig.default() }, now)?
+}
+
+fn run_with_config(scope: core.TenantScope, owner: str, budget: ResourceBudget, cfg: WorkerConfig, now: u64) -> u64 needs { store.Store } fails { store.StoreError } {
+    let ticks: u64 = 0
+    let processed: u64 = 0
+    let mr = model_rev(cfg)
+    while ticks < cfg.max_ticks {
+        ticks += 1
+        if !admission_for_one(budget, cfg.per_job_cpu, cfg.per_job_memory, cfg.per_job_io, cfg.per_job_connections) { break }
+        let r = drain_once_cfg(scope, owner, cfg.lease_seconds, now + ticks, mr)?
+        if r.claimed { processed += 1 }
+        let _ = drain_embedding_pending(scope, mr, 10)?
+        if !r.claimed { break }
+    }
+    processed
+}
+
+/// Daemon loop: runs until max_idle_rounds of no work (0 means run once). No HTTP.
+pub fn daemon_loop(scope: core.TenantScope, owner: str, budget: ResourceBudget, cfg: WorkerConfig, now: u64, max_idle_rounds: u64) -> u64 needs { store.Store } fails { store.StoreError } {
+    let rounds: u64 = 0
+    let idle: u64 = 0
+    let processed: u64 = 0
+    let mr = model_rev(cfg)
+    while true {
+        rounds += 1
+        if !admission_for_one(budget, cfg.per_job_cpu, cfg.per_job_memory, cfg.per_job_io, cfg.per_job_connections) { break }
+        let r = drain_once_cfg(scope, owner, cfg.lease_seconds, now + rounds, mr)?
+        if r.claimed {
+            processed += 1
+            idle = 0
+            let _ = drain_embedding_pending(scope, mr, 10)?
+        } else {
+            idle += 1
+            let _ = drain_embedding_pending(scope, mr, 10)?
+            if max_idle_rounds == 0 || idle >= max_idle_rounds { break }
+        }
+    }
+    processed
+}

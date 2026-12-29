@@ -89,6 +89,13 @@ pub fn sqlite_migrations() -> Vec<Migration> {
         if n == 1 {
             stmts.push("INSERT INTO tenants (tenant_key, display_name, status) VALUES ('local', 'Local owner', 'active')")
         }
+        if n == 7 {
+            stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN source_kind TEXT NOT NULL DEFAULT ''")
+            stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN source_locator TEXT NOT NULL DEFAULT ''")
+            stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN profile TEXT NOT NULL DEFAULT ''")
+            stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN version TEXT NOT NULL DEFAULT ''")
+            stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN payload_json TEXT NOT NULL DEFAULT ''")
+        }
         out.push(Migration { version: n, name: names[n - 1].clone(), statements: stmts })
     }
     out

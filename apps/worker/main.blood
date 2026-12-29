@@ -1,8 +1,68 @@
 namespace vessel_worker
 
-/// Vessel worker entrypoint.
-pub fn main() {}
+pub fn main() needs { std.sys.Host } fails { store.StoreError } {
+    // Worker entrypoint: no public HTTP listener. Real drain loop runs under Store.
+    provide { store.FtsSeam } {
+        let _ = worker_has_public_http_listener()
+        let _ = health()
+        let b = ResourceBudget.self_host_default()
+        let _ = max_concurrency(b, 1)
+        let _ = admission_allowed(0, b)
+        let _ = backpressure_reason(0, b)
+        let _ = backpressure_reason_full(0, 0, 0, 0, 0, b)
+        let _ = resource_admission(0, 0, 0, 0, 0, b)
+        let tenants: Vec<FairShare> = []
+        let _ = fair_share_slot(tenants)
+        let _ = pause_allowed(QueueControl.Running)
+        let _ = resume_allowed(QueueControl.Paused)
+        let _ = QueueControl.Running.label()
+        let _ = readiness(true, true)
+        let _ = liveness()
+        let _ = readiness_detail(Readiness { db_ok: true, queue_ok: true, worker_ok: true })
+        let _ = embedding_pending_depth(0)
+        let m = Metrics { queue_depth: 0, active_jobs: 0, embedding_pending: 0, circuit_open: false }
+        let _ = metrics_prometheus(m)
+        let _ = log_json(1, "info", "worker_start", 0, "running", "ok")
+        let bm25: Vec<str> = ["a"]
+        let vecs: Vec<str> = ["b"]
+        let _ = search.fuse_or_fallback(bm25, vecs, search.FusionOptions { embedding_available: false, model_revision_ok: true })
 
-test "worker entrypoint loads" {
-    assert true
+        let cfg = store.SqliteConfig { path: "vessel.db", read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let cfg = WorkerConfig { model_revision: "default", ..WorkerConfig.default() }
+            let _ = drain_once(core.TenantScope.LocalOwner, "worker-1", 30, 0)?
+            let _ = run(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), 1, 0)?
+            let _ = run_with_config(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), cfg, 0)?
+            let _ = daemon_loop(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), cfg, 0, 5)?
+        }
+    }
+}
+
+pub fn worker_has_public_http_listener() -> bool {
+    false
+}
+
+pub fn health() -> str {
+    "ok"
+}
+
+priv fn readiness(db_ok: bool, queue_ok: bool) -> bool {
+    db_ok && queue_ok
+}
+
+test "worker has no public http listener" {
+    assert !worker_has_public_http_listener()
+    assert health() == "ok"
+    assert readiness(true, true)
+    assert !readiness(true, false)
+    assert readiness_detail(Readiness { db_ok: true, queue_ok: true, worker_ok: true })
+    assert !readiness_detail(Readiness { db_ok: true, queue_ok: false, worker_ok: true })
+}
+
+test "fusion reachable from worker" {
+    let bm25: Vec<str> = ["a"]
+    let vecs: Vec<str> = ["b"]
+    let out = search.fuse_or_fallback(bm25, vecs, search.FusionOptions { embedding_available: true, model_revision_ok: true })
+    assert search.contains_str(out, "a")
 }

@@ -103,8 +103,12 @@ pub layer Store.Pg(move cfg: PgConfig): Store needs { PgHost } {
     fn heartbeat_job(scope: core.TenantScope, id: i64, owner: str, lease_seconds: u64, now: u64) -> Heartbeat fails { StoreError } { pg_heartbeat_job(cfg, scope, id, owner, lease_seconds, now)? }
     fn finish_job(scope: core.TenantScope, id: i64, owner: str, error: Option<str>, retryable: bool, now: u64) -> str fails { StoreError } { pg_finish_job(cfg, scope, id, owner, error, retryable, now)? }
     fn cancel_job(scope: core.TenantScope, id: i64, reason: str) -> str fails { StoreError } { pg_cancel_job(cfg, scope, id, reason)? }
+    fn supersede_job(scope: core.TenantScope, id: i64, reason: str) -> str fails { StoreError } { pg_supersede_job(cfg, scope, id, reason)? }
+    fn bulk_cancel_jobs(scope: core.TenantScope, ids: Vec<i64>, reason: str, actor: str) -> BulkCancelResult fails { StoreError } { pg_bulk_cancel_jobs(cfg, scope, ids, reason, actor)? }
     fn get_job(scope: core.TenantScope, id: i64) -> Option<JobRow> fails { StoreError } { pg_get_job(cfg, scope, id)? }
     fn job_attempts(scope: core.TenantScope, id: i64) -> Vec<JobAttempt> fails { StoreError } { pg_job_attempts(cfg, scope, id)? }
+    fn record_audit_event(scope: core.TenantScope, input: AuditInput) -> i64 fails { StoreError } { pg_record_audit_event(cfg, scope, input)? }
+    fn list_audit_events(scope: core.TenantScope, target_kind: str, target_id: str) -> Vec<AuditEventRow> fails { StoreError } { pg_list_audit_events(cfg, scope, target_kind, target_id)? }
 
     fn put_credential(scope: core.TenantScope, input: CredentialInput) -> i64 fails { StoreError } { pg_put_credential(cfg, scope, input)? }
 
