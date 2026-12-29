@@ -1,0 +1,80 @@
+namespace ingest
+
+@derive(Copy, Eq)
+pub enum JobState {
+    Queued
+    Running
+    Completed
+    Partial
+    Failed
+    Cancelled
+    Superseded
+}
+
+pub fn JobState.label(s: JobState) -> str {
+    match s {
+        JobState.Queued => "queued"
+        JobState.Running => "running"
+        JobState.Completed => "completed"
+        JobState.Partial => "partial"
+        JobState.Failed => "failed"
+        JobState.Cancelled => "cancelled"
+        JobState.Superseded => "superseded"
+    }
+}
+
+pub fn parse_job_state(s: str) -> Option<JobState> {
+    if s == "queued" { return .Some(JobState.Queued) }
+    if s == "running" { return .Some(JobState.Running) }
+    if s == "completed" { return .Some(JobState.Completed) }
+    if s == "partial" { return .Some(JobState.Partial) }
+    if s == "failed" { return .Some(JobState.Failed) }
+    if s == "cancelled" { return .Some(JobState.Cancelled) }
+    if s == "superseded" { return .Some(JobState.Superseded) }
+    .None
+}
+
+pub fn is_terminal(s: JobState) -> bool {
+    match s {
+        JobState.Completed => true
+        JobState.Partial => true
+        JobState.Failed => true
+        JobState.Cancelled => true
+        JobState.Superseded => true
+        _ => false
+    }
+}
+
+@derive(Copy)
+pub struct JobEstimate {
+    pub pages: u64
+    pub depth: u64
+    pub profile: CrawlProfile
+    pub credits: u64
+}
+
+pub fn estimate_job(profile: CrawlProfile, pages: u64) -> JobEstimate {
+    JobEstimate { pages, depth: profile.max_depth(), profile, credits: pages }
+}
+
+pub fn retry_of(original_job_id: i64, new_job_id: i64) -> str {
+    "${original_job_id}->${new_job_id}"
+}
+
+pub fn partial_reason(profile_stop: bool, failed_pages: u64) -> str {
+    if profile_stop { "profile_early_stop" } else if failed_pages > 0 { "partial_failure" } else { "completed" }
+}
+
+test "job state parse" {
+    assert parse_job_state("completed").is_some()
+    assert parse_job_state("nope").is_none()
+    assert is_terminal(JobState.Cancelled)
+    assert !is_terminal(JobState.Running)
+}
+
+test "estimate job" {
+    let e = estimate_job(CrawlProfile.Default, 100)
+    assert e.pages == 100
+    assert e.depth == 2
+    assert e.credits == 100
+}

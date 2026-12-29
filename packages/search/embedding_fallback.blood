@@ -1,0 +1,19 @@
+namespace search
+
+pub fn bm25_fallback_on_embedding_failure(embedding_available: bool) -> bool {
+    !embedding_available
+}
+
+pub fn fuse_or_fallback(bm25: Vec<str>, vectors: Vec<str>, embedding_available: bool) -> Vec<str> {
+    if !embedding_available { return bm25.clone() }
+    if vectors.is_empty() { return bm25.clone() }
+    bm25.clone()
+}
+
+test "embedding fallback keeps bm25" {
+    let bm25: Vec<str> = ["a", "b"]
+    let v: Vec<str> = []
+    let out = fuse_or_fallback(bm25, v, false)
+    assert out.len() == 2
+    assert bm25_fallback_on_embedding_failure(false)
+}

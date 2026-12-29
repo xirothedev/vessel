@@ -1,0 +1,66 @@
+namespace ingest
+
+@derive(Copy, Eq)
+pub enum CrawlProfile {
+    Quick
+    Default
+    Deep
+}
+
+pub fn CrawlProfile.label(p: CrawlProfile) -> str {
+    match p {
+        CrawlProfile.Quick => "quick"
+        CrawlProfile.Default => "default"
+        CrawlProfile.Deep => "deep"
+    }
+}
+
+pub fn parse_crawl_profile(s: str) -> Option<CrawlProfile> {
+    if s == "quick" { return .Some(CrawlProfile.Quick) }
+    if s == "default" { return .Some(CrawlProfile.Default) }
+    if s == "deep" { return .Some(CrawlProfile.Deep) }
+    .None
+}
+
+pub fn CrawlProfile.max_pages(p: CrawlProfile) -> u64 {
+    match p {
+        CrawlProfile.Quick => 10
+        CrawlProfile.Default => 100
+        CrawlProfile.Deep => 500
+    }
+}
+
+pub fn CrawlProfile.max_depth(p: CrawlProfile) -> u64 {
+    match p {
+        CrawlProfile.Quick => 1
+        CrawlProfile.Default => 2
+        CrawlProfile.Deep => 4
+    }
+}
+
+pub const HARD_CAP_PAGES: u64 = 500
+
+pub fn validate_page_cap(pages: u64, operator_override: bool) -> bool fails { IngestError } {
+    if pages > HARD_CAP_PAGES && !operator_override {
+        fail IngestError.InvalidProfile { detail: "page cap exceeds hard cap without operator override" }
+    }
+    if pages == 0 {
+        fail IngestError.InvalidProfile { detail: "page cap must be positive" }
+    }
+    true
+}
+
+pub fn default_profile() -> CrawlProfile { CrawlProfile.Default }
+
+test "crawl profile defaults" {
+    assert CrawlProfile.Default.max_pages() == 100
+    assert CrawlProfile.Default.max_depth() == 2
+    assert CrawlProfile.Quick.max_pages() == 10
+    assert CrawlProfile.Deep.max_pages() == 500
+}
+
+test "hard cap enforcement" {
+    assert (try validate_page_cap(100, false)).is_ok()
+    assert (try validate_page_cap(600, false)).is_err()
+    assert (try validate_page_cap(600, true)).is_ok()
+}

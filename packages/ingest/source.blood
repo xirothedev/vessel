@@ -1,0 +1,125 @@
+namespace ingest
+
+/// Stable error kinds for ingestion source handling.
+@derive(Eq)
+pub enum IngestError {
+    UnsupportedSource { kind: str }
+    InvalidLocator { detail: str }
+    DisallowedPath { path: str }
+    MissingAllowedRoot { path: str }
+    InvalidProfile { detail: str }
+    QueueFull { retry_after_seconds: u64 }
+    ResourceLimit { detail: str }
+    RateLimited { retry_after_seconds: u64 }
+}
+
+pub fn IngestError.code(e: IngestError) -> str {
+    match e {
+        IngestError.UnsupportedSource { .. } => "unsupported_source"
+        IngestError.InvalidLocator { .. } => "invalid_locator"
+        IngestError.DisallowedPath { .. } => "disallowed_path"
+        IngestError.MissingAllowedRoot { .. } => "missing_allowed_root"
+        IngestError.InvalidProfile { .. } => "invalid_profile"
+        IngestError.QueueFull { .. } => "queue_full"
+        IngestError.ResourceLimit { .. } => "resource_limit"
+        IngestError.RateLimited { .. } => "rate_limited"
+    }
+}
+
+pub fn IngestError.message(e: IngestError) -> str {
+    match e {
+        IngestError.UnsupportedSource { kind } => "unsupported source kind: $kind"
+        IngestError.InvalidLocator { detail } => "invalid source locator: $detail"
+        IngestError.DisallowedPath { path } => "path is outside configured allowed roots: $path"
+        IngestError.MissingAllowedRoot { path } => "no allowed root contains path: $path"
+        IngestError.InvalidProfile { detail } => "invalid crawl profile: $detail"
+        IngestError.QueueFull { retry_after_seconds } => "queue is full; retry after $retry_after_seconds seconds"
+        IngestError.ResourceLimit { detail } => "resource limit reached: $detail"
+        IngestError.RateLimited { retry_after_seconds } => "rate limited; retry after $retry_after_seconds seconds"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SourceKind {
+    Registry
+    DocsSite
+    Git
+    OpenApi
+    LocalDir
+}
+
+pub fn SourceKind.label(k: SourceKind) -> str {
+    match k {
+        SourceKind.Registry => "registry"
+        SourceKind.DocsSite => "docs_site"
+        SourceKind.Git => "git"
+        SourceKind.OpenApi => "openapi"
+        SourceKind.LocalDir => "local_dir"
+    }
+}
+
+pub fn parse_source_kind(s: str) -> Option<SourceKind> {
+    if s == "registry" { return .Some(SourceKind.Registry) }
+    if s == "docs_site" { return .Some(SourceKind.DocsSite) }
+    if s == "git" { return .Some(SourceKind.Git) }
+    if s == "openapi" { return .Some(SourceKind.OpenApi) }
+    if s == "local_dir" { return .Some(SourceKind.LocalDir) }
+    .None
+}
+
+pub fn source_kinds() -> Vec<str> {
+    ["registry", "docs_site", "git", "openapi", "local_dir"]
+}
+
+pub fn is_supported_source_kind(s: str) -> bool {
+    parse_source_kind(s).is_some()
+}
+
+pub struct Source {
+    pub kind: SourceKind
+    pub locator: str
+    pub canonical: str
+    pub provenance: str
+}
+
+pub fn Source.new(kind: SourceKind, locator: str) -> Source {
+    Source { kind, locator: locator.clone(), canonical: locator.clone(), provenance: "" }
+}
+
+pub fn validate_source(kind: SourceKind, locator: str, allowed_roots: Vec<str>) -> bool fails { IngestError } {
+    if locator.is_empty() { fail IngestError.InvalidLocator { detail: "locator must not be empty" } }
+    if kind == SourceKind.LocalDir {
+        validate_local_path(locator, allowed_roots)?
+    }
+    true
+}
+
+pub fn is_allowed_root(path: str, allowed_roots: Vec<str>) -> bool {
+    for root in allowed_roots {
+        if path == root || path.starts_with("${root}/") { return true }
+    }
+    false
+}
+
+pub fn validate_local_path(path: str, allowed_roots: Vec<str>) -> bool fails { IngestError } {
+    if allowed_roots.is_empty() { fail IngestError.MissingAllowedRoot { path: path.clone() } }
+    if !is_allowed_root(path, allowed_roots) { fail IngestError.DisallowedPath { path: path.clone() } }
+    true
+}
+
+test "source kinds parse" {
+    assert parse_source_kind("git").is_some()
+    assert parse_source_kind("nope").is_none()
+    assert source_kinds().len() == 5
+    assert is_supported_source_kind("local_dir")
+}
+
+test "local paths fail closed" {
+    let roots: Vec<str> = ["/allowed"]
+    assert is_allowed_root("/allowed/x", roots)
+    assert !is_allowed_root("/etc/passwd", roots)
+    let r = try validate_local_path("/etc/passwd", roots)
+    assert r.is_err()
+    let r2 = try validate_local_path("/allowed/file", roots)
+    assert r2.is_ok()
+}

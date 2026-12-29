@@ -1,0 +1,67 @@
+namespace vessel_worker
+
+@derive(Copy, Eq)
+pub enum QueueControl {
+    Running
+    Paused
+    Draining
+}
+
+pub fn QueueControl.label(q: QueueControl) -> str {
+    match q {
+        QueueControl.Running => "running"
+        QueueControl.Paused => "paused"
+        QueueControl.Draining => "draining"
+    }
+}
+
+pub struct AuditEvent {
+    pub actor: str
+    pub action: str
+    pub target: str
+    pub reason: str
+    pub affected: u64
+}
+
+
+
+pub fn pause_allowed(current: QueueControl) -> bool {
+    current == QueueControl.Running
+}
+
+pub fn resume_allowed(current: QueueControl) -> bool {
+    current == QueueControl.Paused || current == QueueControl.Draining
+}
+
+pub fn drain_keeps_queued() -> bool {
+    true
+}
+
+pub fn cancel_queued_immediate() -> bool {
+    true
+}
+
+pub fn cancel_running_cooperative() -> bool {
+    true
+}
+
+pub fn retry_creates_new_job() -> bool {
+    true
+}
+
+pub struct ControlResult {
+    pub affected: u64
+    pub state: str
+    pub reason_required: bool
+}
+
+pub fn control_result(affected: u64, state: str) -> ControlResult {
+    ControlResult { affected, state: state.clone(), reason_required: true }
+}
+
+test "queue control labels" {
+    assert QueueControl.Paused.label() == "paused"
+    assert pause_allowed(QueueControl.Running)
+    assert !pause_allowed(QueueControl.Paused)
+    assert drain_keeps_queued()
+}

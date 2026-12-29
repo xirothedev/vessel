@@ -1,0 +1,92 @@
+namespace vessel_worker
+
+@derive(Copy, Eq)
+pub enum PriorityClass {
+    UserOperator
+    ScheduledRefresh
+    BulkBackground
+}
+
+pub fn PriorityClass.rank(p: PriorityClass) -> i64 {
+    match p {
+        PriorityClass.UserOperator => 0
+        PriorityClass.ScheduledRefresh => 1
+        PriorityClass.BulkBackground => 2
+    }
+}
+
+@derive(Copy)
+pub struct ResourceBudget {
+    pub cpu_quota: u64
+    pub memory_bytes: u64
+    pub io_concurrency: u64
+    pub db_connections: u64
+    pub queue_capacity: u64
+}
+
+pub fn ResourceBudget.self_host_default() -> ResourceBudget {
+    ResourceBudget { cpu_quota: 1, memory_bytes: 536870912, io_concurrency: 4, db_connections: 1, queue_capacity: 1000 }
+}
+
+pub fn ResourceBudget.hosted_default() -> ResourceBudget {
+    ResourceBudget { cpu_quota: 4, memory_bytes: 4294967296, io_concurrency: 16, db_connections: 5, queue_capacity: 10000 }
+}
+
+pub fn max_concurrency(budget: ResourceBudget, per_job_cpu: u64) -> u64 {
+    if per_job_cpu == 0 { return budget.cpu_quota }
+    let c = budget.cpu_quota / per_job_cpu
+    if c == 0 { 1 } else { c }
+}
+
+pub fn admission_allowed(queue_depth: u64, budget: ResourceBudget) -> bool {
+    queue_depth < budget.queue_capacity
+}
+
+pub fn backpressure_reason(queue_depth: u64, budget: ResourceBudget) -> str {
+    if queue_depth >= budget.queue_capacity { "queue_full" } else { "admitted" }
+}
+
+pub struct FairShare {
+    pub tenant: str
+    pub weight: u64
+    pub active: u64
+    pub queued: u64
+}
+
+pub fn fair_share_slot(tenants: Vec<FairShare>) -> str {
+    let best = ""
+    let best_score: i64 = -1
+    for t in tenants {
+        let score = t.weight.to_i64() - t.active.to_i64()
+        if score > best_score {
+            best_score = score
+            best = t.tenant.clone()
+        }
+    }
+    best
+}
+
+pub fn aging_priority(base: i64, wait_seconds: u64) -> i64 {
+    base - (wait_seconds.to_i64() / 10)
+}
+
+test "max concurrency derives from budget" {
+    let b = ResourceBudget.self_host_default()
+    assert max_concurrency(b, 1) == 1
+    assert max_concurrency(b, 0) == 1
+}
+
+test "backpressure at capacity" {
+    let b = ResourceBudget.self_host_default()
+    assert admission_allowed(10, b)
+    assert !admission_allowed(1000, b)
+    assert backpressure_reason(1000, b) == "queue_full"
+}
+
+test "fair share picks highest weight" {
+    let tenants: Vec<FairShare> = [
+        FairShare { tenant: "a", weight: 1, active: 0, queued: 5 },
+        FairShare { tenant: "b", weight: 3, active: 0, queued: 5 },
+    ]
+    assert fair_share_slot(tenants) == "b"
+}

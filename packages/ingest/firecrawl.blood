@@ -1,0 +1,56 @@
+namespace ingest
+
+pub struct FirecrawlConfig {
+    pub base_url: str
+    pub timeout_seconds: u64
+    pub wall_clock_seconds: u64
+    pub max_concurrency: u64
+    pub respect_robots: bool
+}
+
+pub fn FirecrawlConfig.default() -> FirecrawlConfig {
+    FirecrawlConfig {
+        base_url: "http://127.0.0.1:3006",
+        timeout_seconds: 30,
+        wall_clock_seconds: 300,
+        max_concurrency: 1,
+        respect_robots: true,
+    }
+}
+
+pub struct CrawlRequest {
+    pub url: str
+    pub profile: CrawlProfile
+    pub include_paths: Vec<str>
+    pub exclude_paths: Vec<str>
+    pub ignore_query_parameters: bool
+    pub only_main_content: bool
+}
+
+pub fn CrawlRequest.for_profile(url: str, profile: CrawlProfile) -> CrawlRequest {
+    CrawlRequest {
+        url: url.clone(),
+        profile,
+        include_paths: [],
+        exclude_paths: ["auth", "search", "admin", "blog", "pricing", "login"],
+        ignore_query_parameters: true,
+        only_main_content: true,
+    }
+}
+
+pub fn crawl_page_cap(profile: CrawlProfile) -> u64 {
+    profile.max_pages()
+}
+
+pub fn firecrawl_sidecar_required() -> bool {
+    true
+}
+
+test "firecrawl defaults" {
+    let c = FirecrawlConfig.default()
+    assert c.max_concurrency == 1
+    assert c.respect_robots
+    let r = CrawlRequest.for_profile("https://docs.example.com", CrawlProfile.Default)
+    assert r.ignore_query_parameters
+    assert r.only_main_content
+}

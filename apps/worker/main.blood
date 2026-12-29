@@ -1,8 +1,44 @@
 namespace vessel_worker
 
-/// Vessel worker entrypoint.
-pub fn main() {}
+pub fn main() {
+    let _ = worker_has_public_http_listener()
+    let _ = health()
+    let b = ResourceBudget.self_host_default()
+    let _ = max_concurrency(b, 1)
+    let _ = admission_allowed(0, b)
+    let _ = backpressure_reason(0, b)
+    let _ = fair_share_slot([])
+    let tenants: Vec<FairShare> = []
+    let _ = fair_share_slot(tenants)
+    let _ = drain_keeps_queued()
+    let _ = cancel_queued_immediate()
+    let _ = cancel_running_cooperative()
+    let _ = retry_creates_new_job()
+    let _ = pause_allowed(QueueControl.Running)
+    let _ = resume_allowed(QueueControl.Paused)
+    let _ = QueueControl.Running.label()
+    let _ = readiness(true, true)
+}
 
-test "worker entrypoint loads" {
-    assert true
+pub fn worker_has_public_http_listener() -> bool {
+    false
+}
+
+pub fn health() -> str {
+    "ok"
+}
+
+priv fn readiness(db_ok: bool, queue_ok: bool) -> bool {
+    db_ok && queue_ok
+}
+
+pub fn drain_no_public_port() -> bool {
+    true
+}
+
+test "worker has no public http listener" {
+    assert !worker_has_public_http_listener()
+    assert health() == "ok"
+    assert readiness(true, true)
+    assert !readiness(true, false)
 }

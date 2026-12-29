@@ -1,0 +1,79 @@
+namespace ingest
+
+@derive(Copy, Eq)
+pub enum CircuitState {
+    Closed
+    Open
+    HalfOpen
+}
+
+@derive(Copy)
+pub struct CircuitBreaker {
+    pub failures: u64
+    pub threshold: u64
+    pub cooldown_seconds: u64
+    pub opened_at: u64
+    pub state: CircuitState
+}
+
+pub fn CircuitBreaker.new(threshold: u64, cooldown_seconds: u64) -> CircuitBreaker {
+    CircuitBreaker { failures: 0, threshold, cooldown_seconds, opened_at: 0, state: CircuitState.Closed }
+}
+
+pub fn CircuitBreaker.record_failure(cb: CircuitBreaker, now: u64) -> CircuitBreaker {
+    let failures = cb.failures + 1
+    if failures >= cb.threshold {
+        CircuitBreaker { failures, threshold: cb.threshold, cooldown_seconds: cb.cooldown_seconds, opened_at: now, state: CircuitState.Open }
+    } else {
+        CircuitBreaker { failures, threshold: cb.threshold, cooldown_seconds: cb.cooldown_seconds, opened_at: cb.opened_at, state: cb.state }
+    }
+}
+
+pub fn CircuitBreaker.record_success(cb: CircuitBreaker) -> CircuitBreaker {
+    CircuitBreaker { failures: 0, threshold: cb.threshold, cooldown_seconds: cb.cooldown_seconds, opened_at: 0, state: CircuitState.Closed }
+}
+
+pub fn CircuitBreaker.state_at(cb: CircuitBreaker, now: u64) -> CircuitState {
+    if cb.state == CircuitState.Open && now >= cb.opened_at + cb.cooldown_seconds {
+        CircuitState.HalfOpen
+    } else {
+        cb.state
+    }
+}
+
+pub fn embedding_enabled(config_enabled: bool, circuit: CircuitBreaker, now: u64) -> bool {
+    config_enabled && CircuitBreaker.state_at(circuit, now) != CircuitState.Open
+}
+
+pub fn bm25_fallback() -> bool {
+    true
+}
+
+pub struct PendingEmbedding {
+    pub chunk_id: i64
+    pub content_hash: str
+    pub model_revision: str
+    pub attempts: u64
+    pub last_error: str
+}
+
+pub fn pending_coalesce_key(content_hash: str, model_revision: str) -> str {
+    "${content_hash}|${model_revision}"
+}
+
+test "circuit breaker opens after threshold" {
+    let cb = CircuitBreaker.new(5, 60)
+    let c = cb
+    for _ in 0..5 { c = CircuitBreaker.record_failure(c, 100) }
+    assert CircuitBreaker.state_at(c, 100) == CircuitState.Open
+    assert !embedding_enabled(true, c, 100)
+    assert embedding_enabled(true, c, 200)
+}
+
+test "success resets breaker" {
+    let cb = CircuitBreaker.new(2, 10)
+    let c = CircuitBreaker.record_failure(CircuitBreaker.record_failure(cb, 1), 2)
+    let c2 = CircuitBreaker.record_success(c)
+    assert c2.failures == 0
+    assert CircuitBreaker.state_at(c2, 2) == CircuitState.Closed
+}

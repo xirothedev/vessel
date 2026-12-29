@@ -1,0 +1,51 @@
+namespace ingest
+
+pub fn canonicalize_url(url: str) -> str {
+    let out = url.trim().clone()
+    if out.ends_with("/") && out.len() > 1 { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+pub fn url_dedupe_key(url: str) -> str {
+    canonicalize_url(url)
+}
+
+pub fn coalescing_key(scope: str, library_id: i64, locator: str, version: str, profile: str) -> str {
+    "${scope}|${library_id}|${locator}|${version}|${profile}"
+}
+
+pub fn content_equivalent(a_hash: str, b_hash: str) -> bool {
+    a_hash == b_hash
+}
+
+pub fn openapi_spec_hash(spec: str) -> str {
+    content_hash(spec)
+}
+
+pub fn openapi_fingerprint(method: str, path: str, operation_id: str) -> str {
+    content_hash("${method.upper()} ${path} ${operation_id}")
+}
+
+pub fn dedupe_content_hashes(hashes: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in hashes {
+        if !out.contains(h.clone()) { out.push(h.clone()) }
+    }
+    out
+}
+
+test "url canonicalization" {
+    assert canonicalize_url("https://example.com/docs/") == "https://example.com/docs"
+    assert url_dedupe_key("https://example.com/docs/") == "https://example.com/docs"
+}
+
+test "coalescing key includes scope" {
+    let k1 = coalescing_key("public", 1, "https://x", "1.0", "default")
+    let k2 = coalescing_key("t:a", 1, "https://x", "1.0", "default")
+    assert k1 != k2
+}
+
+test "openapi fingerprint stable" {
+    assert openapi_fingerprint("get", "/users", "listUsers") == openapi_fingerprint("get", "/users", "listUsers")
+    assert openapi_fingerprint("get", "/users", "a") != openapi_fingerprint("get", "/users", "b")
+}
