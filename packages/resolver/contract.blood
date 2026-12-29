@@ -27,11 +27,14 @@ pub struct PlanPreviewRequest {
 }
 
 /// Resolve a composition request with bounded inline inputs and stable errors.
+/// Alias/registry canonical resolution is a follow-up when AliasView is wired through
+/// the request contract (deferred with #30 transport wiring); names are canonicalized
+/// deterministically by ecosystem/package today.
 pub fn resolve_composition_request(req: CompositionRequest) -> CompositionResult fails { core.CoreError } {
     if req.workspace_path.is_some() {
         check_workspace_path(req.workspace_path.clone().unwrap_or(""), req.hosted, req.allowed_roots.clone())?
     }
-    resolve_composition(req.requested.clone(), req.manifests.clone(), req.lockfiles.clone(), [], [], [])?
+    resolve_composition(req.requested, req.manifests, req.lockfiles, [], [], [])?
 }
 
 /// Build a read-only plan-upgrade preview from a request (always applyAvailable:false).

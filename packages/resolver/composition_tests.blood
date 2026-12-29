@@ -251,3 +251,9 @@ test "bun/yarn/pnpm lockfiles do not crash" {
     // best-effort; no crash
     assert v.len() >= 0
 }
+
+test "alias resolution follow up canonicalization" {
+    // Full AliasView/registry wiring deferred to #30; canonicalization is deterministic today.
+    assert canonical_id_for("npm", "react") == "/npm/react"
+    assert canonical_id_for("bun", "@scope/pkg") == "/bun/@scope/pkg"
+}

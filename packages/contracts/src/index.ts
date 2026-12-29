@@ -1,5 +1,6 @@
 export const PLAN_SCHEMA_VERSION = 1 as const;
 export const PLAN_SCHEMA_ID = "vessel.plan/v1" as const;
+export const PLAN_PREVIEW_APPLY_AVAILABLE = false as const;
 export const MAX_INLINE_FILE_BYTES = 262144;
 export const MAX_INLINE_FILES = 64;
 export const MAX_INLINE_TOKENS = 100000;
