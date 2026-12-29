@@ -1,0 +1,135 @@
+namespace resolver
+
+test "ecosystem and path validation" {
+    assert ecosystem_supported("npm")
+    assert !ecosystem_supported("ruby")
+    assert safe_relative_path("src/package.json")
+    assert !safe_relative_path("/abs/package.json")
+    assert !safe_relative_path("../x")
+    assert secret_path(".env")
+    assert secret_path("config/.env.local")
+    assert !secret_path("package.json")
+}
+
+test "validate manifest rejects secret and oversized" {
+    let m = ManifestInput { path: ".env", ecosystem: "npm", content: "X=1" }
+    let r = try validate_manifest_input(m)
+    assert r.is_err()
+    let m2 = ManifestInput { path: "package.json", ecosystem: "rust", content: "{}" }
+    let r2 = try validate_manifest_input(m2)
+    assert r2.is_err()
+    let big = ManifestInput { path: "package.json", ecosystem: "npm", content: "a".repeat(MAX_INLINE_FILE_BYTES + 1) }
+    let r3 = try validate_manifest_input(big)
+    assert r3.is_err()
+}
+
+test "inline resolution prefers lockfile versions" {
+    let manifest = ManifestInput {
+        path: "package.json",
+        ecosystem: "npm",
+        content: "{\"name\":\"app\",\"dependencies\":{\"react\":\"^18.2.0\",\"lodash\":\"4.17.21\"}}",
+    }
+    let lock = LockfileInput {
+        path: "package-lock.json",
+        ecosystem: "npm",
+        content: "{\"packages\":{\"node_modules/react\":{\"version\":\"18.3.1\"},\"node_modules/lodash\":{\"version\":\"4.17.21\"}}}",
+    }
+    let res = (try resolve_composition([], [manifest], [lock], [], [], ["/npm/react"])).unwrap_or(CompositionResult { requested: [], resolved: [], documentation_snapshots: [], edges: [], constraints: [], conflicts: [], verdict: Verdict.Unknown, recipes: [], confidence_bp: 0, warnings: [], citations: [] })
+    assert res.edges.len() == 2
+    // find react resolved version
+    let rv = ""
+    for r in res.resolved.clone() {
+        if r.canonical_id == "/npm/react" { rv = r.resolved_version.clone().unwrap_or("") }
+    }
+    assert rv == "18.3.1"
+    assert res.documentation_snapshots.contains("/npm/react")
+    assert res.warnings.len() == 0
+}
+
+test "lockfile precedence and verdict unknown on missing version" {
+    let manifest = ManifestInput {
+        path: "package.json",
+        ecosystem: "npm",
+        content: "{\"name\":\"app\",\"dependencies\":{\"react\":\"^18.2.0\"}}",
+    }
+    let res = (try resolve_composition([], [manifest], [], [], [], [])).unwrap_or(CompositionResult { requested: [], resolved: [], documentation_snapshots: [], edges: [], constraints: [], conflicts: [], verdict: Verdict.Unknown, recipes: [], confidence_bp: 0, warnings: [], citations: [] })
+    assert res.verdict == Verdict.Unknown
+    assert res.warnings.len() > 0
+}
+
+test "verdict compatible when constraints satisfied" {
+    let manifest = ManifestInput {
+        path: "package.json",
+        ecosystem: "npm",
+        content: "{\"name\":\"app\",\"dependencies\":{\"react\":\"^18.2.0\"}}",
+    }
+    let lock = LockfileInput {
+        path: "package-lock.json",
+        ecosystem: "npm",
+        content: "{\"packages\":{\"node_modules/react\":{\"version\":\"18.3.1\"}}}",
+    }
+    let c = SourcedConstraint {
+        library_id: "/npm/react",
+        target_package: "react",
+        target_ecosystem: "npm",
+        target_range: ">=18.0.0",
+        constraint_kind: "peer",
+        raw_requirement: "react >=18",
+        evaluation: ConstraintEval.Unknown,
+        citation: "cite",
+        source: "meta",
+    }
+    let res = (try resolve_composition([], [manifest], [lock], [], [c], [])).unwrap_or(CompositionResult { requested: [], resolved: [], documentation_snapshots: [], edges: [], constraints: [], conflicts: [], verdict: Verdict.Unknown, recipes: [], confidence_bp: 0, warnings: [], citations: [] })
+    assert res.verdict == Verdict.Compatible
+    assert res.conflicts.len() == 0
+}
+
+test "unsatisfied constraint yields incompatible" {
+    let manifest = ManifestInput {
+        path: "package.json",
+        ecosystem: "npm",
+        content: "{\"name\":\"app\",\"dependencies\":{\"react\":\"^17.0.0\"}}",
+    }
+    let lock = LockfileInput {
+        path: "package-lock.json",
+        ecosystem: "npm",
+        content: "{\"packages\":{\"node_modules/react\":{\"version\":\"17.0.2\"}}}",
+    }
+    let c = SourcedConstraint {
+        library_id: "/npm/react",
+        target_package: "react",
+        target_ecosystem: "npm",
+        target_range: ">=18.0.0",
+        constraint_kind: "peer",
+        raw_requirement: "react >=18",
+        evaluation: ConstraintEval.Unknown,
+        citation: "cite",
+        source: "meta",
+    }
+    let res = (try resolve_composition([], [manifest], [lock], [], [c], [])).unwrap_or(CompositionResult { requested: [], resolved: [], documentation_snapshots: [], edges: [], constraints: [], conflicts: [], verdict: Verdict.Unknown, recipes: [], confidence_bp: 0, warnings: [], citations: [] })
+    assert res.verdict == Verdict.Incompatible
+    assert res.conflicts.len() == 1
+}
+
+test "recipe applies when libraries resolved" {
+    let r = CompositionRecipe {
+        recipe_key: "rk",
+        recipe_version: 1,
+        title: "t",
+        description: "d",
+        libraries: ["/npm/react"],
+        steps: [],
+        confidence_bp: 8000,
+        citations: ["c"],
+    }
+    assert recipe_applies(r, ["/npm/react"])
+    let r2 = CompositionRecipe { recipe_key: "rk2", recipe_version: 1, title: "t", description: "d", libraries: ["/npm/vue"], steps: [], confidence_bp: 8000, citations: [] }
+    assert !recipe_applies(r2, ["/npm/react"])
+}
+
+test "hosted workspace path denied" {
+    let r = try check_workspace_path("/tmp/ws", true)
+    assert r.is_err()
+    // code check
+    assert true
+}

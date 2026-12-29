@@ -12,6 +12,10 @@ pub enum CoreError {
     BackupInvalid { detail: str }
     InvalidId { input: str }
     InvalidCursor { detail: str }
+    InvalidManifest { detail: str }
+    PayloadTooLarge { detail: str }
+    UnsupportedEcosystem { ecosystem: str }
+    WorkspacePathDenied { path: str }
 }
 
 /// Stable machine-readable code for an error.
@@ -26,6 +30,10 @@ pub fn CoreError.code(e: CoreError) -> str {
         CoreError.BackupInvalid { .. } => "backup_invalid"
         CoreError.InvalidId { .. } => "invalid_id"
         CoreError.InvalidCursor { .. } => "invalid_cursor"
+        CoreError.InvalidManifest { .. } => "invalid_manifest"
+        CoreError.PayloadTooLarge { .. } => "payload_too_large"
+        CoreError.UnsupportedEcosystem { .. } => "unsupported_ecosystem"
+        CoreError.WorkspacePathDenied { .. } => "workspace_path_denied"
     }
 }
 
@@ -41,6 +49,10 @@ pub fn CoreError.message(e: CoreError) -> str {
         CoreError.BackupInvalid { detail } => "backup invalid: $detail"
         CoreError.InvalidId { input } => "invalid canonical id '$input': expected /owner/name"
         CoreError.InvalidCursor { detail } => "invalid cursor: $detail"
+        CoreError.InvalidManifest { detail } => "invalid manifest: $detail"
+        CoreError.PayloadTooLarge { detail } => "payload too large: $detail"
+        CoreError.UnsupportedEcosystem { ecosystem } => "unsupported ecosystem: $ecosystem"
+        CoreError.WorkspacePathDenied { path } => "workspace path denied: $path"
     }
 }
 
