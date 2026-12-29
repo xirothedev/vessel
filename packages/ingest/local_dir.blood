@@ -1,0 +1,58 @@
+namespace ingest
+
+/// Read local directory/file contents under allowed roots. Returns deterministic docs.
+pub fn read_local_dir(locator: str, allowed_roots: Vec<str>) -> Vec<LocalDoc> needs { std.sys.Fs } fails { IngestError } {
+    validate_local_path(locator, allowed_roots)?
+    let canon = normalize_path(locator)
+    let out: Vec<LocalDoc> = []
+    let as_file_r = try { std.sys.Fs.read_text(canon)? } catch { _ => "" }
+    let as_file = as_file_r
+    if !as_file.is_empty() {
+        out.push(LocalDoc { path: path_title(canon), title: path_title(canon), content: as_file })
+        return out
+    }
+    // try as directory listing
+    let entries_r = try { std.sys.Fs.list(canon)? } catch { _ => [] }
+    let names: Vec<str> = []
+    for e in entries_r {
+        let name = e.name.clone()
+        if name == "." || name == ".." { continue }
+        names.push(name)
+    }
+    names.sort()
+    for name in names {
+        let full = join_path(canon, name)
+        let norm = normalize_path(full)
+        if !is_allowed_root(norm, allowed_roots) { fail IngestError.DisallowedPath { path: norm.clone() } }
+        let txt = try { std.sys.Fs.read_text(norm)? } catch { _ => "" }
+        if !txt.is_empty() && is_doc_file(norm) {
+            out.push(LocalDoc { path: name.clone(), title: name.clone(), content: txt })
+        }
+    }
+    out
+}
+
+@derive(Eq)
+pub struct LocalDoc {
+    pub path: str
+    pub title: str
+    pub content: str
+}
+
+priv fn is_doc_file(path: str) -> bool {
+    path.ends_with(".md") || path.ends_with(".txt") || path.ends_with(".mdx") || path.ends_with(".rst") || path.ends_with(".yaml") || path.ends_with(".yml") || path.ends_with(".json")
+}
+
+priv fn join_path(root: str, name: str) -> str {
+    if root.ends_with("/") { let s = root.clone(); s.push(name); return s }
+    let s = root.clone()
+    s.push("/")
+    s.push(name)
+    s
+}
+
+priv fn path_title(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() == 0 { return "doc" }
+    parts[parts.len() - 1].clone()
+}

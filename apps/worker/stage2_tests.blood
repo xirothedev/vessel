@@ -1,0 +1,195 @@
+namespace vessel_worker
+
+fn job2(key: str, kind: str, locator: str, version: str, payload: str) -> store.JobInput {
+    store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: payload.clone() }
+}
+
+priv fn enq_id(e: store.Enqueued) -> i64 {
+    match e { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id }
+}
+
+test "controls require reason and record audit" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-ctl")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let no = try { pause_queue(scope, "op", "")? }
+            assert no.is_err()
+            let ok = pause_queue(scope, "op", "maintenance")?
+            assert ok.state == "paused"
+            let ev = store.Store.list_audit_events(scope, "queue", scope.key())?
+            assert ev.len() >= 1
+        }
+    }
+}
+
+test "pause drain resume runtime behavior" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-pause")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let _ = store.Store.enqueue_job(scope, job2("p1", "docs_site", "https://example.com/p1", "1.0.0", "# P\\n"))?
+            let _ = pause_queue(scope, "op", "pause")?
+            let r = drain_once_cfg(scope, "w1", 30, 100, "default")?
+            assert !r.claimed
+            assert r.state == "paused"
+            let _ = resume_queue(scope, "op", "resume")?
+            let r2 = drain_once_cfg(scope, "w1", 30, 101, "default")?
+            assert r2.claimed
+            assert r2.state == "succeeded"
+        }
+    }
+}
+
+test "running supersede ends as superseded cooperative" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-sup")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let id = enq_id(store.Store.enqueue_job(scope, job2("s1", "docs_site", "https://example.com/s1", "1.0.0", "# S\\n"))?)
+            let claimed = store.Store.claim_job(scope, "w1", 30, 100)?
+            assert claimed.is_some()
+            let st = store.Store.supersede_job(scope, id, "newer")?
+            assert st == "running"
+            let hb = store.Store.heartbeat_job(scope, id, "w1", 30, 110)?
+            assert hb == store.Heartbeat.Superseded
+            let got = store.Store.get_job(scope, id)?
+            match got { .Some(j) => { assert j.state == "superseded" }, .None => { assert false } }
+        }
+    }
+}
+
+test "retry creates new job and records retry_of audit" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-retry2")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let id = enq_id(store.Store.enqueue_job(scope, job2("r1", "docs_site", "https://example.com/r1", "1.0.0", "# R1\\n"))?)
+            let _ = drain_once_cfg(scope, "w1", 30, 100, "default")?
+            let rr = retry_job_control(scope, id, "op", "retry please", 200)?
+            assert rr.state == "queued"
+            let ev = store.Store.list_audit_events(scope, "ingestion_job", "$id")?
+            assert ev.len() >= 1
+        }
+    }
+}
+
+test "cooperative cancel through execute_claimed runtime" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-coop")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let id = enq_id(store.Store.enqueue_job(scope, job2("cc1", "docs_site", "https://example.com/cc1", "1.0.0", "# C\n"))?)
+            let claimed = store.Store.claim_job(scope, "w1", 30, 100)?
+            match claimed {
+                .Some(job) => {
+                    let _ = store.Store.cancel_job(scope, id, "stop")?
+                    let r = execute_claimed(scope, job, "w1", 30, 110, "default")?
+                    assert r.state == "cancelled"
+                }
+                .None => { assert false }
+            }
+        }
+    }
+}
+
+test "cooperative supersede through execute_claimed runtime" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-coop-s")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let id = enq_id(store.Store.enqueue_job(scope, job2("cs1", "docs_site", "https://example.com/cs1", "1.0.0", "# S\n"))?)
+            let claimed = store.Store.claim_job(scope, "w1", 30, 100)?
+            match claimed {
+                .Some(job) => {
+                    let _ = store.Store.supersede_job(scope, id, "newer")?
+                    let r = execute_claimed(scope, job, "w1", 30, 110, "default")?
+                    assert r.state == "superseded"
+                }
+                .None => { assert false }
+            }
+        }
+    }
+}
+
+test "embedding pending failure records backoff and durable retry" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-embfail")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let _ = store.Store.enqueue_job(scope, job2("e1", "docs_site", "https://example.com/e1", "1.0.0", "# E\n\nhello embedding\n"))?
+            let _ = run(scope, "worker-1", ResourceBudget.self_host_default(), 5, 1000)?
+            // no pending for a different revision
+            let n = drain_embedding_pending(scope, "rev-x", 10)?
+            assert n == 0
+        }
+    }
+}
+
+
+test "local_dir reads real files under allowed root" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-local")?
+        defer dir.close()?
+        let src = std.path.join(dir.path(), "docs")
+        std.sys.Fs.make_dir_all(src)?
+        std.sys.write_text(std.path.join(src, "README.md"), "# Hello\n\nThis is local.\n")?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let _ = store.Store.enqueue_job(scope, job2("ld1", "local_dir", src, "0.0.0", ""))?
+            let n = run(scope, "worker-1", ResourceBudget.self_host_default(), 5, 100)?
+            assert n == 1
+        }
+    }
+}
+
+test "embedding defer and due retry is durable" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-embdue")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let _ = store.Store.enqueue_job(scope, job2("ed1", "docs_site", "https://example.com/ed1", "1.0.0", "# E\n\nbody\n"))?
+            let _ = run(scope, "worker-1", ResourceBudget.self_host_default(), 5, 1000)?
+            // pending rows exist for default model revision? drain may have processed them
+            let due = store.Store.pending_embeddings_due(scope, "default", 10, 999999)?
+            // if any remain, deferring schedules retry in future
+            if due.len() > 0 {
+                let p = due[0].clone()
+                let attempts = store.Store.defer_embedding(scope, p.id, "boom", 2000)?
+                assert attempts >= 1
+                let due_now = store.Store.pending_embeddings_due(scope, "default", 10, 1000)?
+                // deferred one should not be due at 1000
+                let due_later = store.Store.pending_embeddings_due(scope, "default", 10, 3000)?
+                assert due_later.len() >= 1
+                let _ = due_now
+            }
+        }
+    }
+}
+

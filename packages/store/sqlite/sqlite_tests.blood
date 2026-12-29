@@ -38,12 +38,12 @@ test "sqlite rejects a database written by a newer binary" {
         {
             let db = bsqlite.Database.open_rw(path)?
             defer bsqlite.Database.close(move db)
-            let _ = db.exec("INSERT INTO schema_migrations (version, name, checksum) VALUES (8, 'future', 'x')")?
+            let _ = db.exec("INSERT INTO schema_migrations (version, name, checksum) VALUES (9, 'future', 'x')")?
         }
         let again = SqliteConfig { path: path.clone(), read_only: false }
         provide { Store.Sqlite(move again) } {
-            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 8, supported: 7 })
-            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 8, supported: 7 })
+            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 9, supported: 8 })
+            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 9, supported: 8 })
         }
     }
 }

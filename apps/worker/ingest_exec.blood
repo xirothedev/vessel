@@ -121,7 +121,7 @@ fn enqueue_chunk_embeddings(scope: core.TenantScope, snapshot_id: i64, model_rev
     n
 }
 
-pub fn execute_ingest_job(scope: core.TenantScope, job: store.JobRow, model_revision: str) -> IngestResult needs { store.Store } fails { store.StoreError } {
+pub fn execute_ingest_job(scope: core.TenantScope, job: store.JobRow, model_revision: str) -> IngestResult needs { store.Store, std.sys.Fs } fails { store.StoreError } {
     let kind = if job.source_kind.is_empty() { "local_dir" } else { job.source_kind.clone() }
     let locator = job.source_locator.clone()
     let profile = default_profile(job.profile)
@@ -133,7 +133,7 @@ pub fn execute_ingest_job(scope: core.TenantScope, job: store.JobRow, model_revi
         .Ok(_) => {}
         .Err(_) => { fail store.StoreError.Conflict { detail: "invalid source" } }
     }
-    let docs = parse_docs(job.payload_json, kind)
+    let docs = docs_for_job(kind, locator, roots, job.payload_json)
     let canonical = canonical_for(locator, kind)
     let lib = ensure_library(scope, canonical)?
     let src = store.Store.put_source(scope, store.SourceInput { library_id: .Some(lib), kind: kind.clone(), raw_locator: locator.clone(), canonical_locator: ingest.canonicalize_url(locator) })?
@@ -144,6 +144,21 @@ pub fn execute_ingest_job(scope: core.TenantScope, job: store.JobRow, model_revi
     let result = commit_and_activate(scope, lib, ver, kind, docs)?
     let _ = enqueue_chunk_embeddings(scope, result.snapshot_id, model_revision)?
     result
+}
+
+priv fn docs_for_job(kind: str, locator: str, roots: Vec<str>, payload: str) -> Vec<store.DocInput> needs { std.sys.Fs } {
+    if kind == "local_dir" {
+        let files = try { ingest.read_local_dir(locator, roots)? } catch { e => { let _ = ingest.IngestError.code(e); [] } }
+        if files.len() > 0 {
+            let out: Vec<store.DocInput> = []
+            for f in files {
+                let b = f.content.clone()
+                out.push(store.DocInput { url_or_path: f.path.clone(), title: f.title.clone(), language: "en", page_kind: "guide", content: b.clone(), chunks: ingest.chunk_markdown(b) })
+            }
+            return out
+        }
+    }
+    parse_docs(payload, kind)
 }
 
 test "parse_docs single payload" {

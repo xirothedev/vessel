@@ -1,0 +1,27 @@
+namespace store
+
+/// Read queue control state for scope (default: running).
+pub fn sq_get_queue_control(cfg: SqliteConfig, scope: core.TenantScope) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT state FROM queue_control_state WHERE scope_key = ?1 LIMIT 1", [vt(scope.key())])?
+    if rs.len() == 0 { "running" } else { cell_str(rs, 0, 0) }
+}
+
+/// Set queue control state for scope and record audit metadata.
+pub fn sq_set_queue_control(cfg: SqliteConfig, scope: core.TenantScope, state: str, actor: str, reason: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let key = scope.key()
+    let existing = sq_query(mut db, "SELECT id FROM queue_control_state WHERE scope_key = ?1 LIMIT 1", [vt(key)])?
+    let p = scope_params(scope)
+    if existing.len() == 0 {
+        for v in [vt(state.clone()), vt(reason.clone()), vt(actor.clone())] { p.push(v.clone()) }
+        let _ = sq_run(mut db, "INSERT INTO queue_control_state (tenant_id, visibility, scope_key, state, reason, actor, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, CURRENT_TIMESTAMP)", p)?
+    } else {
+        let _ = sq_run(mut db, "UPDATE queue_control_state SET state = ?2, reason = ?3, actor = ?4, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1", [vt(key), vt(state.clone()), vt(reason.clone()), vt(actor.clone())])?
+    }
+    sq_exec(mut db, "COMMIT")?
+    state.clone()
+}

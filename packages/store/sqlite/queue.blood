@@ -57,6 +57,7 @@ pub fn sq_claim_job(cfg: SqliteConfig, scope: core.TenantScope, owner: str, leas
     sq_exec(mut db, "BEGIN IMMEDIATE")?
     let _ = sq_run(mut db, "UPDATE ingestion_job_attempts SET outcome = 'lease_expired', finished_at = ?2 WHERE scope_key = ?1 AND outcome = 'running' AND job_id IN (SELECT id FROM ingestion_jobs WHERE scope_key = ?1 AND state = 'running' AND lease_expires_at < ?2)", [vt(key), vt(at)])?
     let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'cancelled', lease_owner = NULL, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1 AND state = 'running' AND control_state = 'cancel_requested' AND lease_expires_at < ?2", [vt(key), vt(at)])?
+    let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'superseded', lease_owner = NULL, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1 AND state = 'running' AND control_state = 'supersede_requested' AND lease_expires_at < ?2", [vt(key), vt(at)])?
     let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'failed', lease_owner = NULL, error = 'lease expired with the attempt budget spent', updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1 AND state = 'running' AND lease_expires_at < ?2 AND attempt >= attempt_budget", [vt(key), vt(at)])?
     let rs = sq_query(mut db, "SELECT id FROM ingestion_jobs WHERE scope_key = ?1 AND control_state = 'active' AND (state = 'queued' OR (state = 'running' AND lease_expires_at < ?2)) ORDER BY priority DESC, id LIMIT 1", [vt(key), vt(at)])?
     if rs.len() == 0 {
@@ -97,6 +98,12 @@ pub fn sq_heartbeat_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, own
         close_attempt(mut db, job, "cancelled", .None, now)?
         sq_exec(mut db, "COMMIT")?
         return Heartbeat.Cancelled
+    }
+    if job.control_state == "supersede_requested" {
+        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'superseded', lease_owner = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id)])?
+        close_attempt(mut db, job, "superseded", .None, now)?
+        sq_exec(mut db, "COMMIT")?
+        return Heartbeat.Superseded
     }
     let _ = sq_run(mut db, "UPDATE ingestion_jobs SET lease_expires_at = ?2, heartbeat_at = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(pad_time(now + lease_s)), vt(pad_time(now))])?
     sq_exec(mut db, "COMMIT")?
@@ -158,7 +165,7 @@ pub fn sq_supersede_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, rea
     if job.state == "queued" {
         let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'superseded', control_state = 'superseded', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
     } else if job.state == "running" {
-        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET control_state = 'cancel_requested', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
+        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET control_state = 'supersede_requested', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
     }
     sq_exec(mut db, "COMMIT")?
     state

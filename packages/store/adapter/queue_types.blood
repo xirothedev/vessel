@@ -66,6 +66,8 @@ pub enum Heartbeat {
     Extended
     /// Cancellation was requested: stop work. The job is now cancelled.
     Cancelled
+    /// Supersede was requested: stop work. The job is now superseded.
+    Superseded
     /// The lease expired or another worker owns the job.
     LeaseLost
 }

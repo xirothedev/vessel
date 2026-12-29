@@ -43,13 +43,29 @@ Verified by unit/contract tests:
 
 No live provider accounts or secrets used. Firecrawl/embedding are contract/config boundaries with deterministic fakes. No apply/codemod/source-mutation path exists.
 
-## Measured run (2026-12-29, Stage 1 runtime)
+## Measured run (2026-12-29, Stage 2 runtime)
 
 - Environment: Linux xiroserver 7.0.0-56-generic #56~24.04.1-Ubuntu SMP x86_64, bun 1.5.0, blood 0.0.23 (#304e45c1).
-- `blood test` (full workspace): `ok listed=0 picked=157 executed=31 passed=157 failed=0 skipped=0 refused=0 cached=126`.
-- `bun run check`: turbo 4 successful (4 cached), blood check ok.
-- `bun run test`: turbo 2 successful (2 cached), blood tests pass.
-- `bun run lint`: bun lint clean; blood lint warnings only (unwired public test APIs in worker).
-- `scripts/test-pg.sh`: pass (throwaway Postgres/Redis; contract + parity + worker PG drain path).
-- Backpressure/resource unit tests: admission/backpressure/concurrency/fair-share tests pass in `apps/worker/scheduler.blood`; worker run() stops on zero-budget admission (test proves backpressure stops admission).
-- Runtime drain evidence: real queue->ingest->snapshot->activate path executes for all five source kinds (registry/docs_site/git/openapi/local_dir) with deterministic payload fixtures; stale-lease reclaim + retry semantics pass; embedding pending drain processes pending rows with model revision; daemon_loop stops on idle; Postgres runtime drain path passes under test-pg.sh.
+- blood check: ok.
+- blood test: pass (ok listed=0 picked=166 executed=40 passed=166 failed=0 skipped=0 refused=0 cached=126).
+- bun fmt --check . --log-level warn: pass.
+- git diff --check: pass.
+- bun run check: pass.
+- bun run test: pass.
+- bun run lint: blood lint advice only (needless_clone/unused_needs/unmarked_copy); bun lint clean.
+- scripts/test-pg.sh: pass (ok listed=0 picked=166 executed=40 passed=166 failed=0 skipped=0 refused=0 cached=126).
+
+### Stage 2 behavior evidence
+
+- Supersede terminal semantics: running job supersede sets supersede_requested; heartbeat/claim-expiry close as terminal superseded (SQLite/PG).
+- Controls: pause/resume/drain persisted in store queue_control_state (migration 0008, additive). Drain path checks control state before claiming.
+- Control APIs: pause/resume/drain/cancel/bulk-cancel/supersede/retry require non-empty reason and record audit events; bulk cancel returns affected counts.
+- Embedding: drain uses pending_embeddings_due + circuit breaker with durable defer/backoff (next_retry/attempts). Fake deterministic embedding provider; model revision configurable.
+- local_dir: reads real files/directories under allowed roots (normalize+root checks); deterministic sorted names; falls back to payload when no readable docs found.
+- Firecrawl: contract/config retains external sidecar base URL, timeout/wall-clock/concurrency/robots; no live network in tests.
+
+### Gaps / follow-ups
+
+- Full live Firecrawl HTTP crawl execution and richer local_dir symlink-escape proof remain limited.
+- PG runtime drain/control tests exercised through test-pg.sh suites, not a dedicated long-running worker process benchmark.
+- Metrics HTTP endpoint remains absent by design (worker has no public listener).

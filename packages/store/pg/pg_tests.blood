@@ -57,7 +57,7 @@ test "postgres migrations apply one at a time and a failed one leaves the last g
             broken[2].statements.push("SELECT * FROM no_such_table")
             assert (try Store.migrate(broken)) is .Err(StoreError.Backend { .. })
             assert Store.applied()?.len() == 2
-            assert Store.migrate(known)?.applied == 5
+            assert Store.migrate(known)?.applied == 6
             let moved = known.clone()
             moved[0].statements.push("SELECT 1")
             assert (try Store.migrate(moved)) is .Err(StoreError.ChecksumMismatch { .. })
@@ -72,10 +72,10 @@ test "postgres rejects a database written by a newer binary and unreachable serv
         provide { Store.Pg(move f.cfg.clone()) } { let _ = Store.migrate(Store.migrations())? }
         let c = pg_open(f.cfg.migrate_url, f.cfg.schema)?
         defer pg_close(move c)
-        let _ = pg_run(mut c, "INSERT INTO schema_migrations (version, name, checksum) VALUES (8, 'future', 'x')", [])?
+        let _ = pg_run(mut c, "INSERT INTO schema_migrations (version, name, checksum) VALUES (9, 'future', 'x')", [])?
         provide { Store.Pg(move f.cfg.clone()) } {
-            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 8, supported: 7 })
-            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 8, supported: 7 })
+            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 9, supported: 8 })
+            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 9, supported: 8 })
         }
         let dead = PgConfig { url: "postgresql://nobody@127.0.0.1:1/none?sslmode=disable", migrate_url: "", app_role: "", schema: "" }
         provide { Store.Pg(move dead) } {
