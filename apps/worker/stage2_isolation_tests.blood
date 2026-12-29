@@ -1,29 +1,49 @@
 namespace vessel_worker
 
-fn job3(key: str, kind: str, locator: str, version: str, payload: str) -> store.JobInput {
+fn job_iso(key: str, kind: str, locator: str, version: str, payload: str) -> store.JobInput {
     store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: payload.clone(), retry_of: .None }
 }
+fn enq_iso(e: store.Enqueued) -> i64 { match e { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id } }
 
-test "tenant isolation for control audit and embedding due" {
+test "tenant isolation for control audit embedding and jobs with actual rows" {
     provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-iso")?
+        let dir = std.r#test.TempDir.with_prefix("vessel-iso2")?
         defer dir.close()?
         let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
         provide { store.Store.Sqlite(move cfg) } {
             let _ = store.Store.migrate(store.Store.migrations())?
             let a = core.TenantScope.Public
             let b = core.TenantScope.LocalOwner
+
+            let aid = enq_iso(store.Store.enqueue_job(a, job_iso("ia", "docs_site", "https://a.example.com", "1.0.0", "# A\nalpha secret\n"))?)
+            let bid = enq_iso(store.Store.enqueue_job(b, job_iso("ib", "docs_site", "https://b.example.com", "1.0.0", "# B\nbeta secret\n"))?)
+            let _ = run(a, "wa", ResourceBudget.self_host_default(), 5, 100)?
+            let _ = run(b, "wb", ResourceBudget.self_host_default(), 5, 110)?
+
+            let ach = store.Store.search_chunks(store.SearchQuery.open(a, "alpha secret"))?
+            let bch = store.Store.search_chunks(store.SearchQuery.open(b, "beta secret"))?
+            assert ach.len() >= 1
+            assert bch.len() >= 1
+
+            let _ = store.Store.enqueue_embedding(a, ach[0].chunk_id, "rev-iso")?
+            let _ = store.Store.enqueue_embedding(b, bch[0].chunk_id, "rev-iso")?
+            let due_a = store.Store.pending_embeddings_due(a, "rev-iso", 10, 200)?
+            let due_b = store.Store.pending_embeddings_due(b, "rev-iso", 10, 200)?
+            assert due_a.len() >= 1
+            assert due_b.len() >= 1
+            assert due_a[0].chunk_id != due_b[0].chunk_id
+
             let _ = pause_queue(a, "op", "pause a")?
             assert store.Store.get_queue_control(a)? == "paused"
             assert store.Store.get_queue_control(b)? == "running"
-            let ev_a = store.Store.list_audit_events(a, "queue", a.key())?
-            let ev_b = store.Store.list_audit_events(b, "queue", b.key())?
-            assert ev_a.len() >= 1
-            assert ev_b.len() == 0
-            let due_a = store.Store.pending_embeddings_due(a, "default", 10, 5000)?
-            let due_b = store.Store.pending_embeddings_due(b, "default", 10, 5000)?
-            assert due_a.len() == 0
-            assert due_b.len() == 0
+            let _ = resume_queue(a, "op", "resume a")?
+
+            let _ = store.Store.record_audit_event(a, store.AuditInput { actor: "op", action: "probe", target_kind: "queue", target_id: a.key(), reason: "r", metadata_json: "{}" })?
+            assert store.Store.list_audit_events(a, "queue", a.key())?.len() >= 1
+            assert store.Store.list_audit_events(b, "queue", a.key())?.is_empty()
+
+            assert store.Store.get_job(a, bid)?.is_none()
+            assert store.Store.get_job(b, aid)?.is_none()
         }
     }
 }

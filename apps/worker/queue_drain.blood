@@ -17,14 +17,23 @@ pub struct WorkerConfig {
     pub per_job_memory: u64
     pub per_job_io: u64
     pub per_job_connections: u64
+    pub simulate_embedding_failure: bool
+    pub retrieval_query: str
+    pub current_revision: str
+    pub query_vector: Vec<f64>
+    pub breaker_threshold: u64
+    pub breaker_cooldown: u64
 }
 
 pub fn WorkerConfig.default() -> WorkerConfig {
-    WorkerConfig { model_revision: "default", lease_seconds: 30, max_ticks: 100, idle_backoff_ms: 0, per_job_cpu: 1, per_job_memory: 67108864, per_job_io: 1, per_job_connections: 1 }
+    WorkerConfig { model_revision: "default", lease_seconds: 30, max_ticks: 100, idle_backoff_ms: 0, per_job_cpu: 1, per_job_memory: 67108864, per_job_io: 1, per_job_connections: 1, simulate_embedding_failure: false, retrieval_query: "", current_revision: "default", query_vector: [], breaker_threshold: 5, breaker_cooldown: 60 }
 }
 
 priv fn model_rev(cfg: WorkerConfig) -> str {
     if cfg.model_revision.is_empty() { "default" } else { cfg.model_revision.clone() }
+}
+priv fn current_rev(cfg: WorkerConfig) -> str {
+    if cfg.current_revision.is_empty() { model_rev(cfg) } else { cfg.current_revision.clone() }
 }
 
 pub fn execute_claimed(scope: core.TenantScope, job: store.JobRow, owner: str, lease_seconds: u64, now: u64, model_revision: str) -> TickResult needs { store.Store, std.sys.Fs } fails { store.StoreError } {
@@ -108,12 +117,17 @@ pub struct EmbeddingDrainResult {
     pub breaker: ingest.CircuitBreaker
 }
 
-/// Drain pending embeddings with circuit breaker and durable retry/backoff.
+pub struct RetrievalTickResult {
+    pub tick: TickResult
+    pub embed: EmbeddingDrainResult
+    pub fused_ids: Vec<str>
+    pub processed: u64
+}
+
 pub fn drain_embedding_pending_with_breaker(scope: core.TenantScope, model_revision: str, limit: u64, now: u64, breaker: ingest.CircuitBreaker) -> EmbeddingDrainResult needs { store.Store } fails { store.StoreError } {
     drain_embedding_pending_mode(scope, model_revision, limit, now, breaker, false)?
 }
 
-/// Drain pending embeddings with optional simulated provider failure for tests.
 pub fn drain_embedding_pending_mode(scope: core.TenantScope, model_revision: str, limit: u64, now: u64, breaker: ingest.CircuitBreaker, simulate_failure: bool) -> EmbeddingDrainResult needs { store.Store } fails { store.StoreError } {
     let b = breaker
     let processed: u64 = 0
@@ -139,23 +153,56 @@ pub fn drain_embedding_pending_mode(scope: core.TenantScope, model_revision: str
     EmbeddingDrainResult { processed, failed, breaker: b }
 }
 
-/// Drain pending embeddings for a model revision. Returns number processed.
 pub fn drain_embedding_pending(scope: core.TenantScope, model_revision: str, limit: u64) -> u64 needs { store.Store } fails { store.StoreError } {
     let r = drain_embedding_pending_with_breaker(scope, model_revision, limit, 0, ingest.CircuitBreaker.new(5, 60))?
     r.processed
 }
 
-/// Fusion selection for retrieval: BM25 fallback when breaker open/unhealthy or revision stale.
+pub fn pair_key(snapshot_id: i64, chunk_id: i64) -> str {
+    "${snapshot_id * store.PAIR_SHIFT + chunk_id}"
+}
+
+priv fn real_bm25_ids(scope: core.TenantScope, query: str) -> Vec<str> needs { store.Store } fails { store.StoreError } {
+    let q = store.SearchQuery.open(scope, query)
+    let rows = store.Store.search_chunks(q)?
+    let ids: Vec<str> = []
+    for c in rows { ids.push(pair_key(c.snapshot_id, c.chunk_id)) }
+    ids
+}
+
+priv fn real_vector_ids(scope: core.TenantScope, query: str, model_revision: str, vector: Vec<f64>) -> Vec<str> needs { store.Store } fails { store.StoreError } {
+    if vector.is_empty() { return [] }
+    let q = store.SearchQuery.open(scope, query)
+    let rows = store.Store.vector_candidates(q, model_revision, vector, core.LEXICAL_POOL)?
+    let ids: Vec<str> = []
+    for c in rows { ids.push(pair_key(c.snapshot_id, c.chunk_id)) }
+    ids
+}
+
 pub fn retrieval_fusion(bm25: Vec<str>, vectors: Vec<str>, model_revision: str, current_revision: str, breaker: ingest.CircuitBreaker, now: u64) -> Vec<str> {
     let available = ingest.embedding_enabled(true, breaker, now)
     let revision_ok = !model_revision.is_empty() && model_revision == current_revision
     search.fuse_or_fallback(bm25, vectors, search.FusionOptions { embedding_available: available, model_revision_ok: revision_ok })
 }
 
-/// Drain embeddings then return fused retrieval order (integration path for fallback/recovery).
-pub fn drain_then_fuse(scope: core.TenantScope, model_revision: str, current_revision: str, limit: u64, now: u64, breaker: ingest.CircuitBreaker, bm25: Vec<str>, vectors: Vec<str>) -> Vec<str> needs { store.Store } fails { store.StoreError } {
-    let dr = drain_embedding_pending_with_breaker(scope, model_revision, limit, now, breaker)?
-    retrieval_fusion(bm25, vectors, model_revision, current_revision, dr.breaker, now)
+/// Drain embeddings then retrieve real BM25/vector candidates and return fused order.
+pub fn drain_then_fuse(scope: core.TenantScope, model_revision: str, current_revision: str, limit: u64, now: u64, breaker: ingest.CircuitBreaker, query: str, query_vector: Vec<f64>, simulate_failure: bool) -> RetrievalTickResult needs { store.Store } fails { store.StoreError } {
+    retrieve_and_fuse(scope, query, query_vector, model_revision, current_revision, limit, now, breaker, simulate_failure)?
+}
+
+pub fn retrieve_and_fuse(scope: core.TenantScope, query: str, query_vector: Vec<f64>, model_revision: str, current_revision: str, limit: u64, now: u64, breaker: ingest.CircuitBreaker, simulate_failure: bool) -> RetrievalTickResult needs { store.Store } fails { store.StoreError } {
+    let mr = model_revision
+    let dr = drain_embedding_pending_mode(scope, mr, limit, now, breaker, simulate_failure)?
+    let bm25 = real_bm25_ids(scope, query)?
+    let vectors = real_vector_ids(scope, query, mr, query_vector)?
+    let fused = retrieval_fusion(bm25, vectors, mr, current_revision, dr.breaker, now)
+    RetrievalTickResult { tick: TickResult { claimed: false, job_id: 0, state: "retrieval" }, embed: dr, fused_ids: fused, processed: 0 }
+}
+
+pub fn worker_tick(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64, model_revision: str, current_revision: str, breaker: ingest.CircuitBreaker, simulate_failure: bool, query: str, query_vector: Vec<f64>) -> RetrievalTickResult needs { store.Store, std.sys.Fs } fails { store.StoreError } {
+    let tick = drain_once_cfg(scope, owner, lease_seconds, now, model_revision)?
+    let r = drain_then_fuse(scope, model_revision, current_revision, 10, now, breaker, query, query_vector, simulate_failure)?
+    RetrievalTickResult { tick, embed: r.embed, fused_ids: r.fused_ids, processed: 0 }
 }
 
 pub fn admission_for_one(budget: ResourceBudget, cpu: u64, mem: u64, io: u64, conn: u64) -> bool {
@@ -166,44 +213,66 @@ fn run(scope: core.TenantScope, owner: str, budget: ResourceBudget, max_ticks: u
     run_with_config(scope, owner, budget, WorkerConfig { max_ticks, ..WorkerConfig.default() }, now)?
 }
 
-fn run_with_config(scope: core.TenantScope, owner: str, budget: ResourceBudget, cfg: WorkerConfig, now: u64) -> u64 needs { store.Store, std.sys.Fs } fails { store.StoreError } {
+pub fn run_with_config_result(scope: core.TenantScope, owner: str, budget: ResourceBudget, cfg: WorkerConfig, now: u64) -> RetrievalTickResult needs { store.Store, std.sys.Fs } fails { store.StoreError } {
     let ticks: u64 = 0
     let processed: u64 = 0
     let mr = model_rev(cfg)
-    let breaker = ingest.CircuitBreaker.new(5, 60)
+    let cr = current_rev(cfg)
+    let q = cfg.retrieval_query.clone()
+    let qv = cfg.query_vector.clone()
+    let own = owner.clone()
+    let breaker = ingest.CircuitBreaker.new(cfg.breaker_threshold, cfg.breaker_cooldown)
+    let last = RetrievalTickResult { tick: TickResult { claimed: false, job_id: 0, state: "idle" }, embed: EmbeddingDrainResult { processed: 0, failed: 0, breaker }, fused_ids: [], processed: 0 }
     while ticks < cfg.max_ticks {
         ticks += 1
         if !admission_for_one(budget, cfg.per_job_cpu, cfg.per_job_memory, cfg.per_job_io, cfg.per_job_connections) { break }
-        let r = drain_once_cfg(scope, owner, cfg.lease_seconds, now + ticks, mr)?
-        if r.claimed { processed += 1 }
-        let dr = drain_embedding_pending_with_breaker(scope, mr, 10, now + ticks, breaker)?
-        breaker = dr.breaker
-        let _ = retrieval_fusion([], [], mr, mr, breaker, now + ticks)
-        if !r.claimed && dr.processed == 0 && dr.failed == 0 { break }
+        let tr = worker_tick(scope, own, cfg.lease_seconds, now + ticks, mr, cr, breaker, cfg.simulate_embedding_failure, q, qv)?
+        breaker = tr.embed.breaker
+        let claimed = tr.tick.claimed
+        let ep = tr.embed.processed
+        let ef = tr.embed.failed
+        if claimed { processed += 1 }
+        last = RetrievalTickResult { tick: tr.tick, embed: tr.embed, fused_ids: tr.fused_ids.clone(), processed }
+        if !claimed && ep == 0 && ef == 0 { break }
     }
-    processed
+    RetrievalTickResult { tick: TickResult { claimed: processed > 0, job_id: 0, state: last.tick.state.clone() }, embed: last.embed, fused_ids: last.fused_ids, processed }
 }
 
-pub fn daemon_loop(scope: core.TenantScope, owner: str, budget: ResourceBudget, cfg: WorkerConfig, now: u64, max_idle_rounds: u64) -> u64 needs { store.Store, std.sys.Fs } fails { store.StoreError } {
+fn run_with_config(scope: core.TenantScope, owner: str, budget: ResourceBudget, cfg: WorkerConfig, now: u64) -> u64 needs { store.Store, std.sys.Fs } fails { store.StoreError } {
+    run_with_config_result(scope, owner, budget, cfg, now)?.processed
+}
+
+pub fn daemon_loop_result(scope: core.TenantScope, owner: str, budget: ResourceBudget, cfg: WorkerConfig, now: u64, max_idle_rounds: u64) -> RetrievalTickResult needs { store.Store, std.sys.Fs } fails { store.StoreError } {
     let idle: u64 = 0
     let processed: u64 = 0
     let mr = model_rev(cfg)
-    let breaker = ingest.CircuitBreaker.new(5, 60)
+    let cr = current_rev(cfg)
+    let q = cfg.retrieval_query.clone()
+    let qv = cfg.query_vector.clone()
+    let own = owner.clone()
+    let breaker = ingest.CircuitBreaker.new(cfg.breaker_threshold, cfg.breaker_cooldown)
     let rounds: u64 = 0
+    let last = RetrievalTickResult { tick: TickResult { claimed: false, job_id: 0, state: "idle" }, embed: EmbeddingDrainResult { processed: 0, failed: 0, breaker }, fused_ids: [], processed: 0 }
     while true {
         rounds += 1
         if !admission_for_one(budget, cfg.per_job_cpu, cfg.per_job_memory, cfg.per_job_io, cfg.per_job_connections) { break }
-        let r = drain_once_cfg(scope, owner, cfg.lease_seconds, now + rounds, mr)?
-        let dr = drain_embedding_pending_with_breaker(scope, mr, 10, now + rounds, breaker)?
-        breaker = dr.breaker
-        let _ = retrieval_fusion([], [], mr, mr, breaker, now + rounds)
-        if r.claimed {
-            processed += 1
-            idle = 0
-        } else {
-            if dr.processed == 0 && dr.failed == 0 { idle += 1 } else { idle = 0 }
+        let tr = worker_tick(scope, own, cfg.lease_seconds, now + rounds, mr, cr, breaker, cfg.simulate_embedding_failure, q, qv)?
+        breaker = tr.embed.breaker
+        let claimed = tr.tick.claimed
+        let ep = tr.embed.processed
+        let ef = tr.embed.failed
+        if claimed { processed += 1; idle = 0 } else {
+            if ep == 0 && ef == 0 { idle += 1 } else { idle = 0 }
+        }
+        last = RetrievalTickResult { tick: tr.tick, embed: tr.embed, fused_ids: tr.fused_ids.clone(), processed }
+        if !claimed && ep == 0 && ef == 0 {
             if max_idle_rounds == 0 || idle >= max_idle_rounds { break }
         }
     }
-    processed
+    RetrievalTickResult { tick: TickResult { claimed: processed > 0, job_id: processed.to_i64(), state: last.tick.state.clone() }, embed: last.embed, fused_ids: last.fused_ids, processed }
+}
+
+pub fn daemon_loop(scope: core.TenantScope, owner: str, budget: ResourceBudget, cfg: WorkerConfig, now: u64, max_idle_rounds: u64) -> u64 needs { store.Store, std.sys.Fs } fails { store.StoreError } {
+    let r = daemon_loop_result(scope, owner, budget, cfg, now, max_idle_rounds)?
+    r.processed
 }

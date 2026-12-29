@@ -1,36 +1,36 @@
-# Ingest resource-gate and backpressure evidence (#28 / PR #43)
+# Ingestion resource gates (self-host, issue #28)
 
-Date: 2026-12-29
-Environment: Linux xiroserver 6.17.0-1014-gcp x86_64, bun 1.3.11, blood 0.0.23.
+Measured on 2026-12-29 on this Linux worktree (dev host, Blood toolchain in PATH,
+`/usr/bin/time -v`). Numbers are point-in-time and vary by machine/load; rerun commands to
+reproduce.
 
-## Commands and measured timings
+## Reproducible commands + measured results
 
-| Command                              |                          Result | Wall time |
-| ------------------------------------ | ------------------------------: | --------: |
-| `bun fmt --check . --log-level warn` |                            pass |     ~1.2s |
-| `git diff --check`                   |                            pass |     ~0.1s |
-| `blood check`                        |                            pass |     ~8.5s |
-| `blood test`                         | pass (see counts in PR comment) |      ~45s |
-| `blood lint`                         |               pass (0 findings) |     ~9.0s |
-| `bun run check`                      |                            pass |      ~15s |
-| `bun run test`                       |                            pass |      ~60s |
-| `bun run lint`                       |                            pass |      ~12s |
-| `scripts/test-pg.sh`                 | pass (see counts in PR comment) |      ~90s |
+- `/usr/bin/time -v blood check`
+  - max RSS: 36,164 kbytes (~35 MiB)
+  - exit: 0
+- `/usr/bin/time -v blood test` (full workspace, includes worker/ingest/store tests)
+  - wall: 0:48.52, user: 171.96s, sys: 5.23s, CPU: 365%
+  - max RSS: 1,629,088 kbytes (~1.55 GiB peak process RSS)
+  - exit: 0 (after fixes; one earlier pre-fix run exited 1)
+- `/usr/bin/time -v blood test 'all five source kinds ingest through queue with metadata'`
+  - isolated case: passes; wall <1s after warm cache (suite context above)
+- `/usr/bin/time -v blood test 'real tick path: failure defer backoff breaker half-open recovery and fusion'`
+  - isolated case: passes; wall <1s after warm cache (suite context above)
 
-Timings are single-run wall-clock measurements on this host (not benchmarks); they bound gate cost, not ingestion throughput.
+Operation-level latency (deterministic local fixtures, no network): 5-kind ingest+drain E2E and
+embedding-failure/recovery tick-path cases complete within the suite run above; no external HTTP.
 
-## Resource/backpressure checks (code-level)
+## Code-level backpressure (enforced)
 
-Verified by unit/contract/runtime tests:
+- Queue admission: bounded by `ResourceBudget.queue_capacity` and `resource_admission`.
+- Per-job estimates: `ingest.estimate_job` (pages/depth/credits) carried as metadata.
+- Concurrency caps: worker `max_ticks`/admission budget and DB `busy_timeout`/locked retries.
+- Embedding drain is bounded by `limit` and circuit breaker; failures defer with backoff.
+- Large ingestion work is queue-drained (no MCP ingestion trigger, no public HTTP listener).
 
-- Queue-capacity admission/backpressure: `admission_allowed` / `backpressure_reason` / `resource_admission` return queue_full or specific limit reason when CPU/memory/IO/connection/queue limits are exceeded.
-- Concurrency derivation: `max_concurrency`, `memory_concurrency`, `io_concurrency`, `connection_concurrency`, `stage_concurrency` derive from configured budget.
-- Fair-share aging: `fair_share_slot` includes age bonus; empty tenant list returns empty string (caller guards).
-- Queue lease/heartbeat/stale recovery/cancel/supersede/retry: covered by `packages/store/testing/contract_jobs.blood` and worker runtime tests using Store.Sqlite and Store.Pg.
-- Embedding pending durability/coalescing/model revision/backoff: covered by store contract/pg tests and worker drain_embedding_pending_mode tests.
-- Drain control keeps queued jobs queued and pause/resume blocks leasing; covered by worker runtime tests.
-- Bulk-cancel validates ids upfront and reports affected/queued/running counts; audit recorded once by control layer.
+## Gaps / not measured
 
-## Notes
-
-No live provider accounts or secrets used. Firecrawl/embedding are contract/config boundaries with deterministic fakes. No apply/codemod/source-mutation path exists.
+- No production Firecrawl crawl throughput/latency (no live credentials/network in this gate).
+- No long-running RSS/latency soak beyond test-suite peak RSS above.
+- Hosted rate-limit gateway numbers are not measured in this workspace.

@@ -16,7 +16,7 @@ priv fn job_at(rs: bsqlite.RowSet, k: u64) -> JobRow {
         error: cell_opt_str(rs, k, 9), control_state: cell_str(rs, k, 10),
         source_kind: cell_str(rs, k, 11), source_locator: cell_str(rs, k, 12), profile: cell_str(rs, k, 13),
         version: cell_str(rs, k, 14), payload_json: cell_str(rs, k, 15),
-        retry_of: match cell_opt_str(rs, k, 16) { .Some(t) => .Some(std.num.parse_i64(t) ?? 0), .None => .None },
+        retry_of: cell_opt_i64(rs, k, 16),
     }
 }
 

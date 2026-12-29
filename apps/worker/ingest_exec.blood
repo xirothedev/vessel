@@ -20,6 +20,14 @@ priv fn doc_kind_for(source_kind: str) -> str {
     if source_kind == "openapi" { "api" } else if source_kind == "git" { "source_code" } else { "guide" }
 }
 
+priv fn meta_line(payload: str, key: str) -> str {
+    for line in payload.lines() {
+        let t = line.trim()
+        if t.starts_with(key) { return t[key.len()..t.len()].trim().clone() }
+    }
+    ""
+}
+
 priv fn parse_docs(payload: str, source_kind: str) -> Vec<store.DocInput> {
     let docs: Vec<store.DocInput> = []
     let lines = payload.lines()
@@ -138,7 +146,13 @@ pub fn execute_ingest_job(scope: core.TenantScope, job: store.JobRow, model_revi
     let _ = src
     let ver_str = version_or_default(job.version)
     let commit = ingest.extract_git_commit(locator)
-    let ver = store.Store.put_version(scope, store.VersionInput { library_id: lib, raw_version: ver_str.clone(), is_prerelease: false, release_date: .None, release_date_precision: .None, release_date_source: .None, resolved_commit: if commit.is_empty() { .None } else { .Some(commit.clone()) } })?
+    let release_date = meta_line(job.payload_json, "@release_date:")
+    let release_source = meta_line(job.payload_json, "@release_source:")
+    let release_precision = meta_line(job.payload_json, "@release_precision:")
+    let rd: Option<str> = if release_date.is_empty() { .None } else { .Some(release_date.clone()) }
+    let rs: Option<str> = if release_source.is_empty() { if release_date.is_empty() { .None } else { .Some("metadata") } } else { .Some(release_source.clone()) }
+    let rp: Option<str> = if release_precision.is_empty() { if release_date.is_empty() { .None } else { .Some("day") } } else { .Some(release_precision.clone()) }
+    let ver = store.Store.put_version(scope, store.VersionInput { library_id: lib, raw_version: ver_str.clone(), is_prerelease: false, release_date: rd, release_date_precision: rp, release_date_source: rs, resolved_commit: if commit.is_empty() { .None } else { .Some(commit.clone()) } })?
     let result = commit_and_activate(scope, lib, ver, kind, docs)?
     let _ = enqueue_chunk_embeddings(scope, result.snapshot_id, model_revision)?
     result

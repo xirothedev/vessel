@@ -77,6 +77,26 @@ test "bulk cancel control returns counts and records audit" {
     }
 }
 
+pub fn parse_msg_i64(msg: str, prefix: str) -> i64 {
+    let needle = prefix.clone()
+    let i = msg.find(needle) ?? return -1
+    let rest = msg[i + needle.len()..msg.len()].clone()
+    let start: u64 = 0
+    while start < rest.len() {
+        let b = rest.byte(start)
+        if b >= 48 && b <= 57 { break }
+        start += 1
+    }
+    let j = start
+    while j < rest.len() {
+        let b = rest.byte(j)
+        if b < 48 || b > 57 { break }
+        j += 1
+    }
+    if j == start { return -1 }
+    std.num.parse_i64(rest[start..j]) ?? -1
+}
+
 test "retry only failed or partial and links new job" {
     provide { std.sys.Host, store.FtsSeam } {
         let dir = std.r#test.TempDir.with_prefix("vessel-retry2")?
@@ -92,6 +112,23 @@ test "retry only failed or partial and links new job" {
             let _ = store.Store.finish_job(scope, id, "w1", .Some("boom"), false, 101)?
             let rr = retry_job_control(scope, id, "op", "retry please", 200)?
             assert rr.affected == 1
+            let new_id = parse_msg_i64(rr.message, "retry created job")
+            assert new_id > 0
+            let ev = store.Store.list_audit_events(scope, "ingestion_job", "${id}")?
+            let saw_retry = false
+            for e in ev { if e.action == "retry" { saw_retry = true } }
+            assert saw_retry
+            let got = store.Store.get_job(scope, new_id)?
+            match got {
+                .Some(j) => {
+                    assert j.state == "queued"
+                    match j.retry_of {
+                        .Some(ro) => { assert ro == id }
+                        .None => { assert false }
+                    }
+                }
+                .None => { assert false }
+            }
         }
     }
 }
