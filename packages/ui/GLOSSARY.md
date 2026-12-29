@@ -9,3 +9,5 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Shared primitive**: A reusable UI component with variants owned once in the shared UI package.
 - **Theme preference**: The user's Light, System, or Dark choice.
 - **Status indicator**: An icon plus text label combination that communicates state without relying on color alone.
+- **Theme provider**: The per-app component that stores and applies the theme preference.
+- **Icon concept**: A UI meaning, such as search or citation, that maps to one functional icon in the icon registry.

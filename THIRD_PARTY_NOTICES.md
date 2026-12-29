@@ -66,9 +66,10 @@ source:
 4. Update the pinned submodule commit and this file together when bumping a
    reference template.
 
-| Date       | Adapted files/modules                                       | Source (repo + commit/version)                            | License | Notes                                                                       |
-| ---------- | ----------------------------------------------------------- | --------------------------------------------------------- | ------- | --------------------------------------------------------------------------- |
-| 2026-12-28 | Reference templates added as submodules; no copied code yet | `next-shadcn-admin-dashboard@ad671a9`, `fumadocs@b62bc20` | MIT     | Initial pins recorded for #16; update rows when implementation adapts code. |
+| Date       | Adapted files/modules                                          | Source (repo + commit/version)                                                                                   | License | Notes                                                                                                                                                                                                                               |
+| ---------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-28 | Reference templates added as submodules; no copied code yet    | `next-shadcn-admin-dashboard@ad671a9`, `fumadocs@b62bc20`                                                        | MIT     | Initial pins recorded for #16; update rows when implementation adapts code.                                                                                                                                                         |
+| 2026-12-29 | `packages/ui` (#32): no reference-template source files copied | `next-shadcn-admin-dashboard@ad671a9` (pattern read: shadcn `cva` + `cn`, Radix primitives, token-based theming) | MIT     | Primitives are written for Vessel on npm dependencies (`radix-ui`, `cmdk`, `class-variance-authority`, `clsx`, `tailwind-merge`, `lucide-react`, `@phosphor-icons/react`; all MIT, ISC for lucide, retained in installed packages). |
 
 ## Verification
 
