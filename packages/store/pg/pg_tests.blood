@@ -32,8 +32,8 @@ test "postgres claims skip rows locked by another worker" {
         let ps = core.TenantScope.Public
         provide { Store.Pg(move f.cfg.clone()) } {
             let _ = Store.migrate(Store.migrations())?
-            let first = Store.enqueue_job(ps, JobInput { coalescing_key: "k1", kind: "ingest", priority: 9, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: "", source_locator: "", profile: "", version: "", payload_json: "" })?
-            let second = Store.enqueue_job(ps, JobInput { coalescing_key: "k2", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: "", source_locator: "", profile: "", version: "", payload_json: "" })?
+            let first = Store.enqueue_job(ps, JobInput { coalescing_key: "k1", kind: "ingest", priority: 9, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: "", source_locator: "", profile: "", version: "", payload_json: "", retry_of: .None })?
+            let second = Store.enqueue_job(ps, JobInput { coalescing_key: "k2", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: "", source_locator: "", profile: "", version: "", payload_json: "", retry_of: .None })?
             // Another worker holds the highest-priority job's row lock mid-claim.
             let other = pg_begin(f.cfg, ps, false)?
             defer pg_close(move other)
@@ -57,7 +57,7 @@ test "postgres migrations apply one at a time and a failed one leaves the last g
             broken[2].statements.push("SELECT * FROM no_such_table")
             assert (try Store.migrate(broken)) is .Err(StoreError.Backend { .. })
             assert Store.applied()?.len() == 2
-            assert Store.migrate(known)?.applied == 6
+            assert Store.migrate(known)?.applied == 7
             let moved = known.clone()
             moved[0].statements.push("SELECT 1")
             assert (try Store.migrate(moved)) is .Err(StoreError.ChecksumMismatch { .. })
@@ -72,15 +72,40 @@ test "postgres rejects a database written by a newer binary and unreachable serv
         provide { Store.Pg(move f.cfg.clone()) } { let _ = Store.migrate(Store.migrations())? }
         let c = pg_open(f.cfg.migrate_url, f.cfg.schema)?
         defer pg_close(move c)
-        let _ = pg_run(mut c, "INSERT INTO schema_migrations (version, name, checksum) VALUES (9, 'future', 'x')", [])?
+        let _ = pg_run(mut c, "INSERT INTO schema_migrations (version, name, checksum) VALUES (10, 'future', 'x')", [])?
         provide { Store.Pg(move f.cfg.clone()) } {
-            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 9, supported: 8 })
-            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 9, supported: 8 })
+            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 10, supported: 9 })
+            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 10, supported: 9 })
         }
         let dead = PgConfig { url: "postgresql://nobody@127.0.0.1:1/none?sslmode=disable", migrate_url: "", app_role: "", schema: "" }
         provide { Store.Pg(move dead) } {
             assert !Store.health()
             assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.Backend { .. })
+        }
+    }
+}
+
+test "postgres worker control parity: drain/audit/supersede/embed defer" {
+    provide { std.sys.Host } {
+        let .Some(f) = pg_fixture("worker")? else { return }
+        defer pg_fixture_drop(f)
+        let ps = core.TenantScope.Public
+        provide { Store.Pg(move f.cfg.clone()) } {
+            let _ = Store.migrate(Store.migrations())?
+            let _ = Store.set_queue_control(ps, "draining", "op", "drain")?
+            assert Store.get_queue_control(ps)? == "draining"
+            let id = match Store.enqueue_job(ps, JobInput { coalescing_key: "pw1", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: "docs_site", source_locator: "https://example.com", profile: "default", version: "1.0.0", payload_json: "# hi", retry_of: .None })? { Enqueued.Created { id } => id, Enqueued.Coalesced { id } => id }
+            let claimed = Store.claim_job(ps, "w1", 30, 100)?
+            assert claimed is .Some(_)
+            let st = Store.supersede_job(ps, id, "newer")?
+            assert st == "running"
+            let hb = Store.heartbeat_job(ps, id, "w1", 30, 110)?
+            assert hb == Heartbeat.Superseded
+            let got = Store.get_job(ps, id)?
+            match got { .Some(j) => { assert j.state == "superseded" }, .None => { assert false } }
+            let _ = Store.record_audit_event(ps, AuditInput { actor: "op", action: "test", target_kind: "ingestion_job", target_id: "$id", reason: "r", metadata_json: "{}" })?
+            let ev = Store.list_audit_events(ps, "ingestion_job", "$id")?
+            assert ev.len() >= 1
         }
     }
 }

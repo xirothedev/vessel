@@ -53,8 +53,8 @@ test "postgres logical backup restores data, excludes secrets and rebuilds deriv
         assert (try { provide { Backup.Pg(move bcfg.clone()) } { Backup.restore(broken)? } }) is .Err(StoreError.Corrupt { .. })
         let newer = std.path.join(dir.path(), "newer.dump")
         std.sys.Fs.write(newer, dump)?
-        std.sys.Fs.write("$newer.meta", std.bytes.of_str("schema_version=9\nmigration_9=x"))?
-        assert (try { provide { Backup.Pg(move bcfg.clone()) } { Backup.verify(newer)? } }) is .Err(StoreError.SchemaTooNew { found: 9, supported: 8 })
+        std.sys.Fs.write("$newer.meta", std.bytes.of_str("schema_version=10\nmigration_10=x"))?
+        assert (try { provide { Backup.Pg(move bcfg.clone()) } { Backup.verify(newer)? } }) is .Err(StoreError.SchemaTooNew { found: 10, supported: 9 })
         provide { Store.Pg(move f.cfg.clone()) } { assert Store.find_library(ps, "/vercel/next.js")?.is_some() }
     }
 }

@@ -1,7 +1,7 @@
 namespace vessel_worker
 
 fn job_input(key: str, kind: str, locator: str, version: str, payload: str) -> store.JobInput {
-    store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: payload.clone() }
+    store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: payload.clone(), retry_of: .None }
 }
 
 test "drain once claims and completes" {
@@ -109,27 +109,47 @@ test "backpressure stops admission" {
     }
 }
 
-test "all five source kinds ingest through queue" {
+test "all five source kinds ingest through queue with metadata" {
     provide { std.sys.Host, store.FtsSeam } {
         let dir = std.r#test.TempDir.with_prefix("vessel-worker-5")?
         defer dir.close()?
         let local = std.path.join(dir.path(), "localdir")
-        std.sys.Fs.create_dir(local)?
-        let db = std.path.join(dir.path(), "vessel.db")
-        let cfg = store.SqliteConfig { path: db, read_only: false }
+        std.sys.Fs.make_dir_all(local)?
+        std.sys.write_text(std.path.join(local, "README.md"), "# Local\nHello local\n")?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
         provide { store.Store.Sqlite(move cfg) } {
             let _ = store.Store.migrate(store.Store.migrations())?
             let scope = core.TenantScope.Public
             let jobs: Vec<store.JobInput> = [
                 job_input("j-reg", "registry", "npm/react", "18.0.0", "# React\n\nDocs\n"),
-                job_input("j-docs", "docs_site", "https://docs.example.com", "1.0.0", "# Docs\n\nSite\n"),
+                job_input("j-docs", "docs_site", "https://docs.example.com", "1.0.0", "# Docs\n\n## Section\nSite\n"),
                 job_input("j-git", "git", "https://github.com/acme/repo#abc123", "abc123", "# Git\n\nCommit bound\n"),
                 job_input("j-oa", "openapi", "https://api.example.com/openapi.json", "1.0.0", "openapi: 3.0.0\npaths: {}\n"),
-                job_input("j-local", "local_dir", local, "0.0.0", "@path: README.md\n@title: Local\n@kind: guide\n@body\n# Local\nHello local\n@end\n"),
+                job_input("j-local", "local_dir", local, "0.0.0", ""),
             ]
             for j in jobs { let _ = store.Store.enqueue_job(scope, j)? }
-            let n = run(scope, "worker-1", ResourceBudget.self_host_default(), 20, 500)?
+            let n = run(scope, "worker-1", ResourceBudget.self_host_default(), 30, 500)?
             assert n == 5
+            let git = store.Store.find_library(scope, "/acme/repo")?
+            assert git.is_some()
+            let reg = store.Store.find_library(scope, "/npm/react")?
+            assert reg.is_some()
+            let q = store.SearchQuery { scope: scope.clone(), text: "Commit bound", library_ids: [], version: .None, language: .None, page_kind: .None, source: .None, ecosystem: .None, include_globs: [], exclude_globs: [], pool: 50 }
+            let hits = store.Store.search_chunks(q)?
+            assert hits.len() >= 1
+            let q2 = store.SearchQuery { text: "openapi", ..store.SearchQuery { scope: scope.clone(), text: "openapi", library_ids: [], version: .None, language: .None, page_kind: .None, source: .None, ecosystem: .None, include_globs: [], exclude_globs: [], pool: 50 } }
+            let hits2 = store.Store.search_chunks(q2)?
+            assert hits2.len() >= 1
+            let q3 = store.SearchQuery { scope: scope.clone(), text: "Local", library_ids: [], version: .None, language: .None, page_kind: .None, source: .None, ecosystem: .None, include_globs: [], exclude_globs: [], pool: 50 }
+            let hits3 = store.Store.search_chunks(q3)?
+            assert hits3.len() >= 1
+            let bad = store.Store.enqueue_job(scope, job_input("j-bad", "local_dir", "/etc/passwd", "0.0.0", ""))?
+            let _ = bad
+            let r = drain_once(scope, "worker-1", 30, 900)?
+            assert r.claimed
+            assert r.state == "queued" || r.state == "failed"
+            let r2 = drain_once(scope, "worker-1", 30, 901)?
+            if r2.claimed { assert r2.state == "failed" || r2.state == "queued" }
         }
     }
 }

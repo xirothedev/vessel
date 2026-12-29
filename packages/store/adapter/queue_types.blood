@@ -20,6 +20,8 @@ pub struct JobInput {
     pub version: str
     /// Deterministic JSON payload/fixture for offline execution.
     pub payload_json: str
+    /// Original job id when this job was created by retry.
+    pub retry_of: Option<i64>
 }
 
 @derive(Copy, Eq)
@@ -50,6 +52,8 @@ pub struct JobRow {
     pub profile: str
     pub version: str
     pub payload_json: str
+    /// Original job id when this job was created by retry.
+    pub retry_of: Option<i64>
 }
 
 @derive(Eq)
@@ -116,7 +120,6 @@ pub struct BulkCancelResult {
     pub queued_cancelled: u64
     pub running_requested: u64
 }
-
 
 test "lease times sort as text" {
     assert pad_time(7) == "000000000007"

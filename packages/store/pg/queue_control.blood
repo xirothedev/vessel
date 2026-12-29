@@ -15,12 +15,15 @@ pub fn pg_set_queue_control(cfg: PgConfig, scope: core.TenantScope, state: str, 
     let key = scope.key()
     let existing = pg_query(mut c, "SELECT id FROM queue_control_state WHERE scope_key = ?1 LIMIT 1", [pt(key)])?
     let p = pg_scope_params(scope)
+    let out = state.clone()
     if existing.len() == 0 {
-        for v in [pt(state.clone()), pt(reason.clone()), pt(actor.clone())] { p.push(v.clone()) }
+        p.push(pt(state))
+        p.push(pt(reason))
+        p.push(pt(actor))
         let _ = pg_run(mut c, "INSERT INTO queue_control_state (tenant_id, visibility, scope_key, state, reason, actor, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, CURRENT_TIMESTAMP)", p)?
     } else {
-        let _ = pg_run(mut c, "UPDATE queue_control_state SET state = ?2, reason = ?3, actor = ?4, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1", [pt(key), pt(state.clone()), pt(reason.clone()), pt(actor.clone())])?
+        let _ = pg_run(mut c, "UPDATE queue_control_state SET state = ?2, reason = ?3, actor = ?4, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1", [pt(key), pt(state), pt(reason), pt(actor)])?
     }
     pg_commit(mut c)?
-    state.clone()
+    out
 }

@@ -1,0 +1,29 @@
+namespace vessel_worker
+
+fn job3(key: str, kind: str, locator: str, version: str, payload: str) -> store.JobInput {
+    store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: payload.clone(), retry_of: .None }
+}
+
+test "tenant isolation for control audit and embedding due" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-iso")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let a = core.TenantScope.Public
+            let b = core.TenantScope.LocalOwner
+            let _ = pause_queue(a, "op", "pause a")?
+            assert store.Store.get_queue_control(a)? == "paused"
+            assert store.Store.get_queue_control(b)? == "running"
+            let ev_a = store.Store.list_audit_events(a, "queue", a.key())?
+            let ev_b = store.Store.list_audit_events(b, "queue", b.key())?
+            assert ev_a.len() >= 1
+            assert ev_b.len() == 0
+            let due_a = store.Store.pending_embeddings_due(a, "default", 10, 5000)?
+            let due_b = store.Store.pending_embeddings_due(b, "default", 10, 5000)?
+            assert due_a.len() == 0
+            assert due_b.len() == 0
+        }
+    }
+}

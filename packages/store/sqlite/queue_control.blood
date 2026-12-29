@@ -16,12 +16,15 @@ pub fn sq_set_queue_control(cfg: SqliteConfig, scope: core.TenantScope, state: s
     let key = scope.key()
     let existing = sq_query(mut db, "SELECT id FROM queue_control_state WHERE scope_key = ?1 LIMIT 1", [vt(key)])?
     let p = scope_params(scope)
+    let out = state.clone()
     if existing.len() == 0 {
-        for v in [vt(state.clone()), vt(reason.clone()), vt(actor.clone())] { p.push(v.clone()) }
+        p.push(vt(state))
+        p.push(vt(reason))
+        p.push(vt(actor))
         let _ = sq_run(mut db, "INSERT INTO queue_control_state (tenant_id, visibility, scope_key, state, reason, actor, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, CURRENT_TIMESTAMP)", p)?
     } else {
-        let _ = sq_run(mut db, "UPDATE queue_control_state SET state = ?2, reason = ?3, actor = ?4, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1", [vt(key), vt(state.clone()), vt(reason.clone()), vt(actor.clone())])?
+        let _ = sq_run(mut db, "UPDATE queue_control_state SET state = ?2, reason = ?3, actor = ?4, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1", [vt(key), vt(state), vt(reason), vt(actor)])?
     }
     sq_exec(mut db, "COMMIT")?
-    state.clone()
+    out
 }

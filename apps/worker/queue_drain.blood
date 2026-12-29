@@ -101,6 +101,7 @@ pub fn backoff_seconds(attempts: u64) -> u64 {
     if v > 60 { 60 } else { v }
 }
 
+@derive(Copy)
 pub struct EmbeddingDrainResult {
     pub processed: u64
     pub failed: u64
@@ -108,7 +109,12 @@ pub struct EmbeddingDrainResult {
 }
 
 /// Drain pending embeddings with circuit breaker and durable retry/backoff.
-pub fn drain_embedding_pending_with_breaker(scope: core.TenantScope, model_revision: str, limit: u64, now: u64, breaker: ingest.CircuitBreaker) -> EmbeddingDrainResult needs { store.Store, std.sys.Fs } fails { store.StoreError } {
+pub fn drain_embedding_pending_with_breaker(scope: core.TenantScope, model_revision: str, limit: u64, now: u64, breaker: ingest.CircuitBreaker) -> EmbeddingDrainResult needs { store.Store } fails { store.StoreError } {
+    drain_embedding_pending_mode(scope, model_revision, limit, now, breaker, false)?
+}
+
+/// Drain pending embeddings with optional simulated provider failure for tests.
+pub fn drain_embedding_pending_mode(scope: core.TenantScope, model_revision: str, limit: u64, now: u64, breaker: ingest.CircuitBreaker, simulate_failure: bool) -> EmbeddingDrainResult needs { store.Store } fails { store.StoreError } {
     let b = breaker
     let processed: u64 = 0
     let failed: u64 = 0
@@ -120,14 +126,13 @@ pub fn drain_embedding_pending_with_breaker(scope: core.TenantScope, model_revis
         if ingest.CircuitBreaker.state_at(b, now) == ingest.CircuitState.Open { break }
         let pending_id = p.id
         let pending_attempts = p.attempts
-        let ok = try { process_pending(scope, p, "fake")? }
+        let ok: Result<bool, store.StoreError> = if simulate_failure { Result.Err(store.StoreError.Conflict { detail: "simulated embedding failure" }) } else { try { process_pending(scope, p, "fake")? } }
         match ok {
             .Ok(_) => { processed += 1; b = ingest.CircuitBreaker.record_success(b) }
             .Err(_) => {
                 failed += 1
                 b = ingest.CircuitBreaker.record_failure(b, now)
-                let attempts = store.Store.defer_embedding(scope, pending_id, "embedding_error", now + backoff_seconds(pending_attempts + 1))?
-                let _ = attempts
+                let _ = store.Store.defer_embedding(scope, pending_id, "embedding_error", now + backoff_seconds(pending_attempts + 1))?
             }
         }
     }
@@ -135,9 +140,22 @@ pub fn drain_embedding_pending_with_breaker(scope: core.TenantScope, model_revis
 }
 
 /// Drain pending embeddings for a model revision. Returns number processed.
-pub fn drain_embedding_pending(scope: core.TenantScope, model_revision: str, limit: u64) -> u64 needs { store.Store, std.sys.Fs } fails { store.StoreError } {
+pub fn drain_embedding_pending(scope: core.TenantScope, model_revision: str, limit: u64) -> u64 needs { store.Store } fails { store.StoreError } {
     let r = drain_embedding_pending_with_breaker(scope, model_revision, limit, 0, ingest.CircuitBreaker.new(5, 60))?
     r.processed
+}
+
+/// Fusion selection for retrieval: BM25 fallback when breaker open/unhealthy or revision stale.
+pub fn retrieval_fusion(bm25: Vec<str>, vectors: Vec<str>, model_revision: str, current_revision: str, breaker: ingest.CircuitBreaker, now: u64) -> Vec<str> {
+    let available = ingest.embedding_enabled(true, breaker, now)
+    let revision_ok = !model_revision.is_empty() && model_revision == current_revision
+    search.fuse_or_fallback(bm25, vectors, search.FusionOptions { embedding_available: available, model_revision_ok: revision_ok })
+}
+
+/// Drain embeddings then return fused retrieval order (integration path for fallback/recovery).
+pub fn drain_then_fuse(scope: core.TenantScope, model_revision: str, current_revision: str, limit: u64, now: u64, breaker: ingest.CircuitBreaker, bm25: Vec<str>, vectors: Vec<str>) -> Vec<str> needs { store.Store } fails { store.StoreError } {
+    let dr = drain_embedding_pending_with_breaker(scope, model_revision, limit, now, breaker)?
+    retrieval_fusion(bm25, vectors, model_revision, current_revision, dr.breaker, now)
 }
 
 pub fn admission_for_one(budget: ResourceBudget, cpu: u64, mem: u64, io: u64, conn: u64) -> bool {
@@ -160,6 +178,7 @@ fn run_with_config(scope: core.TenantScope, owner: str, budget: ResourceBudget, 
         if r.claimed { processed += 1 }
         let dr = drain_embedding_pending_with_breaker(scope, mr, 10, now + ticks, breaker)?
         breaker = dr.breaker
+        let _ = retrieval_fusion([], [], mr, mr, breaker, now + ticks)
         if !r.claimed && dr.processed == 0 && dr.failed == 0 { break }
     }
     processed
@@ -177,6 +196,7 @@ pub fn daemon_loop(scope: core.TenantScope, owner: str, budget: ResourceBudget, 
         let r = drain_once_cfg(scope, owner, cfg.lease_seconds, now + rounds, mr)?
         let dr = drain_embedding_pending_with_breaker(scope, mr, 10, now + rounds, breaker)?
         breaker = dr.breaker
+        let _ = retrieval_fusion([], [], mr, mr, breaker, now + rounds)
         if r.claimed {
             processed += 1
             idle = 0

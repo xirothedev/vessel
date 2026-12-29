@@ -22,6 +22,9 @@ pub fn pg_migrations() -> Vec<Migration> {
             stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN IF NOT EXISTS version TEXT NOT NULL DEFAULT ''")
             stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN IF NOT EXISTS payload_json TEXT NOT NULL DEFAULT ''")
         }
+        if n == 9 {
+            stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN IF NOT EXISTS retry_of BIGINT")
+        }
         out.push(Migration { version: n, name: names[n - 1].clone(), statements: stmts })
     }
     out

@@ -1,7 +1,7 @@
 namespace store
 
 priv fn job(key: str, priority: i64, budget: u64) -> JobInput {
-    JobInput { coalescing_key: key.clone(), kind: "ingest", priority, attempt_budget: budget, library_id: .None, requested_by: "operator", source_kind: "", source_locator: "", profile: "", version: "", payload_json: "" }
+    JobInput { coalescing_key: key.clone(), kind: "ingest", priority, attempt_budget: budget, library_id: .None, requested_by: "operator", source_kind: "", source_locator: "", profile: "", version: "", payload_json: "", retry_of: .None }
 }
 
 priv fn created(e: Enqueued) -> i64 fails { ContractFailure } {
@@ -97,7 +97,13 @@ pub fn contract_queue() needs { Store } fails { StoreError, ContractFailure } {
     expect_code(try Store.cancel_job(b, j8, "x"), "not_found", "other scopes cannot cancel")?
     expect(Store.count_rows("ingestion_job_attempts")? >= 8, "attempts are recorded")?
 
-    let spec = JobInput { coalescing_key: "ingest:spec", kind: "ingest", priority: 1, attempt_budget: 1, library_id: .None, requested_by: "op", source_kind: "git", source_locator: "https://github.com/x/y#abc", profile: "default", version: "1.0.0", payload_json: "{\"fixture\":true}" }
+    let js = created(Store.enqueue_job(ps, job("ingest:supersede", 99, 1))?)?
+    let cjs = claim(ps, "w1", 900)? ?? fail ContractFailure { case: "supersede claim" }
+    expect(cjs.id == js, "claimed supersede job")?
+    expect(Store.supersede_job(ps, js, "newer")? == "running", "running supersede requested")?
+    expect(Store.heartbeat_job(ps, js, "w1", 30, 910)? == Heartbeat.Superseded && state_of(ps, js)? == "superseded", "supersede becomes terminal")?
+
+    let spec = JobInput { coalescing_key: "ingest:spec", kind: "ingest", priority: 1, attempt_budget: 1, library_id: .None, requested_by: "op", source_kind: "git", source_locator: "https://github.com/x/y#abc", profile: "default", version: "1.0.0", payload_json: "{\"fixture\":true}", retry_of: .None }
     let sid = created(Store.enqueue_job(ps, spec)?)?
     let got = Store.get_job(ps, sid)? ?? fail ContractFailure { case: "spec job" }
     expect(got.source_kind == "git" && got.source_locator == "https://github.com/x/y#abc" && got.profile == "default" && got.version == "1.0.0" && got.payload_json == "{\"fixture\":true}", "job payload round-trips")?

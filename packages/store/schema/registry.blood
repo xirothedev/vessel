@@ -1,11 +1,11 @@
 namespace store
 
 /// Highest migration this binary knows. Opening a database recorded at a higher version fails.
-pub const LATEST_MIGRATION: u64 = 8
+pub const LATEST_MIGRATION: u64 = 9
 
 /// Stable names of the numbered migrations, index `n - 1` for migration `n`.
 pub fn migration_names() -> Vec<str> {
-    ["core_canonical", "snapshots_documents_chunks", "jobs_queue_embeddings", "release_composition_plan_credentials_audit", "code_index", "fts_search", "ingestion_job_payload", "queue_control_state"]
+    ["core_canonical", "snapshots_documents_chunks", "jobs_queue_embeddings", "release_composition_plan_credentials_audit", "code_index", "fts_search", "ingestion_job_payload", "queue_control_state", "job_retry_linkage"]
 }
 
 /// Every logical table, in creation order. `schema_migrations` comes first (migration 0).
@@ -49,7 +49,7 @@ test "registry covers every logical table exactly once" {
     assert names == expected
     let seen: Set<str> = Set.new()
     for n in names { assert seen.insert(n.clone()) }
-    for n in 1..=LATEST_MIGRATION { assert migration_tables(n).len() > 0 || n == FTS_MIGRATION || n == 7 || n == 8 }
+    for n in 1..=LATEST_MIGRATION { assert migration_tables(n).len() > 0 || n == FTS_MIGRATION || n == 7 || n == 8 || n == 9 }
     assert migration_names().len() == LATEST_MIGRATION
 }
 

@@ -38,7 +38,10 @@ pub fn main() needs { std.sys.Host } fails { store.StoreError } {
             let _ = run_with_config(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), cfg, 0)?
             let _ = daemon_loop(core.TenantScope.LocalOwner, "worker-1", ResourceBudget.self_host_default(), cfg, 0, 5)?
             let _ = pause_queue(core.TenantScope.LocalOwner, "system", "boot")?
+            let _ = drain_queue(core.TenantScope.LocalOwner, "system", "boot")?
             let _ = resume_queue(core.TenantScope.LocalOwner, "system", "boot")?
+            let ids: Vec<i64> = []
+            let _ = bulk_cancel_control(core.TenantScope.LocalOwner, ids, "system", "boot")?
             let _ = drain_embedding_pending(core.TenantScope.LocalOwner, "default", 0)?
             match try { retry_job_control(core.TenantScope.LocalOwner, 0, "system", "noop", 0)? } { .Ok(_) => {}, .Err(_) => {} }
         }

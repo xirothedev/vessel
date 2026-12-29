@@ -36,28 +36,31 @@ priv fn result(affected: u64, state: str, msg: str) -> ControlResult {
 
 pub fn pause_queue(scope: core.TenantScope, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
     let r = require_reason(reason)?
-    let _ = store.Store.set_queue_control(scope, "paused", actor, r.clone())?
+    let _ = actor
+    let _ = store.Store.set_queue_control(scope, "paused", "operator", r)?
     let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: "operator", action: "pause", target_kind: "queue", target_id: scope.key(), reason: r, metadata_json: "{}" })?
     result(0, "paused", "queue paused")
 }
 
 pub fn resume_queue(scope: core.TenantScope, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
     let r = require_reason(reason)?
-    let _ = store.Store.set_queue_control(scope, "running", actor, r.clone())?
+    let _ = actor
+    let _ = store.Store.set_queue_control(scope, "running", "operator", r)?
     let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: "operator", action: "resume", target_kind: "queue", target_id: scope.key(), reason: r, metadata_json: "{}" })?
     result(0, "running", "queue resumed")
 }
 
 pub fn drain_queue(scope: core.TenantScope, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
     let r = require_reason(reason)?
-    let _ = store.Store.set_queue_control(scope, "draining", actor, r.clone())?
+    let _ = actor
+    let _ = store.Store.set_queue_control(scope, "draining", "operator", r)?
     let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: "operator", action: "drain", target_kind: "queue", target_id: scope.key(), reason: r, metadata_json: "{}" })?
     result(0, "draining", "queue draining; queued jobs preserved")
 }
 
 pub fn cancel_job_control(scope: core.TenantScope, id: i64, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
     let r = require_reason(reason)?
-    let st = store.Store.cancel_job(scope, id, r.clone())?
+    let st = store.Store.cancel_job(scope, id, r)?
     let meta = "{\"state\":\"${st}\"}"
     let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: actor.clone(), action: "cancel", target_kind: "ingestion_job", target_id: "${id}", reason: r, metadata_json: meta })?
     result(1, st, "cancel requested")
@@ -65,7 +68,7 @@ pub fn cancel_job_control(scope: core.TenantScope, id: i64, actor: str, reason: 
 
 pub fn supersede_job_control(scope: core.TenantScope, id: i64, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
     let r = require_reason(reason)?
-    let st = store.Store.supersede_job(scope, id, r.clone())?
+    let st = store.Store.supersede_job(scope, id, r)?
     let meta = "{\"state\":\"${st}\"}"
     let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: actor.clone(), action: "supersede", target_kind: "ingestion_job", target_id: "${id}", reason: r, metadata_json: meta })?
     result(1, st, "supersede requested")
@@ -73,9 +76,10 @@ pub fn supersede_job_control(scope: core.TenantScope, id: i64, actor: str, reaso
 
 pub fn bulk_cancel_control(scope: core.TenantScope, ids: Vec<i64>, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
     let r = require_reason(reason)?
-    let br = store.Store.bulk_cancel_jobs(scope, ids, r.clone(), actor)?
-    let meta = "{\"affected\":${br.affected},\"queued_cancelled\":${br.queued_cancelled},\"running_requested\":${br.running_requested}}"
-    let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: "operator", action: "bulk_cancel", target_kind: "ingestion_job", target_id: "bulk", reason: r, metadata_json: meta })?
+    let id_list = std.text.join(["${id}" for id in ids.clone()], ",")
+    let br = store.Store.bulk_cancel_jobs(scope, ids, r, actor)?
+    let meta = "{\"affected\":${br.affected},\"queued_cancelled\":${br.queued_cancelled},\"running_requested\":${br.running_requested},\"ids\":[${id_list}]}"
+    let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: actor.clone(), action: "bulk_cancel", target_kind: "ingestion_job", target_id: id_list, reason: r, metadata_json: meta })?
     let msg = "affected=${br.affected} queued_cancelled=${br.queued_cancelled} running_requested=${br.running_requested}"
     result(br.affected, "bulk_cancelled", msg)
 }
@@ -86,7 +90,10 @@ pub fn retry_job_control(scope: core.TenantScope, id: i64, actor: str, reason: s
     match job {
         .None => { fail store.StoreError.NotFound { what: "ingestion_job ${id}" } }
         .Some(j) => {
-            let input = store.JobInput { coalescing_key: "retry:${id}:${now}", kind: j.kind.clone(), priority: j.priority, attempt_budget: j.attempt_budget, library_id: .None, requested_by: actor.clone(), source_kind: j.source_kind.clone(), source_locator: j.source_locator.clone(), profile: j.profile.clone(), version: j.version.clone(), payload_json: j.payload_json.clone() }
+            if j.state != "failed" && j.state != "partial" {
+                fail store.StoreError.Conflict { detail: "retry is allowed only for failed or partial jobs (state: ${j.state})" }
+            }
+            let input = store.JobInput { coalescing_key: "retry:${id}:${now}", kind: j.kind.clone(), priority: j.priority, attempt_budget: j.attempt_budget, library_id: .None, requested_by: actor.clone(), source_kind: j.source_kind.clone(), source_locator: j.source_locator.clone(), profile: j.profile.clone(), version: j.version.clone(), payload_json: j.payload_json.clone(), retry_of: .Some(id) }
             let enq = store.Store.enqueue_job(scope, input)?
             let new_id = match enq { store.Enqueued.Created { id: nid } => nid, store.Enqueued.Coalesced { id: nid } => nid }
             let meta = "{\"retry_of\":${id},\"new_job_id\":${new_id}}"

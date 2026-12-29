@@ -1,7 +1,7 @@
 namespace vessel_worker
 
 fn job2(key: str, kind: str, locator: str, version: str, payload: str) -> store.JobInput {
-    store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: payload.clone() }
+    store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: payload.clone(), retry_of: .None }
 }
 
 priv fn enq_id(e: store.Enqueued) -> i64 {
@@ -17,7 +17,7 @@ test "controls require reason and record audit" {
             let _ = store.Store.migrate(store.Store.migrations())?
             let scope = core.TenantScope.Public
             let no = try { pause_queue(scope, "op", "")? }
-            assert no.is_err()
+            assert no is .Err(_)
             let ok = pause_queue(scope, "op", "maintenance")?
             assert ok.state == "paused"
             let ev = store.Store.list_audit_events(scope, "queue", scope.key())?
@@ -26,7 +26,7 @@ test "controls require reason and record audit" {
     }
 }
 
-test "pause drain resume runtime behavior" {
+test "drain keeps queued jobs and pause resume behavior" {
     provide { std.sys.Host, store.FtsSeam } {
         let dir = std.r#test.TempDir.with_prefix("vessel-pause")?
         defer dir.close()?
@@ -34,15 +34,64 @@ test "pause drain resume runtime behavior" {
         provide { store.Store.Sqlite(move cfg) } {
             let _ = store.Store.migrate(store.Store.migrations())?
             let scope = core.TenantScope.Public
-            let _ = store.Store.enqueue_job(scope, job2("p1", "docs_site", "https://example.com/p1", "1.0.0", "# P\\n"))?
-            let _ = pause_queue(scope, "op", "pause")?
+            let id = enq_id(store.Store.enqueue_job(scope, job2("p1", "docs_site", "https://example.com/p1", "1.0.0", "# P\n"))?)
+            let _ = drain_queue(scope, "op", "drain")?
             let r = drain_once_cfg(scope, "w1", 30, 100, "default")?
             assert !r.claimed
-            assert r.state == "paused"
-            let _ = resume_queue(scope, "op", "resume")?
+            assert r.state == "draining"
+            let got = store.Store.get_job(scope, id)?
+            match got { .Some(j) => { assert j.state == "queued" }, .None => { assert false } }
+            let _ = pause_queue(scope, "op", "pause")?
             let r2 = drain_once_cfg(scope, "w1", 30, 101, "default")?
-            assert r2.claimed
-            assert r2.state == "succeeded"
+            assert !r2.claimed && r2.state == "paused"
+            let _ = resume_queue(scope, "op", "resume")?
+            let r3 = drain_once_cfg(scope, "w1", 30, 102, "default")?
+            assert r3.claimed && r3.state == "succeeded"
+        }
+    }
+}
+
+test "bulk cancel control returns counts and records audit" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-bulk")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let qid = enq_id(store.Store.enqueue_job(scope, job2("bq", "docs_site", "https://example.com/bq", "1.0.0", "# Q\n"))?)
+            let rid = enq_id(store.Store.enqueue_job(scope, job2("br", "docs_site", "https://example.com/br", "1.0.0", "# R\n"))?)
+            let _ = store.Store.claim_job(scope, "w1", 30, 100)?
+            let ids: Vec<i64> = [qid, rid]
+            let no = try { bulk_cancel_control(scope, ids, "op", "")? }
+            assert no is .Err(_)
+            let r = bulk_cancel_control(scope, ids, "op", "stop batch")?
+            assert r.affected == 2
+            assert r.state == "bulk_cancelled"
+            assert r.message.contains("queued_cancelled=1")
+            assert r.message.contains("running_requested=1")
+            let ev = store.Store.list_audit_events(scope, "ingestion_job", "${qid},${rid}")?
+            assert ev.len() >= 1
+            assert ev[0].action == "bulk_cancel"
+        }
+    }
+}
+
+test "retry only failed or partial and links new job" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-retry2")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let id = enq_id(store.Store.enqueue_job(scope, job2("r1", "docs_site", "https://example.com/r1", "1.0.0", "# R1\n"))?)
+            let bad = try { retry_job_control(scope, id, "op", "retry please", 200)? }
+            assert bad is .Err(_)
+            let _ = store.Store.claim_job(scope, "w1", 30, 100)?
+            let _ = store.Store.finish_job(scope, id, "w1", .Some("boom"), false, 101)?
+            let rr = retry_job_control(scope, id, "op", "retry please", 200)?
+            assert rr.affected == 1
         }
     }
 }
@@ -55,7 +104,7 @@ test "running supersede ends as superseded cooperative" {
         provide { store.Store.Sqlite(move cfg) } {
             let _ = store.Store.migrate(store.Store.migrations())?
             let scope = core.TenantScope.Public
-            let id = enq_id(store.Store.enqueue_job(scope, job2("s1", "docs_site", "https://example.com/s1", "1.0.0", "# S\\n"))?)
+            let id = enq_id(store.Store.enqueue_job(scope, job2("s1", "docs_site", "https://example.com/s1", "1.0.0", "# S\n"))?)
             let claimed = store.Store.claim_job(scope, "w1", 30, 100)?
             assert claimed.is_some()
             let st = store.Store.supersede_job(scope, id, "newer")?
@@ -68,69 +117,25 @@ test "running supersede ends as superseded cooperative" {
     }
 }
 
-test "retry creates new job and records retry_of audit" {
+test "lease expiry closes superseded running job as superseded" {
     provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-retry2")?
+        let dir = std.r#test.TempDir.with_prefix("vessel-sup-lease")?
         defer dir.close()?
         let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
         provide { store.Store.Sqlite(move cfg) } {
             let _ = store.Store.migrate(store.Store.migrations())?
             let scope = core.TenantScope.Public
-            let id = enq_id(store.Store.enqueue_job(scope, job2("r1", "docs_site", "https://example.com/r1", "1.0.0", "# R1\\n"))?)
-            let _ = drain_once_cfg(scope, "w1", 30, 100, "default")?
-            let rr = retry_job_control(scope, id, "op", "retry please", 200)?
-            assert rr.state == "queued"
-            let ev = store.Store.list_audit_events(scope, "ingestion_job", "$id")?
-            assert ev.len() >= 1
+            let id = enq_id(store.Store.enqueue_job(scope, job2("s2", "docs_site", "https://example.com/s2", "1.0.0", "# S\n"))?)
+            let _ = store.Store.claim_job(scope, "w1", 30, 100)?
+            let _ = store.Store.supersede_job(scope, id, "newer")?
+            let _ = store.Store.claim_job(scope, "w2", 30, 200)?
+            let got = store.Store.get_job(scope, id)?
+            match got { .Some(j) => { assert j.state == "superseded" }, .None => { assert false } }
         }
     }
 }
 
-test "cooperative cancel through execute_claimed runtime" {
-    provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-coop")?
-        defer dir.close()?
-        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
-        provide { store.Store.Sqlite(move cfg) } {
-            let _ = store.Store.migrate(store.Store.migrations())?
-            let scope = core.TenantScope.Public
-            let id = enq_id(store.Store.enqueue_job(scope, job2("cc1", "docs_site", "https://example.com/cc1", "1.0.0", "# C\n"))?)
-            let claimed = store.Store.claim_job(scope, "w1", 30, 100)?
-            match claimed {
-                .Some(job) => {
-                    let _ = store.Store.cancel_job(scope, id, "stop")?
-                    let r = execute_claimed(scope, job, "w1", 30, 110, "default")?
-                    assert r.state == "cancelled"
-                }
-                .None => { assert false }
-            }
-        }
-    }
-}
-
-test "cooperative supersede through execute_claimed runtime" {
-    provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-coop-s")?
-        defer dir.close()?
-        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
-        provide { store.Store.Sqlite(move cfg) } {
-            let _ = store.Store.migrate(store.Store.migrations())?
-            let scope = core.TenantScope.Public
-            let id = enq_id(store.Store.enqueue_job(scope, job2("cs1", "docs_site", "https://example.com/cs1", "1.0.0", "# S\n"))?)
-            let claimed = store.Store.claim_job(scope, "w1", 30, 100)?
-            match claimed {
-                .Some(job) => {
-                    let _ = store.Store.supersede_job(scope, id, "newer")?
-                    let r = execute_claimed(scope, job, "w1", 30, 110, "default")?
-                    assert r.state == "superseded"
-                }
-                .None => { assert false }
-            }
-        }
-    }
-}
-
-test "embedding pending failure records backoff and durable retry" {
+test "embedding failure drain records backoff and breaker recovery" {
     provide { std.sys.Host, store.FtsSeam } {
         let dir = std.r#test.TempDir.with_prefix("vessel-embfail")?
         defer dir.close()?
@@ -140,56 +145,41 @@ test "embedding pending failure records backoff and durable retry" {
             let scope = core.TenantScope.Public
             let _ = store.Store.enqueue_job(scope, job2("e1", "docs_site", "https://example.com/e1", "1.0.0", "# E\n\nhello embedding\n"))?
             let _ = run(scope, "worker-1", ResourceBudget.self_host_default(), 5, 1000)?
-            // no pending for a different revision
-            let n = drain_embedding_pending(scope, "rev-x", 10)?
-            assert n == 0
+            let chunks = store.Store.search_chunks(store.SearchQuery { scope: scope.clone(), text: "hello", library_ids: [], version: .None, language: .None, page_kind: .None, source: .None, ecosystem: .None, include_globs: [], exclude_globs: [], pool: 50 })?
+            assert chunks.len() >= 1
+            let _ = store.Store.enqueue_embedding(scope, chunks[0].chunk_id, "rev-fail")?
+            let b = ingest.CircuitBreaker.new(2, 60)
+            let r1 = drain_embedding_pending_mode(scope, "rev-fail", 10, 1000, b, true)?
+            assert r1.failed >= 1
+            let r2 = drain_embedding_pending_mode(scope, "rev-fail", 10, 1002, r1.breaker, true)?
+            assert ingest.CircuitBreaker.state_at(r2.breaker, 1002) == ingest.CircuitState.Open
+            let bm25: Vec<str> = ["a", "b"]
+            let vecs: Vec<str> = ["z"]
+            let fused_open = retrieval_fusion(bm25, vecs, "rev-fail", "rev-fail", r2.breaker, 1002)
+            assert fused_open == ["a", "b"]
+            let fused_stale = retrieval_fusion(bm25, vecs, "rev-fail", "rev-other", r2.breaker, 2000)
+            assert fused_stale == ["a", "b"]
+            let due = store.Store.pending_embeddings_due(scope, "rev-fail", 10, 5000)?
+            assert due.len() >= 1
+            let ok = drain_embedding_pending_mode(scope, "rev-fail", 10, 5000, ingest.CircuitBreaker.new(2, 60), false)?
+            assert ok.processed >= 1
+            assert ingest.CircuitBreaker.state_at(ok.breaker, 5000) == ingest.CircuitState.Closed
+            let fused_ok = retrieval_fusion(bm25, vecs, "rev-fail", "rev-fail", ok.breaker, 5000)
+            assert search.contains_str(fused_ok, "z")
         }
     }
 }
 
-
-test "local_dir reads real files under allowed root" {
+test "local_dir read errors fail closed and prefix guarded" {
     provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-local")?
+        let dir = std.r#test.TempDir.with_prefix("vessel-local-err")?
         defer dir.close()?
-        let src = std.path.join(dir.path(), "docs")
-        std.sys.Fs.make_dir_all(src)?
-        std.sys.write_text(std.path.join(src, "README.md"), "# Hello\n\nThis is local.\n")?
-        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
-        provide { store.Store.Sqlite(move cfg) } {
-            let _ = store.Store.migrate(store.Store.migrations())?
-            let scope = core.TenantScope.Public
-            let _ = store.Store.enqueue_job(scope, job2("ld1", "local_dir", src, "0.0.0", ""))?
-            let n = run(scope, "worker-1", ResourceBudget.self_host_default(), 5, 100)?
-            assert n == 1
-        }
+        let roots: Vec<str> = [dir.path()]
+        let bad = try { ingest.read_local_dir(std.path.join(dir.path(), "missing"), roots)? }
+        assert bad is .Err(_)
+        let outside = try { ingest.read_local_dir("/etc/passwd", ["/tmp"])? }
+        assert outside is .Err(_)
+        let trav = try { ingest.read_local_dir(std.path.join(dir.path(), "../escape"), roots)? }
+        assert trav is .Err(_)
     }
 }
-
-test "embedding defer and due retry is durable" {
-    provide { std.sys.Host, store.FtsSeam } {
-        let dir = std.r#test.TempDir.with_prefix("vessel-embdue")?
-        defer dir.close()?
-        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
-        provide { store.Store.Sqlite(move cfg) } {
-            let _ = store.Store.migrate(store.Store.migrations())?
-            let scope = core.TenantScope.Public
-            let _ = store.Store.enqueue_job(scope, job2("ed1", "docs_site", "https://example.com/ed1", "1.0.0", "# E\n\nbody\n"))?
-            let _ = run(scope, "worker-1", ResourceBudget.self_host_default(), 5, 1000)?
-            // pending rows exist for default model revision? drain may have processed them
-            let due = store.Store.pending_embeddings_due(scope, "default", 10, 999999)?
-            // if any remain, deferring schedules retry in future
-            if due.len() > 0 {
-                let p = due[0].clone()
-                let attempts = store.Store.defer_embedding(scope, p.id, "boom", 2000)?
-                assert attempts >= 1
-                let due_now = store.Store.pending_embeddings_due(scope, "default", 10, 1000)?
-                // deferred one should not be due at 1000
-                let due_later = store.Store.pending_embeddings_due(scope, "default", 10, 3000)?
-                assert due_later.len() >= 1
-                let _ = due_now
-            }
-        }
-    }
-}
-

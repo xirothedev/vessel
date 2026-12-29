@@ -1,35 +1,51 @@
 namespace ingest
 
+priv fn read_text_file(path: str) -> str needs { std.sys.Fs } fails { IngestError } {
+    let bytes = std.sys.Fs.read(path) catch { _ => { fail IngestError.InvalidLocator { detail: "cannot read: $path" } } }
+    let text = std.text.from_utf8(bytes) catch { _ => { fail IngestError.InvalidLocator { detail: "not utf-8: $path" } } }
+    text
+}
+
+priv fn list_dir(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { IngestError } {
+    let entries = std.sys.Fs.list(path) catch { _ => { fail IngestError.InvalidLocator { detail: "cannot list: $path" } } }
+    entries
+}
+
 /// Read local directory/file contents under allowed roots. Returns deterministic docs.
 pub fn read_local_dir(locator: str, allowed_roots: Vec<str>) -> Vec<LocalDoc> needs { std.sys.Fs } fails { IngestError } {
     validate_local_path(locator, allowed_roots)?
     let canon = normalize_path(locator)
     let out: Vec<LocalDoc> = []
-    let as_file_r = try { std.sys.Fs.read_text(canon)? } catch { _ => "" }
-    let as_file = as_file_r
-    if !as_file.is_empty() {
-        out.push(LocalDoc { path: path_title(canon), title: path_title(canon), content: as_file })
-        return out
-    }
-    // try as directory listing
-    let entries_r = try { std.sys.Fs.list(canon)? } catch { _ => [] }
-    let names: Vec<str> = []
-    for e in entries_r {
-        let name = e.name.clone()
-        if name == "." || name == ".." { continue }
-        names.push(name)
-    }
-    names.sort()
-    for name in names {
-        let full = join_path(canon, name)
-        let norm = normalize_path(full)
-        if !is_allowed_root(norm, allowed_roots) { fail IngestError.DisallowedPath { path: norm.clone() } }
-        let txt = try { std.sys.Fs.read_text(norm)? } catch { _ => "" }
-        if !txt.is_empty() && is_doc_file(norm) {
-            out.push(LocalDoc { path: name.clone(), title: name.clone(), content: txt })
+    let listed = try { list_dir(canon)? }
+    match listed {
+        .Ok(entries) => {
+            let names: Vec<str> = []
+            for e in entries {
+                let name = e.name.clone()
+                if name == "." || name == ".." { continue }
+                if name.contains("/") || name.contains("\\") { fail IngestError.DisallowedPath { path: name.clone() } }
+                names.push(name)
+            }
+            names.sort()
+            for name in names {
+                let full = join_path(canon, name)
+                let norm = normalize_path(full)
+                if !is_allowed_root(norm, allowed_roots) { fail IngestError.DisallowedPath { path: norm.clone() } }
+                let content = read_text_file(norm)?
+                if !content.is_empty() && is_doc_file(norm) {
+                    out.push(LocalDoc { path: name.clone(), title: name.clone(), content })
+                }
+            }
+            if out.is_empty() { fail IngestError.InvalidLocator { detail: "no readable docs under: $canon" } }
+            return out
+        }
+        .Err(_) => {
+            let content = read_text_file(canon)?
+            if content.is_empty() { fail IngestError.InvalidLocator { detail: "local file is empty: $canon" } }
+            out.push(LocalDoc { path: path_title(canon), title: path_title(canon), content })
+            return out
         }
     }
-    out
 }
 
 @derive(Eq)
@@ -55,4 +71,22 @@ priv fn path_title(path: str) -> str {
     let parts = path.split("/")
     if parts.len() == 0 { return "doc" }
     parts[parts.len() - 1].clone()
+}
+
+test "local_dir rejects disallowed root" {
+    provide { std.sys.Host } {
+        let roots: Vec<str> = ["/allowed"]
+        let r = try { read_local_dir("/etc/passwd", roots)? }
+        assert r is .Err(_)
+    }
+}
+
+test "local_dir fails on missing path" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-ld-miss")?
+        defer dir.close()?
+        let roots: Vec<str> = [dir.path()]
+        let r = try { read_local_dir(std.path.join(dir.path(), "nope"), roots)? }
+        assert r is .Err(_)
+    }
 }
