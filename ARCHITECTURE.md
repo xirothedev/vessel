@@ -404,3 +404,12 @@ sequenceDiagram
 - [ADR-0007](docs/adr/0007-package-composition-upgrade-plan.md) — composition/upgrade data model, release-change extraction, BYOK analysis, plan-file schema and standard, read-only source-diff reconciliation (`api_diff` reserved), and plan-only handoff.
 - [ADR-0008](docs/adr/0008-deployment-topology-operator-workflows.md) — deployment topology, self-host Docker packaging and install/update, CLI/MCP install and agent setup, config/secrets, code-mode sandbox, operator workflows, credential tool exposure, hosted-only docs deployment, and hosted resource budgets.
 - [ADR-0009](docs/adr/0009-web-surfaces-design-system-tools-seo.md) — web/admin/docs IA, Next.js/frontend hybrid architecture, design system/accessibility/copy, tool exposure UI/source-tool summary, SEO/GEO, reference-template licensing/attribution, and Context7 v1.1 parity roadmap.
+
+## Implementation notes (ticket #30)
+
+- Shared TS contract source: `packages/contracts/src/index.ts` defines `VesselAnswer` schema version `"1"`, stable error codes, direct tool names, credential config shapes, CLI exit codes, and OpenAPI path inventory. `packages/contracts/openapi.json` is generated from that source by `scripts/generate-openapi.mjs`.
+- Blood shared surface policy: `packages/core/surface.blood` defines stable API error codes and tool allowlist policy (core always-on, default-on Vessel tools, opt-in source-code pack, diff-code requires source pack).
+- API handlers: `apps/api/handlers.blood` implements read-only contract handlers (health/readiness, auth session gate, credential create response shape, dependents, composition resolve hosted/local boundary, deterministic plan preview, tool policy enforcement). No apply endpoints.
+- CLI: `apps/cli/command.blood` + `apps/cli/main.blood` implement command parsing/JSON output/exit codes for `library dependents`, `composition resolve`, `upgrade guide`, `upgrade plan` (preview-only), operator controls, `setup`, and `update`. `scripts/bootstrap-cli.sh` provides the user-side bootstrap entrypoint.
+- MCP: `apps/mcp/contract.blood` + `apps/mcp/protocol.blood` implement direct/code-mode tool registries, allowlist filtering, Context7 arg alias normalization, workspace-path denial, and no-apply sandbox boundaries. Entrypoint supports `--describe`/`--tools`.
+- Credential DB config persistence is deferred to a follow-up additive migration coordinated with pending #43 migrations (0008/0009) to avoid registry collision; handlers/contracts enforce config shape and one-time secret display.

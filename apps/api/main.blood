@@ -1,8 +1,30 @@
 namespace vessel_api
 
 /// Vessel HTTP API entrypoint.
-pub fn main() {}
+/// Read-only MCP, no apply endpoints.
+pub fn main() {
+    let h = healthz()
+    let r = readyz(true, true)
+    let a = auth_session(false, "r0")
+    let c = create_credential("api_token", "ci", "r1")
+    let d = get_dependents("npm:/vercel/next.js", .Some("15.0.0"), .None, "r2")
+    let comp = composition_resolve(true, .None, 1, 0, "r3")
+    let p = plan_preview("r4", "npm:/vercel/next.js", "14.0.0")
+    let empty: Vec<str> = []
+    let t = tool_call("search", empty, [], false, false, false, "r5")
+    let _ = h.status
+    let _ = r.status
+    let _ = a.status
+    let _ = c.status
+    let _ = d.status
+    let _ = comp.status
+    let _ = p.status
+    let routed = route("GET", "/api/healthz", "r6", false, false, false)
+    let _ = t.status
+    let _ = routed.status
+}
 
 test "api entrypoint loads" {
-    assert true
+    let h = healthz()
+    assert h.status == 200
 }

@@ -9,3 +9,6 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Deployment profile**: Startup configuration selecting self-host/local versus hosted behavior, database backend, budgets, sidecars, and auth adapters without a domain fork.
 - **Credential metadata**: Scoped credential record for API tokens and MCP credentials that stores hashed secret material and metadata such as scopes, MCP mode, tool allowlist, and experimental tool flags.
 - **Tool exposure endpoint**: Account/API/CLI contract for reading and changing per-credential tool allowlist and experimental tool settings within tenant policy caps.
+
+- **Handler contract**: Pure request-to-response mapping in `handlers.blood` that enforces auth/scope/path boundaries and returns versioned `VesselAnswer` or error envelopes.
+- **Workspace path denial**: Hosted composition/preview rejects local workspace paths with `workspace_path_denied`; inline manifests/lockfiles are accepted.

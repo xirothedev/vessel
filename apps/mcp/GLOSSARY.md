@@ -46,3 +46,6 @@ Resolved domain terms for this context. Keep definitions free of implementation 
   calls a disabled tool or method.
 - **Mode-specific response budget**: Separate versioned response limits for
   direct-mode tool responses and code-mode methods and output.
+
+- **Tool allowlist**: Server-side per-credential effective tool set; core tools always on, source tools opt-in, disabled calls return `tool_disabled`.
+- **Code-mode sandbox**: Allowlisted read-only `vessel.*` methods only; no fs/net/env/shell/module/mutation/apply.

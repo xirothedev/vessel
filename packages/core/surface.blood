@@ -1,0 +1,162 @@
+namespace core
+
+pub const ANSWER_SCHEMA_VERSION: str = "1"
+pub const ANSWER_SCHEMA_ID: str = "vessel.answer/v1"
+
+@derive(Eq)
+pub enum ApiErrorCode {
+    InvalidId
+    InvalidCursor
+    InvalidManifest
+    PayloadTooLarge
+    UnsupportedEcosystem
+    WorkspacePathDenied
+    NotFound
+    AmbiguousLibrary
+    VersionNotFound
+    SourceNotIndexed
+    Preparing
+    SourceNotSearchable
+    CodeSearchUnavailable
+    ToolDisabled
+    Unauthorized
+    Forbidden
+    Conflict
+    RateLimited
+    Internal
+}
+
+pub fn ApiErrorCode.code(e: ApiErrorCode) -> str {
+    match e {
+        ApiErrorCode.InvalidId => "invalid_id"
+        ApiErrorCode.InvalidCursor => "invalid_cursor"
+        ApiErrorCode.InvalidManifest => "invalid_manifest"
+        ApiErrorCode.PayloadTooLarge => "payload_too_large"
+        ApiErrorCode.UnsupportedEcosystem => "unsupported_ecosystem"
+        ApiErrorCode.WorkspacePathDenied => "workspace_path_denied"
+        ApiErrorCode.NotFound => "not_found"
+        ApiErrorCode.AmbiguousLibrary => "ambiguous_library"
+        ApiErrorCode.VersionNotFound => "version_not_found"
+        ApiErrorCode.SourceNotIndexed => "source_not_indexed"
+        ApiErrorCode.Preparing => "preparing"
+        ApiErrorCode.SourceNotSearchable => "source_not_searchable"
+        ApiErrorCode.CodeSearchUnavailable => "code_search_unavailable"
+        ApiErrorCode.ToolDisabled => "tool_disabled"
+        ApiErrorCode.Unauthorized => "unauthorized"
+        ApiErrorCode.Forbidden => "forbidden"
+        ApiErrorCode.Conflict => "conflict"
+        ApiErrorCode.RateLimited => "rate_limited"
+        ApiErrorCode.Internal => "internal"
+    }
+}
+
+pub fn ApiErrorCode.default_message(e: ApiErrorCode) -> str {
+    match e {
+        ApiErrorCode.InvalidId => "invalid canonical id"
+        ApiErrorCode.InvalidCursor => "invalid cursor"
+        ApiErrorCode.InvalidManifest => "invalid manifest input"
+        ApiErrorCode.PayloadTooLarge => "payload too large"
+        ApiErrorCode.UnsupportedEcosystem => "unsupported ecosystem"
+        ApiErrorCode.WorkspacePathDenied => "workspace path denied for hosted scope"
+        ApiErrorCode.NotFound => "not found"
+        ApiErrorCode.AmbiguousLibrary => "ambiguous library"
+        ApiErrorCode.VersionNotFound => "version not found"
+        ApiErrorCode.SourceNotIndexed => "source snapshot not indexed"
+        ApiErrorCode.Preparing => "index is preparing"
+        ApiErrorCode.SourceNotSearchable => "source is not searchable"
+        ApiErrorCode.CodeSearchUnavailable => "code search unavailable"
+        ApiErrorCode.ToolDisabled => "tool disabled by credential policy"
+        ApiErrorCode.Unauthorized => "authentication required"
+        ApiErrorCode.Forbidden => "permission denied"
+        ApiErrorCode.Conflict => "conflict"
+        ApiErrorCode.RateLimited => "rate limited"
+        ApiErrorCode.Internal => "internal error"
+    }
+}
+
+pub fn is_core_tool(name: str) -> bool {
+    name == "resolve-library-id" || name == "query-docs"
+}
+
+pub fn is_source_tool(name: str) -> bool {
+    name == "grep-code" || name == "glob-code" || name == "read-code" || name == "find-symbol" || name == "diff-code"
+}
+
+pub fn is_default_tool(name: str) -> bool {
+    name == "search" || name == "get-dependents" || name == "resolve-composition" || name == "get-upgrade-guide" || name == "plan-upgrade"
+}
+
+fn contains_str(items: Vec<str>, needle: str) -> bool {
+    for x in items { if x == needle { return true } }
+    false
+}
+
+pub fn source_pack_enabled(allowlist: Vec<str>, experimental: Vec<str>, all_experimental: bool) -> bool {
+    if all_experimental { return true }
+    if contains_str(experimental, "source-code") || contains_str(experimental, "code-tools") { return true }
+    for t in allowlist { if is_source_tool(t) { return true } }
+    false
+}
+
+pub fn tool_allowed(name: str, allowlist: Vec<str>, experimental: Vec<str>, all_experimental: bool) -> bool {
+    if is_core_tool(name) { return true }
+    let listed = contains_str(allowlist, name.clone())
+    if name == "diff-code" {
+        // requires source-code pack and enables/assumes it when switched on
+        return listed || contains_str(experimental, "diff-code") || all_experimental || contains_str(experimental, "source-code") || contains_str(experimental, "code-tools")
+    }
+    if is_source_tool(name) {
+        return listed || contains_str(experimental, name.clone()) || contains_str(experimental, "source-code") || contains_str(experimental, "code-tools") || all_experimental
+    }
+    if allowlist.len() == 0 { return is_default_tool(name) }
+    listed
+}
+
+pub fn core_tools() -> Vec<str> { ["resolve-library-id", "query-docs"] }
+pub fn default_tools() -> Vec<str> { ["search", "get-dependents", "resolve-composition", "get-upgrade-guide", "plan-upgrade"] }
+pub fn source_tools() -> Vec<str> { ["grep-code", "glob-code", "read-code", "find-symbol", "diff-code"] }
+pub fn direct_tools() -> Vec<str> { ["resolve-library-id", "query-docs", "search", "get-dependents", "resolve-composition", "get-upgrade-guide", "plan-upgrade", "grep-code", "glob-code", "read-code", "find-symbol", "diff-code"] }
+
+test "tool policy core always on" {
+    let empty: Vec<str> = []
+    assert tool_allowed("resolve-library-id", empty, [], false)
+    let empty2: Vec<str> = []
+    assert tool_allowed("query-docs", empty2, [], false)
+}
+
+test "tool policy defaults" {
+    let empty: Vec<str> = []
+    assert tool_allowed("search", empty, [], false)
+    let empty2: Vec<str> = []
+    assert tool_allowed("get-dependents", empty2, [], false)
+    let empty3: Vec<str> = []
+    assert !tool_allowed("grep-code", empty3, [], false)
+}
+
+test "tool policy source pack and diff-code gate" {
+    let empty: Vec<str> = []
+    let grep: Vec<str> = ["grep-code"]
+    let diff_only: Vec<str> = ["diff-code"]
+    let diff_pack: Vec<str> = ["diff-code", "grep-code"]
+    let src: Vec<str> = ["source-code"]
+    assert tool_allowed("grep-code", grep, empty, false)
+    let empty2: Vec<str> = []
+    assert tool_allowed("diff-code", diff_only, empty2, false)
+    let empty3: Vec<str> = []
+    assert tool_allowed("diff-code", diff_pack, empty3, false)
+    let empty4: Vec<str> = []
+    assert tool_allowed("read-code", empty4, src, false)
+    let empty5: Vec<str> = []
+    assert tool_allowed("diff-code", empty5, ["diff-code"], false)
+    let empty6: Vec<str> = []
+    assert !tool_allowed("diff-code", empty6, [], false)
+    let empty7: Vec<str> = []
+    assert tool_allowed("find-symbol", empty7, [], true)
+}
+
+test "api error codes stable" {
+    assert ApiErrorCode.ToolDisabled.code() == "tool_disabled"
+    assert ApiErrorCode.WorkspacePathDenied.code() == "workspace_path_denied"
+    assert ApiErrorCode.SourceNotIndexed.code() == "source_not_indexed"
+    assert ApiErrorCode.Preparing.code() == "preparing"
+}

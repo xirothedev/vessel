@@ -1,0 +1,171 @@
+namespace vessel_cli
+
+pub const EXIT_OK: i32 = 0
+pub const EXIT_USAGE: i32 = 2
+pub const EXIT_NOT_FOUND: i32 = 3
+pub const EXIT_DENIED: i32 = 4
+pub const EXIT_CONFLICT: i32 = 5
+pub const EXIT_UNAVAILABLE: i32 = 6
+pub const EXIT_INTERNAL: i32 = 1
+
+@derive(Eq)
+pub enum Command {
+    Help
+    LibraryDependents { library_id: str, version: Option<str>, json: bool }
+    CompositionResolve { manifests: Vec<str>, lockfiles: Vec<str>, stdin: bool, json: bool }
+    UpgradeGuide { library_id: str, from_version: str, to_version: Option<str>, json: bool }
+    UpgradePlan { library_id: str, from_version: str, to_version: Option<str>, json: bool }
+    Operator { name: str, json: bool }
+    Setup { agent: Option<str>, json: bool }
+    Update { json: bool }
+    Unknown { name: str }
+}
+
+priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for a in args { if a == flag { return true } }
+    false
+}
+
+priv fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn flag_values(args: Vec<str>, flag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == flag && i + 1 < args.len() { out.push(args[i + 1].clone()) }
+        i = i + 1
+    }
+    out
+}
+
+pub fn parse_command(args: Vec<str>) -> Command {
+    if args.len() == 0 || has_flag(args, "--help") || has_flag(args, "-h") { return Command.Help }
+    let json = has_flag(args, "--json")
+    let a0 = args[0].clone()
+    if a0 == "setup" { return Command.Setup { agent: flag_value(args, "--agent"), json: json } }
+    if a0 == "update" { return Command.Update { json: json } }
+    if a0 == "init" || a0 == "migrate" || a0 == "backup" || a0 == "restore" || a0 == "doctor" {
+        return Command.Operator { name: a0, json: json }
+    }
+    if a0 == "job" || a0 == "queue" || a0 == "diagnostics" || a0 == "runtime" {
+        return Command.Operator { name: a0, json: json }
+    }
+    if a0 == "library" && args.len() > 2 && args[1] == "dependents" {
+        return Command.LibraryDependents { library_id: args[2].clone(), version: flag_value(args, "--version"), json: json }
+    }
+    if a0 == "composition" && args.len() > 1 && args[1] == "resolve" {
+        return Command.CompositionResolve { manifests: flag_values(args, "--manifest"), lockfiles: flag_values(args, "--lockfile"), stdin: has_flag(args, "--stdin"), json: json }
+    }
+    if a0 == "upgrade" && args.len() > 2 && args[1] == "guide" {
+        return Command.UpgradeGuide { library_id: args[2].clone(), from_version: flag_value(args, "--from").unwrap_or(""), to_version: flag_value(args, "--to"), json: json }
+    }
+    if a0 == "upgrade" && args.len() > 2 && args[1] == "plan" {
+        return Command.UpgradePlan { library_id: args[2].clone(), from_version: flag_value(args, "--from").unwrap_or(""), to_version: flag_value(args, "--to"), json: json }
+    }
+    Command.Unknown { name: a0 }
+}
+
+pub fn exit_code_for_error(code: str) -> i32 {
+    if code == "invalid_manifest" || code == "invalid_id" || code == "invalid_cursor" { return EXIT_USAGE }
+    if code == "not_found" || code == "version_not_found" || code == "source_not_indexed" { return EXIT_NOT_FOUND }
+    if code == "workspace_path_denied" || code == "unauthorized" || code == "forbidden" { return EXIT_DENIED }
+    if code == "conflict" { return EXIT_CONFLICT }
+    if code == "preparing" || code == "code_search_unavailable" || code == "rate_limited" { return EXIT_UNAVAILABLE }
+    EXIT_INTERNAL
+}
+
+pub fn help_text() -> str {
+    "vessel commands:\n  library dependents <libraryId> [--version V] [--json]\n  composition resolve [--manifest FILE] [--lockfile FILE] [--stdin] [--json]\n  upgrade guide <libraryId> --from V [--to V] [--json]\n  upgrade plan <libraryId> --from V [--to V] [--json]\n  init|migrate|backup|restore|doctor [--json]\n  job|queue|diagnostics|runtime <subcommand> [--json]\n  setup [--agent NAME] [--json]\n  update [--json]"
+}
+
+pub fn setup_agents() -> Vec<str> {
+    ["claude-code", "codex", "opencode", "cursor", "vscode-copilot", "antigravity-cli"]
+}
+
+test "parse library dependents" {
+    let cmd = parse_command(["library", "dependents", "npm:/vercel/next.js", "--version", "15.0.0", "--json"])
+    match cmd {
+        Command.LibraryDependents { library_id, version, json } => {
+            assert library_id == "npm:/vercel/next.js"
+            assert version.unwrap_or("") == "15.0.0"
+            assert json
+        }
+        _ => { assert false }
+    }
+}
+
+test "parse composition resolve" {
+    let cmd = parse_command(["composition", "resolve", "--manifest", "package.json", "--lockfile", "bun.lock", "--json"])
+    match cmd {
+        Command.CompositionResolve { manifests, lockfiles, stdin, json } => {
+            assert manifests.len() == 1
+            assert lockfiles.len() == 1
+            assert !stdin
+            assert json
+        }
+        _ => { assert false }
+    }
+}
+
+test "parse upgrade guide and plan" {
+    let g = parse_command(["upgrade", "guide", "npm:/vercel/next.js", "--from", "14.0.0", "--to", "15.0.0"])
+    match g {
+        Command.UpgradeGuide { library_id, from_version, to_version, json } => {
+            assert library_id == "npm:/vercel/next.js"
+            assert from_version == "14.0.0"
+            assert to_version.unwrap_or("") == "15.0.0"
+            assert !json
+        }
+        _ => { assert false }
+    }
+    let p = parse_command(["upgrade", "plan", "npm:/vercel/next.js", "--from", "14.0.0", "--json"])
+    match p {
+        Command.UpgradePlan { library_id, from_version, json, .. } => {
+            assert library_id == "npm:/vercel/next.js"
+            assert from_version == "14.0.0"
+            assert json
+        }
+        _ => { assert false }
+    }
+}
+
+test "parse operator setup update" {
+    match parse_command(["doctor", "--json"]) {
+        Command.Operator { name, json } => { assert name == "doctor"; assert json }
+        _ => { assert false }
+    }
+    match parse_command(["setup", "--agent", "codex"]) {
+        Command.Setup { agent, .. } => { assert agent.unwrap_or("") == "codex" }
+        _ => { assert false }
+    }
+    match parse_command(["update"]) {
+        Command.Update { .. } => { assert true }
+        _ => { assert false }
+    }
+}
+
+test "exit codes stable" {
+    assert exit_code_for_error("workspace_path_denied") == EXIT_DENIED
+    assert exit_code_for_error("invalid_manifest") == EXIT_USAGE
+    assert exit_code_for_error("not_found") == EXIT_NOT_FOUND
+    assert exit_code_for_error("preparing") == EXIT_UNAVAILABLE
+    assert exit_code_for_error("conflict") == EXIT_CONFLICT
+    assert exit_code_for_error("internal") == EXIT_INTERNAL
+}
+
+test "setup agents include required targets" {
+    let a = setup_agents()
+    assert a.contains("claude-code")
+    assert a.contains("codex")
+    assert a.contains("opencode")
+    assert a.contains("cursor")
+    assert a.contains("vscode-copilot")
+    assert a.contains("antigravity-cli")
+}
