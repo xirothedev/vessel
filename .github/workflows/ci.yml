@@ -86,6 +86,9 @@ jobs:
       - name: Verify Blood CLI
         run: blood --version
 
+      - name: Fetch Blood packages
+        run: blood pkg fetch
+
       - name: Generate Next.js route types
         run: |
           set -euo pipefail
@@ -214,6 +217,9 @@ jobs:
 
       - name: Verify Blood CLI
         run: blood --version
+
+      - name: Fetch Blood packages
+        run: blood pkg fetch
 
       - name: Wait for Postgres
         run: |

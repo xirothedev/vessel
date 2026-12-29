@@ -78,5 +78,8 @@ jobs:
       - name: Verify Blood CLI
         run: blood --version
 
+      - name: Fetch Blood packages
+        run: blood pkg fetch
+
       - name: Run storage benchmark
         run: bash scripts/bench-storage.sh
