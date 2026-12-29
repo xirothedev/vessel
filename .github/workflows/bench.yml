@@ -51,6 +51,7 @@ jobs:
           esac
           dir="$HOME/.local/blood"
           rm -rf "$dir"
+          mkdir -p "$HOME/.local"
           tmp="$(mktemp -d "$HOME/.local/blood.XXXXXX")"
           cleanup() { rm -rf "$tmp"; }
           trap cleanup EXIT
