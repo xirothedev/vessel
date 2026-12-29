@@ -1,3 +1,5 @@
+export const ANSWER_SCHEMA_VERSION = "1" as const;
+export const ANSWER_SCHEMA_ID = "vessel.answer/v1" as const;
 export const PLAN_SCHEMA_VERSION = 1 as const;
 export const PLAN_SCHEMA_ID = "vessel.plan/v1" as const;
 export const PLAN_PREVIEW_APPLY_AVAILABLE = false as const;
@@ -18,6 +20,86 @@ export type ConstraintEval = "satisfied" | "unsatisfied" | "unknown";
 export type Verdict =
   "compatible" | "needs_migration" | "incompatible" | "unknown";
 export type TriState = "yes" | "no" | "unknown";
+export type VersionMatch = "exact" | "closest" | "latest" | "none";
+export type OutcomeStatus =
+  "ok" | "not_found" | "ambiguous" | "preparing" | "error";
+
+export const ERROR_CODES = {
+  invalidId: "invalid_id",
+  invalidCursor: "invalid_cursor",
+  invalidManifest: "invalid_manifest",
+  payloadTooLarge: "payload_too_large",
+  unsupportedEcosystem: "unsupported_ecosystem",
+  workspacePathDenied: "workspace_path_denied",
+  notFound: "not_found",
+  ambiguousLibrary: "ambiguous_library",
+  versionNotFound: "version_not_found",
+  sourceNotIndexed: "source_not_indexed",
+  preparing: "preparing",
+  sourceNotSearchable: "source_not_searchable",
+  codeSearchUnavailable: "code_search_unavailable",
+  toolDisabled: "tool_disabled",
+  unauthorized: "unauthorized",
+  forbidden: "forbidden",
+  conflict: "conflict",
+  rateLimited: "rate_limited",
+  internal: "internal",
+} as const;
+export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
+
+export interface ErrorEnvelope {
+  code: ErrorCode;
+  message: string;
+  actionable: string;
+  details?: Record<string, unknown>;
+}
+export interface Citation {
+  id: string;
+  libraryId?: string;
+  version?: string;
+  snapshotId?: string;
+  path?: string;
+  line?: number;
+  url?: string;
+  note?: string;
+}
+export interface WarningItem {
+  code: string;
+  message: string;
+  detail?: string;
+}
+export interface NextStep {
+  kind: "cli" | "api" | "web" | "doc";
+  label: string;
+  value: string;
+}
+export interface Paging {
+  cursor: string | null;
+  nextCursor: string | null;
+  truncated: boolean;
+  limit: number;
+}
+export interface DocsSection {
+  libraryId: string;
+  requestedVersion: string | null;
+  servedVersion: string | null;
+  versionMatch: VersionMatch;
+  snippets: Array<{
+    title: string;
+    body: string;
+    citation: string;
+    path?: string;
+  }>;
+}
+export interface CodeSection {
+  repo: string;
+  version: string | null;
+  commit: string | null;
+  snapshotId: string | null;
+  versionMatch: VersionMatch;
+  entries: Array<Record<string, unknown>>;
+  paging: Paging;
+}
 
 export interface ManifestInput {
   path: string;
@@ -29,7 +111,6 @@ export interface LockfileInput {
   ecosystem: string;
   content: string;
 }
-
 export interface ResolvedPackage {
   package: string;
   canonicalId: string;
@@ -41,7 +122,6 @@ export interface ResolvedPackage {
   documentationSnapshot: string | null;
   citations: string[];
 }
-
 export interface CompositionEdge {
   fromPackage: string;
   toPackage: string;
@@ -53,7 +133,6 @@ export interface CompositionEdge {
   sourceLine: number | null;
   confidenceBp: number;
 }
-
 export interface SourcedConstraint {
   libraryId: string;
   targetPackage: string;
@@ -65,14 +144,12 @@ export interface SourcedConstraint {
   citation: string;
   source: string;
 }
-
 export interface CompositionConflict {
   left: string;
   right: string;
   reason: string;
   citation: string;
 }
-
 export interface CompositionRecipeStep {
   ordinal: number;
   title: string;
@@ -89,7 +166,6 @@ export interface CompositionRecipe {
   confidenceBp: number;
   citations: string[];
 }
-
 export interface CompositionResult {
   requested: string[];
   resolved: ResolvedPackage[];
@@ -103,7 +179,6 @@ export interface CompositionResult {
   warnings: string[];
   citations: string[];
 }
-
 export interface PlanUpgradePreview {
   targetEcosystem: string;
   targetLibrary: string;
@@ -119,6 +194,38 @@ export interface PlanUpgradePreview {
   applyAvailable: false;
 }
 
+export interface VesselAnswer {
+  schemaVersion: "1";
+  schemaId: "vessel.answer/v1";
+  status: OutcomeStatus;
+  requestId: string;
+  libraryId?: string | null;
+  version?: string | null;
+  docs?: DocsSection | null;
+  composition?: CompositionResult | null;
+  upgrades?: {
+    preview: PlanUpgradePreview | null;
+    guide?: Record<string, unknown> | null;
+  } | null;
+  code?: CodeSection | null;
+  citations: Citation[];
+  warnings: WarningItem[];
+  nextSteps: NextStep[];
+  paging?: Paging | null;
+  error?: ErrorEnvelope | null;
+}
+export interface DependentsResult {
+  libraryId: string;
+  version: string | null;
+  dependents: Array<{
+    libraryId: string;
+    version: string | null;
+    relationKind: string;
+    specifier: string | null;
+    citation: string;
+  }>;
+  paging: Paging;
+}
 export interface ReleaseEntry {
   libraryId: string;
   version: string;
@@ -136,7 +243,6 @@ export interface ReleaseEntry {
   citations: string[];
   confidenceBp: number;
 }
-
 export interface ChangeEvent {
   releaseEntryId: number | null;
   libraryId: string;
@@ -154,7 +260,6 @@ export interface ChangeEvent {
   citation: string;
   confidenceBp: number;
 }
-
 export interface CompatibilityConstraint {
   libraryId: string;
   versionRange: string;
@@ -166,7 +271,6 @@ export interface CompatibilityConstraint {
   citation: string;
   evaluation: string;
 }
-
 export interface WorkspaceComposition {
   tenantScope: string;
   workspaceFingerprint: string;
@@ -181,7 +285,6 @@ export interface WorkspaceComposition {
   warnings: string[];
   citations: string[];
 }
-
 export interface UpgradePlan {
   planId: string;
   schemaVersion: number;
@@ -215,13 +318,11 @@ export interface UpgradePlan {
   analysisRunId: string | null;
   citations: string[];
 }
-
 export interface PlanFile extends UpgradePlan {
   createdAt: string;
   sha256: string;
   bodyMarkdown: string;
 }
-
 export interface AnalysisRun {
   runId: string;
   planId: string | null;
@@ -237,14 +338,6 @@ export interface AnalysisRun {
   startedAt: string;
   finishedAt: string | null;
 }
-
-export const ERROR_CODES = {
-  invalidManifest: "invalid_manifest",
-  payloadTooLarge: "payload_too_large",
-  unsupportedEcosystem: "unsupported_ecosystem",
-  workspacePathDenied: "workspace_path_denied",
-} as const;
-
 export interface CompositionRequest {
   requested: string[];
   manifests: ManifestInput[];
@@ -253,7 +346,6 @@ export interface CompositionRequest {
   allowedRoots: string[];
   workspacePath: string | null;
 }
-
 export interface PlanPreviewRequest {
   targetEcosystem: string;
   targetLibrary: string;
@@ -266,3 +358,191 @@ export interface PlanPreviewRequest {
   unknowns: string[];
   citations: string[];
 }
+
+export type McpMode = "direct" | "code";
+export type CredentialKind = "api_token" | "mcp_credential";
+export interface CredentialConfig {
+  mode?: McpMode;
+  scopes: string[];
+  toolAllowlist: string[];
+  experimental: string[];
+  allExperimental: boolean;
+  tenantPolicyCaps: string[];
+}
+export interface CredentialRecord {
+  id: string;
+  kind: CredentialKind;
+  label: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  config: CredentialConfig;
+}
+export interface CreateCredentialRequest {
+  kind: CredentialKind;
+  label: string;
+  config: CredentialConfig;
+}
+export interface CreateCredentialResponse {
+  credential: CredentialRecord;
+  secretOnce: string;
+}
+
+export const DIRECT_TOOLS = [
+  "resolve-library-id",
+  "query-docs",
+  "search",
+  "get-dependents",
+  "resolve-composition",
+  "get-upgrade-guide",
+  "plan-upgrade",
+  "grep-code",
+  "glob-code",
+  "read-code",
+  "find-symbol",
+  "diff-code",
+] as const;
+export type DirectTool = (typeof DIRECT_TOOLS)[number];
+export const CORE_TOOLS = ["resolve-library-id", "query-docs"] as const;
+export const DEFAULT_ON_TOOLS = [
+  "search",
+  "get-dependents",
+  "resolve-composition",
+  "get-upgrade-guide",
+  "plan-upgrade",
+] as const;
+export const SOURCE_CODE_TOOLS = [
+  "grep-code",
+  "glob-code",
+  "read-code",
+  "find-symbol",
+  "diff-code",
+] as const;
+export const CODE_MODE_META_TOOLS = ["docs", "search", "execute"] as const;
+export const VESSEL_METHODS = [
+  "vessel.resolveLibraryId",
+  "vessel.queryDocs",
+  "vessel.search",
+  "vessel.getDependents",
+  "vessel.resolveComposition",
+  "vessel.getUpgradeGuide",
+  "vessel.planUpgrade",
+  "vessel.grepCode",
+  "vessel.globCode",
+  "vessel.readCode",
+  "vessel.findSymbol",
+  "vessel.diffCode",
+] as const;
+export const CLI_EXIT = {
+  ok: 0,
+  usage: 2,
+  notFound: 3,
+  denied: 4,
+  conflict: 5,
+  unavailable: 6,
+  internal: 1,
+} as const;
+export interface ApiErrorBody {
+  error: ErrorEnvelope;
+  requestId: string;
+}
+
+export function makeAnswer(
+  partial: Partial<VesselAnswer> & Pick<VesselAnswer, "status" | "requestId">,
+): VesselAnswer {
+  return {
+    schemaVersion: ANSWER_SCHEMA_VERSION,
+    schemaId: ANSWER_SCHEMA_ID,
+    citations: [],
+    warnings: [],
+    nextSteps: [],
+    ...partial,
+  };
+}
+export function isCoreTool(name: string): boolean {
+  return (CORE_TOOLS as readonly string[]).includes(name);
+}
+export function isSourceTool(name: string): boolean {
+  return (SOURCE_CODE_TOOLS as readonly string[]).includes(name);
+}
+export function sourcePackEnabled(
+  allowlist: string[],
+  experimental: string[],
+  allExperimental: boolean,
+): boolean {
+  if (allExperimental) return true;
+  if (
+    experimental.includes("source-code") ||
+    experimental.includes("code-tools")
+  )
+    return true;
+  return allowlist.some((t) =>
+    (SOURCE_CODE_TOOLS as readonly string[]).includes(t),
+  );
+}
+export function toolAllowed(
+  name: string,
+  allowlist: string[],
+  experimental: string[],
+  allExperimental: boolean,
+): boolean {
+  if (isCoreTool(name)) return true;
+  const listed = allowlist.includes(name);
+  if (name === "diff-code") {
+    // diff-code requires the source-code pack and enables/assumes it when switched on.
+    return (
+      listed ||
+      experimental.includes("diff-code") ||
+      allExperimental ||
+      experimental.includes("source-code") ||
+      experimental.includes("code-tools")
+    );
+  }
+  if (isSourceTool(name))
+    return (
+      listed ||
+      experimental.includes(name) ||
+      experimental.includes("source-code") ||
+      experimental.includes("code-tools") ||
+      allExperimental
+    );
+  if (allowlist.length === 0)
+    return (DEFAULT_ON_TOOLS as readonly string[]).includes(name);
+  return listed;
+}
+export function effectiveTools(
+  allowlist: string[],
+  experimental: string[],
+  allExperimental: boolean,
+): string[] {
+  return (DIRECT_TOOLS as readonly string[]).filter((t) =>
+    toolAllowed(t, allowlist, experimental, allExperimental),
+  );
+}
+
+export const OPENAPI_INFO = {
+  title: "Vessel API",
+  version: "1.0.0",
+  description: "Agent-first Vessel API. Plan-only: no apply endpoints.",
+} as const;
+export const OPENAPI_PATHS = [
+  "/api/healthz",
+  "/api/readyz",
+  "/api/auth/session",
+  "/api/credentials",
+  "/api/credentials/{id}",
+  "/api/credentials/{id}/config",
+  "/api/libraries/{canonicalId}",
+  "/api/libraries/{canonicalId}/dependents",
+  "/api/search",
+  "/api/composition/resolve",
+  "/api/upgrade/guide",
+  "/api/upgrade/plan-preview",
+  "/api/jobs",
+  "/api/jobs/{id}",
+  "/api/admin/sources",
+  "/api/admin/jobs",
+  "/api/admin/diagnostics",
+  "/mcp",
+] as const;

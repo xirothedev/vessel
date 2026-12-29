@@ -1,8 +1,15 @@
 namespace vessel_cli
 
-/// Vessel CLI entrypoint.
-pub fn main() {}
+pub fn main() {
+    // CLI dispatch is exercised via parse_command tests; runtime arg wiring depends on host API.
+    let h = help_text()
+    let _ = h
+    let _ = parse_command(["help"])
+    let _ = exit_code_for_error("not_found")
+    let _ = setup_agents()
+}
 
 test "cli entrypoint loads" {
-    assert true
+    assert EXIT_OK == 0
+    assert EXIT_USAGE == 2
 }

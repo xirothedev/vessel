@@ -1,0 +1,261 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Vessel API",
+    "version": "1.0.0",
+    "description": "Agent-first Vessel API. Plan-only: no apply endpoints."
+  },
+  "x-vessel": {
+    "answerSchemaVersion": "1",
+    "answerSchemaId": "vessel.answer/v1",
+    "planOnly": true,
+    "mcpReadOnly": true
+  },
+  "paths": {
+    "/api/healthz": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/readyz": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/auth/session": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/credentials": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/credentials/{id}": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/credentials/{id}/config": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/libraries/{canonicalId}": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/libraries/{canonicalId}/dependents": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/search": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/composition/resolve": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/upgrade/guide": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/upgrade/plan-preview": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/jobs": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/admin/sources": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/admin/jobs": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/admin/diagnostics": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "invalid_id",
+          "invalid_cursor",
+          "invalid_manifest",
+          "payload_too_large",
+          "unsupported_ecosystem",
+          "workspace_path_denied",
+          "not_found",
+          "ambiguous_library",
+          "version_not_found",
+          "source_not_indexed",
+          "preparing",
+          "source_not_searchable",
+          "code_search_unavailable",
+          "tool_disabled",
+          "unauthorized",
+          "forbidden",
+          "conflict",
+          "rate_limited",
+          "internal"
+        ]
+      },
+      "DirectTool": {
+        "type": "string",
+        "enum": [
+          "resolve-library-id",
+          "query-docs",
+          "search",
+          "get-dependents",
+          "resolve-composition",
+          "get-upgrade-guide",
+          "plan-upgrade",
+          "grep-code",
+          "glob-code",
+          "read-code",
+          "find-symbol",
+          "diff-code"
+        ]
+      },
+      "VesselAnswer": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "schemaId",
+          "status",
+          "requestId",
+          "citations",
+          "warnings",
+          "nextSteps"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "1"
+          },
+          "schemaId": {
+            "const": "vessel.answer/v1"
+          },
+          "status": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "citations": {
+            "type": "array",
+            "items": {}
+          },
+          "warnings": {
+            "type": "array",
+            "items": {}
+          },
+          "nextSteps": {
+            "type": "array",
+            "items": {}
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,64 @@
+namespace vessel_mcp
+
+fn is_read_only_method(name: str) -> bool {
+    // No ingestion, no apply, no model calls, no workspace writes.
+    name == "resolve-library-id" || name == "query-docs" || name == "search" || name == "get-dependents" ||
+    name == "resolve-composition" || name == "get-upgrade-guide" || name == "plan-upgrade" ||
+    name == "grep-code" || name == "glob-code" || name == "read-code" || name == "find-symbol" || name == "diff-code"
+}
+
+priv fn method_denied_reason(name: str, hosted: bool, has_workspace_path: bool) -> Option<str> {
+    if !is_read_only_method(name) { return .Some(core.ApiErrorCode.ToolDisabled.code()) }
+    if hosted && has_workspace_path && name == "resolve-composition" { return .Some(core.ApiErrorCode.WorkspacePathDenied.code()) }
+    .None
+}
+
+fn normalize_alias_arg(name: str, arg: str) -> str {
+    // Context7 compatibility aliases
+    if name == "resolve-library-id" {
+        if arg == "userQuery" || arg == "question" { return "query" }
+    }
+    if name == "query-docs" {
+        if arg == "context7CompatibleLibraryID" || arg == "libraryID" || arg == "libraryName" { return "libraryId" }
+        if arg == "userQuery" || arg == "question" { return "query" }
+    }
+    arg.clone()
+}
+
+fn result_status_for_error(code: str) -> str {
+    if code == "source_not_indexed" || code == "preparing" { return "preparing" }
+    if code == "not_found" || code == "version_not_found" { return "not_found" }
+    if code == "ambiguous_library" { return "ambiguous" }
+    "error"
+}
+
+test "read only methods" {
+    assert is_read_only_method("query-docs")
+    assert is_read_only_method("diff-code")
+    assert !is_read_only_method("apply-plan")
+    assert !is_read_only_method("ingest")
+}
+
+test "hosted workspace denied only for composition workspace path" {
+    let d = method_denied_reason("resolve-composition", true, true)
+    assert d.unwrap_or("") == "workspace_path_denied"
+    let ok = method_denied_reason("resolve-composition", true, false)
+    assert ok.is_none()
+    let local = method_denied_reason("resolve-composition", false, true)
+    assert local.is_none()
+}
+
+test "arg aliases normalize" {
+    assert normalize_alias_arg("query-docs", "context7CompatibleLibraryID") == "libraryId"
+    assert normalize_alias_arg("query-docs", "question") == "query"
+    assert normalize_alias_arg("resolve-library-id", "userQuery") == "query"
+    assert normalize_alias_arg("search", "query") == "query"
+}
+
+test "error status mapping" {
+    assert result_status_for_error("preparing") == "preparing"
+    assert result_status_for_error("source_not_indexed") == "preparing"
+    assert result_status_for_error("not_found") == "not_found"
+    assert result_status_for_error("ambiguous_library") == "ambiguous"
+    assert result_status_for_error("tool_disabled") == "error"
+}

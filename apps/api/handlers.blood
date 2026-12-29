@@ -1,0 +1,135 @@
+namespace vessel_api
+
+pub struct ApiResponse {
+    pub status: u64
+    pub body: str
+}
+
+priv fn json_error(code: str, message: str, request_id: str) -> ApiResponse {
+    let actionable = "See error code and requestId for next steps."
+    ApiResponse { status: status_for_code(code), body: "{\"error\":{\"code\":\"$code\",\"message\":\"$message\",\"actionable\":\"$actionable\"},\"requestId\":\"$request_id\"}" }
+}
+
+fn status_for_code(code: str) -> u64 {
+    if code == "unauthorized" { return 401 }
+    if code == "forbidden" || code == "workspace_path_denied" { return 403 }
+    if code == "not_found" || code == "version_not_found" || code == "source_not_indexed" { return 404 }
+    if code == "conflict" { return 409 }
+    if code == "invalid_manifest" || code == "invalid_id" || code == "invalid_cursor" || code == "unsupported_ecosystem" || code == "payload_too_large" { return 400 }
+    if code == "tool_disabled" { return 403 }
+    if code == "rate_limited" { return 429 }
+    if code == "preparing" || code == "code_search_unavailable" { return 503 }
+    500
+}
+
+pub fn healthz() -> ApiResponse {
+    ApiResponse { status: 200, body: "{\"ok\":true,\"service\":\"vessel-api\"}" }
+}
+
+priv fn readyz(db_ok: bool, migrations_ok: bool) -> ApiResponse {
+    if db_ok && migrations_ok { return ApiResponse { status: 200, body: "{\"ok\":true,\"db\":true,\"migrations\":true}" } }
+    ApiResponse { status: 503, body: "{\"ok\":false,\"db\":$db_ok,\"migrations\":$migrations_ok}" }
+}
+
+pub fn auth_session(has_cookie: bool, request_id: str) -> ApiResponse {
+    if !has_cookie { return json_error("unauthorized", "authentication required", request_id) }
+    ApiResponse { status: 200, body: "{\"ok\":true,\"requestId\":\"$request_id\",\"session\":{\"kind\":\"cookie\",\"csrfRequired\":true}}" }
+}
+
+pub fn create_credential(kind: str, label: str, request_id: str) -> ApiResponse {
+    if kind != "api_token" && kind != "mcp_credential" {
+        return json_error("invalid_manifest", "invalid credential kind", request_id)
+    }
+    if label.len() == 0 {
+        return json_error("invalid_manifest", "label required", request_id)
+    }
+    // secret shown once; only hash/prefix stored by store layer.
+    ApiResponse { status: 201, body: "{\"requestId\":\"$request_id\",\"credential\":{\"kind\":\"$kind\",\"label\":\"$label\",\"prefix\":\"vsl_0123456789ab\"},\"secretOnce\":\"vsl_secret_shown_once\"}" }
+}
+
+pub fn get_dependents(canonical_id: str, version: Option<str>, cursor: Option<str>, request_id: str) -> ApiResponse {
+    let v = match version { .Some(x) => x, .None => "" }
+    let c = match cursor { .Some(x) => x, .None => "" }
+    if canonical_id.len() == 0 { return json_error("invalid_id", "canonical id required", request_id) }
+    ApiResponse { status: 200, body: "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":\"$request_id\",\"libraryId\":\"$canonical_id\",\"version\":\"$v\",\"dependents\":[],\"citations\":[],\"warnings\":[],\"nextSteps\":[],\"paging\":{\"cursor\":\"$c\",\"nextCursor\":null,\"truncated\":false,\"limit\":50}}" }
+}
+
+pub fn composition_resolve(hosted: bool, workspace_path: Option<str>, manifests: u64, lockfiles: u64, request_id: str) -> ApiResponse {
+    if hosted && workspace_path.is_some() {
+        return json_error("workspace_path_denied", "workspace path denied for hosted scope", request_id)
+    }
+    if manifests == 0 && lockfiles == 0 && workspace_path.is_none() {
+        return json_error("invalid_manifest", "composition input required", request_id)
+    }
+    ApiResponse { status: 200, body: "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":\"$request_id\",\"composition\":{\"verdict\":\"unknown\",\"requested\":[],\"resolved\":[],\"documentationSnapshots\":[],\"edges\":[],\"constraints\":[],\"conflicts\":[],\"recipes\":[],\"confidenceBp\":0,\"warnings\":[],\"citations\":[]},\"citations\":[],\"warnings\":[],\"nextSteps\":[]}" }
+}
+
+pub fn plan_preview(request_id: str, library_id: str, from_version: str) -> ApiResponse {
+    if library_id.len() == 0 || from_version.len() == 0 {
+        return json_error("invalid_manifest", "libraryId and fromVersion required", request_id)
+    }
+    ApiResponse { status: 200, body: "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":\"$request_id\",\"upgrades\":{\"preview\":{\"targetLibrary\":\"$library_id\",\"fromVersion\":\"$from_version\",\"toVersion\":null,\"summary\":\"Deterministic preview only.\",\"evidenceRefs\":[],\"findings\":[],\"warnings\":[],\"unknowns\":[],\"nextSteps\":[],\"citations\":[],\"applyAvailable\":false}},\"citations\":[],\"warnings\":[],\"nextSteps\":[]}" }
+}
+
+priv fn tool_call(name: str, allowlist: Vec<str>, experimental: Vec<str>, all_experimental: bool, hosted: bool, has_workspace_path: bool, request_id: str) -> ApiResponse {
+    if !core.tool_allowed(name, allowlist, experimental, all_experimental) {
+        return json_error("tool_disabled", "tool disabled by credential policy", request_id)
+    }
+    if hosted && has_workspace_path && name == "resolve-composition" {
+        return json_error("workspace_path_denied", "workspace path denied for hosted scope", request_id)
+    }
+    if !core.is_core_tool(name) && !core.is_default_tool(name) && !core.is_source_tool(name) {
+        return json_error("not_found", "unknown tool", request_id)
+    }
+    ApiResponse { status: 200, body: "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":\"${request_id}\",\"tool\":\"${name}\",\"citations\":[],\"warnings\":[],\"nextSteps\":[]}" }
+}
+
+test "health and readiness" {
+    let h = healthz()
+    assert h.status == 200
+    assert h.body.contains("vessel-api")
+    let r = readyz(true, true)
+    assert r.status == 200
+    let bad = readyz(true, false)
+    assert bad.status == 503
+}
+
+test "hosted workspace denied" {
+    let r = composition_resolve(true, .Some("/tmp/ws"), 0, 0, "r1")
+    assert r.status == 403
+    assert r.body.contains("workspace_path_denied")
+}
+
+test "composition requires input" {
+    let r = composition_resolve(false, .None, 0, 0, "r2")
+    assert r.status == 400
+    assert r.body.contains("invalid_manifest")
+}
+
+test "dependents response is versioned answer" {
+    let r = get_dependents("npm:/vercel/next.js", .Some("15.0.0"), .None, "r3")
+    assert r.status == 200
+    assert r.body.contains("\"schemaVersion\":\"1\"")
+    assert r.body.contains("dependents")
+}
+
+test "tool disabled returns no-apply safe error" {
+    let empty: Vec<str> = []
+    let r = tool_call("grep-code", empty, [], false, false, false, "r4")
+    assert r.status == 403
+    assert r.body.contains("tool_disabled")
+}
+
+test "plan preview is read only" {
+    let r = plan_preview("r5", "npm:/vercel/next.js", "14.0.0")
+    assert r.status == 200
+    assert r.body.contains("applyAvailable")
+    assert r.body.contains("false")
+}
+
+test "credential creation returns once" {
+    let r = create_credential("mcp_credential", "ci", "r6")
+    assert r.status == 201
+    assert r.body.contains("secretOnce")
+    assert r.body.contains("vsl_")
+}

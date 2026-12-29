@@ -12,3 +12,6 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Server auto-update**: The enabled-by-default background behavior for self-host deployments that installs a signed release when the server is idle, runs backup/migration, and restarts services with health verification.
 - **Self-host server bundle**: The versioned self-host release artifact containing the server services, startup config template, and installer/updater tooling.
 - **Operator lifecycle command**: A non-interactive, JSON-capable operator command such as `init`, `migrate`, `backup`, `restore`, or `doctor` run against the shared deployment config.
+
+- **Command dispatch**: `command.blood` parses argv into typed commands with `--json` and stable exit codes.
+- **Bootstrap installer**: User-side script that installs CLI/MCP binaries and points to `vessel setup`; BYOK keys remain user-side.
