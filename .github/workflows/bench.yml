@@ -1,0 +1,81 @@
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  storage-bench:
+    name: Storage benchmark (SQLite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      BLOOD_CC: clang
+      VESSEL_BENCH_NO_PG: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang time
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Blood CLI (pinned 0.0.23)
+        run: |
+          set -euo pipefail
+          ver=0.0.23
+          platform="$(uname -sm)"
+          case "$platform" in
+            "Linux x86_64") host=linux-x86_64 ;;
+            *) echo "unsupported platform: $platform" >&2; exit 1 ;;
+          esac
+          dir="$HOME/.local/blood"
+          rm -rf "$dir"
+          tmp="$(mktemp -d "$HOME/.local/blood.XXXXXX")"
+          cleanup() { rm -rf "$tmp"; }
+          trap cleanup EXIT
+          archive="blood-${ver}-${host}.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (
+            cd "${tmp}"
+            grep "  ${archive}\$" SHA256SUMS.txt > archive.sha256
+            sha256sum -c archive.sha256
+          )
+          mkdir "${tmp}/install"
+          tar -xzf "${tmp}/${archive}" -C "${tmp}/install"
+          if [ ! -x "${tmp}/install/blood" ] || [ ! -s "${tmp}/install/std-store/sysroot.k2" ]; then
+            echo "expected blood and std-store at archive root" >&2
+            exit 1
+          fi
+          mv "${tmp}/install" "${dir}"
+          trap - EXIT
+          cleanup
+          echo "${dir}" >> "$GITHUB_PATH"
+
+      - name: Verify Blood CLI
+        run: blood --version
+
+      - name: Run storage benchmark
+        run: bash scripts/bench-storage.sh

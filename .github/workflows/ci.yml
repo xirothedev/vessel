@@ -1,0 +1,237 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: Quality gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BLOOD_CC: clang
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Cache Bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Blood CLI (pinned 0.0.23)
+        run: |
+          set -euo pipefail
+          ver=0.0.23
+          platform="$(uname -sm)"
+          case "$platform" in
+            "Linux x86_64") host=linux-x86_64 ;;
+            *) echo "unsupported platform: $platform" >&2; exit 1 ;;
+          esac
+          dir="$HOME/.local/blood"
+          rm -rf "$dir"
+          tmp="$(mktemp -d "$HOME/.local/blood.XXXXXX")"
+          cleanup() { rm -rf "$tmp"; }
+          trap cleanup EXIT
+          archive="blood-${ver}-${host}.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (
+            cd "${tmp}"
+            grep "  ${archive}\$" SHA256SUMS.txt > archive.sha256
+            sha256sum -c archive.sha256
+          )
+          mkdir "${tmp}/install"
+          tar -xzf "${tmp}/${archive}" -C "${tmp}/install"
+          if [ ! -x "${tmp}/install/blood" ] || [ ! -s "${tmp}/install/std-store/sysroot.k2" ]; then
+            echo "expected blood and std-store at archive root" >&2
+            exit 1
+          fi
+          mv "${tmp}/install" "${dir}"
+          trap - EXIT
+          cleanup
+          echo "${dir}" >> "$GITHUB_PATH"
+
+      - name: Verify Blood CLI
+        run: blood --version
+
+      - name: Generate Next.js route types
+        run: |
+          set -euo pipefail
+          bunx next typegen apps/web
+          bunx next typegen apps/admin
+
+      - name: Format check (tracked files only)
+        run: |
+          set -euo pipefail
+          git ls-files -z | while IFS= read -r -d '' f; do
+            if [ -L "$f" ]; then continue; fi
+            printf '%s\0' "$f"
+          done | xargs -0 -r bun fmt --check --ignore-unknown --log-level warn
+
+      - name: Whitespace check
+        run: git diff --check
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Typecheck
+        run: bun run check
+
+      - name: Tests
+        run: bun run test
+
+      - name: Build web app
+        run: bun --cwd apps/web run build
+
+      - name: Build admin app
+        run: bun --cwd apps/admin run build
+
+  postgres-redis-parity:
+    name: Postgres 17 + Redis parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: [quality]
+    env:
+      BLOOD_CC: clang
+      VESSEL_PG_ADMIN_SOCKET: 127.0.0.1
+      VESSEL_PG_PORT: 5433
+      PGUSER: postgres
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Cache Bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang redis-server postgresql-client-17 || sudo apt-get install -y --no-install-recommends clang redis-server postgresql-client
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Blood CLI (pinned 0.0.23)
+        run: |
+          set -euo pipefail
+          ver=0.0.23
+          platform="$(uname -sm)"
+          case "$platform" in
+            "Linux x86_64") host=linux-x86_64 ;;
+            *) echo "unsupported platform: $platform" >&2; exit 1 ;;
+          esac
+          dir="$HOME/.local/blood"
+          rm -rf "$dir"
+          tmp="$(mktemp -d "$HOME/.local/blood.XXXXXX")"
+          cleanup() { rm -rf "$tmp"; }
+          trap cleanup EXIT
+          archive="blood-${ver}-${host}.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (
+            cd "${tmp}"
+            grep "  ${archive}\$" SHA256SUMS.txt > archive.sha256
+            sha256sum -c archive.sha256
+          )
+          mkdir "${tmp}/install"
+          tar -xzf "${tmp}/${archive}" -C "${tmp}/install"
+          if [ ! -x "${tmp}/install/blood" ] || [ ! -s "${tmp}/install/std-store/sysroot.k2" ]; then
+            echo "expected blood and std-store at archive root" >&2
+            exit 1
+          fi
+          mv "${tmp}/install" "${dir}"
+          trap - EXIT
+          cleanup
+          echo "${dir}" >> "$GITHUB_PATH"
+
+      - name: Verify Blood CLI
+        run: blood --version
+
+      - name: Wait for Postgres
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            if pg_isready -h 127.0.0.1 -p 5433 -U postgres >/dev/null 2>&1; then
+              echo "postgres ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "postgres not ready" >&2
+          exit 1
+
+      - name: Run Postgres/Redis parity tests
+        run: bash scripts/test-pg.sh
+
+      - name: Verify cleanup (no leftover test databases)
+        run: |
+          set -euo pipefail
+          count=$(psql -h 127.0.0.1 -p 5433 -U postgres -d postgres -At -c "SELECT count(*) FROM pg_database WHERE datname LIKE 'vessel_t%';")
+          echo "leftover vessel_t databases: $count"
+          test "$count" = "0"
