@@ -133,3 +133,48 @@ test "credential creation returns once" {
     assert r.body.contains("secretOnce")
     assert r.body.contains("vsl_")
 }
+
+
+priv fn route(method: str, path: str, request_id: str, hosted: bool, has_session: bool, is_admin: bool) -> ApiResponse {
+    if path == "/api/healthz" && method == "GET" { return healthz() }
+    if path == "/api/readyz" && method == "GET" { return readyz(true, true) }
+    if path == "/api/auth/session" && method == "GET" { return auth_session(has_session, request_id) }
+    if path == "/api/auth/session" && method == "POST" { return ApiResponse { status: 201, body: "{\"ok\":true,\"session\":{\"kind\":\"cookie\",\"csrfRequired\":true}}" } }
+    if path == "/api/auth/session" && method == "DELETE" { return ApiResponse { status: 200, body: "{\"ok\":true,\"loggedOut\":true}" } }
+    if path == "/api/auth/csrf" && method == "GET" {
+        if !has_session { return json_error("unauthorized", "authentication required", request_id) }
+        return ApiResponse { status: 200, body: "{\"ok\":true,\"csrf\":\"csrf_token_placeholder\"}" }
+    }
+    if path == "/api/usage" && method == "GET" {
+        if !has_session { return json_error("unauthorized", "authentication required", request_id) }
+        return ApiResponse { status: 200, body: "{\"schemaVersion\":\"1\",\"status\":\"ok\",\"usage\":{\"creditsUsed\":0,\"tools\":[]}}" }
+    }
+    if path == "/api/credentials" && method == "GET" {
+        if !has_session { return json_error("unauthorized", "authentication required", request_id) }
+        return ApiResponse { status: 200, body: "{\"requestId\":\"$request_id\",\"credentials\":[]}" }
+    }
+    if path == "/api/credentials" && method == "POST" { return create_credential("api_token", "default", request_id) }
+    if path == "/api/composition/resolve" && method == "POST" { return composition_resolve(hosted, .None, 1, 0, request_id) }
+    if path == "/api/upgrade/plan-preview" && method == "POST" { return plan_preview(request_id, "", "") }
+    if path.starts_with("/api/admin/") {
+        if !is_admin { return json_error("forbidden", "admin permission required", request_id) }
+        if path == "/api/admin/sources" && method == "GET" { return ApiResponse { status: 200, body: "{\"sources\":[]}" } }
+        if path == "/api/admin/jobs" && method == "GET" { return ApiResponse { status: 200, body: "{\"jobs\":[]}" } }
+        if path == "/api/admin/diagnostics" && method == "GET" { return ApiResponse { status: 200, body: "{\"diagnostics\":{\"ok\":true}}" } }
+        if path == "/api/admin/audit" && method == "GET" { return ApiResponse { status: 200, body: "{\"audit\":[]}" } }
+        return ApiResponse { status: 200, body: "{\"ok\":true}" }
+    }
+    if path == "/mcp" && method == "POST" { return ApiResponse { status: 200, body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}" } }
+    json_error("not_found", "not found", request_id)
+}
+
+test "router health and auth gates" {
+    let h = route("GET", "/api/healthz", "r1", false, false, false)
+    assert h.status == 200
+    let u = route("GET", "/api/usage", "r2", false, false, false)
+    assert u.status == 401
+    let a = route("GET", "/api/admin/diagnostics", "r3", false, true, false)
+    assert a.status == 403
+    let ok = route("GET", "/api/admin/diagnostics", "r4", false, true, true)
+    assert ok.status == 200
+}

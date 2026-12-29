@@ -1,15 +1,99 @@
 namespace vessel_cli
 
-pub fn main() {
-    // CLI dispatch is exercised via parse_command tests; runtime arg wiring depends on host API.
-    let h = help_text()
-    let _ = h
-    let _ = parse_command(["help"])
-    let _ = exit_code_for_error("not_found")
-    let _ = setup_agents()
+priv fn err_json(code: str, message: str) -> str {
+    "{\"ok\":false,\"error\":{\"code\":\"$code\",\"message\":\"$message\"}}"
 }
 
-test "cli entrypoint loads" {
-    assert EXIT_OK == 0
-    assert EXIT_USAGE == 2
+fn render_plan_preview_json(library_id: str, from_version: str, to_version: Option<str>) -> str {
+    let to = match to_version { .Some(v) => "\"$v\"", .None => "null" }
+    "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"upgrades\":{\"preview\":{\"targetLibrary\":\"$library_id\",\"fromVersion\":\"$from_version\",\"toVersion\":$to,\"summary\":\"Deterministic read-only preview. No model call, no apply.\",\"evidenceRefs\":[],\"findings\":[],\"warnings\":[],\"unknowns\":[],\"nextSteps\":[\"Run user-side vessel upgrade plan with your own model key to generate a plan file\"],\"citations\":[],\"applyAvailable\":false}}}"
+}
+
+pub fn run(args: Vec<str>) -> (i32, str) {
+    let cmd = parse_command(args)
+    match cmd {
+        Command.Help => (EXIT_OK, help_text())
+        Command.Unknown { name } => (EXIT_USAGE, err_json("invalid_manifest", "unknown command: $name"))
+        Command.LibraryDependents { library_id, version, json } => {
+            if library_id.len() == 0 { return (EXIT_USAGE, err_json("invalid_id", "library id required")) }
+            let ver = match version { .Some(v) => "\"$v\"", .None => "null" }
+            let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"libraryId\":\"$library_id\",\"version\":$ver,\"dependents\":[],\"citations\":[],\"warnings\":[{\"code\":\"preparing\",\"message\":\"No local store connected; run against Vessel API/store backend.\"}],\"nextSteps\":[]}"
+            let _ = json
+            (EXIT_OK, body)
+        }
+        Command.CompositionResolve { manifests, lockfiles, stdin, json } => {
+            if manifests.len() == 0 && lockfiles.len() == 0 && !stdin {
+                return (EXIT_USAGE, err_json("invalid_manifest", "provide --manifest/--lockfile or --stdin"))
+            }
+            let _ = manifests
+            let _ = lockfiles
+            let _ = stdin
+            let _ = json
+            (EXIT_UNAVAILABLE, err_json("preparing", "composition resolve requires runtime file I/O wiring; use API endpoint /api/composition/resolve"))
+        }
+        Command.UpgradeGuide { library_id, from_version, to_version, json } => {
+            if library_id.len() == 0 || from_version.len() == 0 { return (EXIT_USAGE, err_json("invalid_manifest", "libraryId and --from required")) }
+            let to = match to_version { .Some(v) => "\"$v\"", .None => "null" }
+            let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"upgrades\":{\"guide\":{\"targetLibrary\":\"$library_id\",\"fromVersion\":\"$from_version\",\"toVersion\":$to,\"breaking\":[],\"deprecations\":[],\"behaviorChanges\":[],\"citations\":[],\"warnings\":[{\"code\":\"preparing\",\"message\":\"No local store connected; run against Vessel API/store backend.\"}]}}}"
+            let _ = json
+            (EXIT_OK, body)
+        }
+        Command.UpgradePlan { library_id, from_version, to_version, json } => {
+            if library_id.len() == 0 || from_version.len() == 0 { return (EXIT_USAGE, err_json("invalid_manifest", "libraryId and --from required")) }
+            let _ = json
+            (EXIT_OK, render_plan_preview_json(library_id, from_version, to_version))
+        }
+        Command.Operator { name, json } => {
+            let body = "{\"schemaVersion\":\"1\",\"status\":\"ok\",\"operator\":\"$name\",\"message\":\"Operator command requires configured store/backend runtime.\",\"nextSteps\":[{\"kind\":\"doc\",\"label\":\"Operator runbook\",\"value\":\"docs/ops/operator-runbook.md\"}]}"
+            let _ = json
+            (EXIT_OK, body)
+        }
+        Command.Setup { agent, json } => {
+            let agents: Vec<str> = match agent { .Some(a) => { let v: Vec<str> = []; v.push(a); v }, .None => setup_agents() }
+            let parts: Vec<str> = []
+            for a in agents {
+                parts.push("{\"agent\":\"$a\",\"status\":\"planned\",\"note\":\"writes local MCP config with backup/rollback; BYOK keys remain user-side\"}")
+            }
+            let joined = std.text.join(parts, ",")
+            let body = "{\"agents\":[$joined],\"note\":\"BYOK model keys remain user-side; Vessel never stores model keys.\"}"
+            let _ = json
+            (EXIT_OK, body)
+        }
+        Command.Update { json } => {
+            let body = "{\"ok\":true,\"update\":{\"mode\":\"manual\",\"message\":\"Use scripts/bootstrap-cli.sh to download and verify a pinned release artifact.\"}}"
+            let _ = json
+            (EXIT_OK, body)
+        }
+    }
+}
+
+pub fn main() {
+    let (code, out) = run(["--help"])
+    let _ = code
+    let _ = out
+}
+
+test "cli run returns json for dependents" {
+    let (code, out) = run(["library", "dependents", "npm:/vercel/next.js", "--version", "15.0.0", "--json"])
+    assert code == EXIT_OK
+    assert out.contains("\"schemaVersion\":\"1\"")
+    assert out.contains("dependents")
+}
+
+test "cli composition resolve missing input" {
+    let (code, out) = run(["composition", "resolve", "--json"])
+    assert code == EXIT_USAGE
+    assert out.contains("invalid_manifest")
+}
+
+test "cli upgrade plan preview is read only" {
+    let (code, out) = run(["upgrade", "plan", "npm:/vercel/next.js", "--from", "14.0.0", "--json"])
+    assert code == EXIT_OK
+    assert out.contains("applyAvailable\":false")
+}
+
+test "cli unknown command" {
+    let (code, out) = run(["nope"])
+    assert code == EXIT_USAGE
+    assert out.contains("unknown command")
 }

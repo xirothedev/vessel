@@ -19,7 +19,9 @@ pub fn main() {
     let _ = d.status
     let _ = comp.status
     let _ = p.status
+    let routed = route("GET", "/api/healthz", "r6", false, false, false)
     let _ = t.status
+    let _ = routed.status
 }
 
 test "api entrypoint loads" {

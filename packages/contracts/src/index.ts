@@ -318,76 +318,6 @@ export interface UpgradePlan {
   analysisRunId: string | null;
   citations: string[];
 }
-export interface PlanFile extends UpgradePlan {
-  createdAt: string;
-  sha256: string;
-  bodyMarkdown: string;
-}
-export interface AnalysisRun {
-  runId: string;
-  planId: string | null;
-  kind: string;
-  state: string;
-  modelProvider: string | null;
-  modelName: string | null;
-  promptVersion: string | null;
-  outputSchemaVersion: string | null;
-  inputHash: string;
-  warnings: string[];
-  error: string | null;
-  startedAt: string;
-  finishedAt: string | null;
-}
-export interface CompositionRequest {
-  requested: string[];
-  manifests: ManifestInput[];
-  lockfiles: LockfileInput[];
-  hosted: boolean;
-  allowedRoots: string[];
-  workspacePath: string | null;
-}
-export interface PlanPreviewRequest {
-  targetEcosystem: string;
-  targetLibrary: string;
-  fromVersion: string | null;
-  toVersion: string | null;
-  evidenceRefs: string[];
-  summary: string;
-  findings: string[];
-  warnings: string[];
-  unknowns: string[];
-  citations: string[];
-}
-
-export type McpMode = "direct" | "code";
-export type CredentialKind = "api_token" | "mcp_credential";
-export interface CredentialConfig {
-  mode?: McpMode;
-  scopes: string[];
-  toolAllowlist: string[];
-  experimental: string[];
-  allExperimental: boolean;
-  tenantPolicyCaps: string[];
-}
-export interface CredentialRecord {
-  id: string;
-  kind: CredentialKind;
-  label: string;
-  prefix: string;
-  createdAt: string;
-  lastUsedAt: string | null;
-  revokedAt: string | null;
-  config: CredentialConfig;
-}
-export interface CreateCredentialRequest {
-  kind: CredentialKind;
-  label: string;
-  config: CredentialConfig;
-}
-export interface CreateCredentialResponse {
-  credential: CredentialRecord;
-  secretOnce: string;
-}
 
 export const DIRECT_TOOLS = [
   "resolve-library-id",
@@ -404,67 +334,247 @@ export const DIRECT_TOOLS = [
   "diff-code",
 ] as const;
 export type DirectTool = (typeof DIRECT_TOOLS)[number];
+
+export const CODE_MODE_META_TOOLS = ["docs", "search", "execute"] as const;
 export const CORE_TOOLS = ["resolve-library-id", "query-docs"] as const;
-export const DEFAULT_ON_TOOLS = [
+export const DEFAULT_TOOLS = [
   "search",
   "get-dependents",
   "resolve-composition",
   "get-upgrade-guide",
   "plan-upgrade",
 ] as const;
-export const SOURCE_CODE_TOOLS = [
+export const SOURCE_TOOLS = [
   "grep-code",
   "glob-code",
   "read-code",
   "find-symbol",
   "diff-code",
 ] as const;
-export const CODE_MODE_META_TOOLS = ["docs", "search", "execute"] as const;
-export const VESSEL_METHODS = [
-  "vessel.resolveLibraryId",
-  "vessel.queryDocs",
-  "vessel.search",
-  "vessel.getDependents",
-  "vessel.resolveComposition",
-  "vessel.getUpgradeGuide",
-  "vessel.planUpgrade",
-  "vessel.grepCode",
-  "vessel.globCode",
-  "vessel.readCode",
-  "vessel.findSymbol",
-  "vessel.diffCode",
-] as const;
-export const CLI_EXIT = {
+
+export const VESSEL_METHODS: Record<string, DirectTool> = {
+  "vessel.resolveLibraryId": "resolve-library-id",
+  "vessel.queryDocs": "query-docs",
+  "vessel.search": "search",
+  "vessel.getDependents": "get-dependents",
+  "vessel.resolveComposition": "resolve-composition",
+  "vessel.getUpgradeGuide": "get-upgrade-guide",
+  "vessel.planUpgrade": "plan-upgrade",
+  "vessel.grepCode": "grep-code",
+  "vessel.globCode": "glob-code",
+  "vessel.readCode": "read-code",
+  "vessel.findSymbol": "find-symbol",
+  "vessel.diffCode": "diff-code",
+};
+
+export type HttpMethod = "get" | "post" | "put" | "patch" | "delete";
+export interface PathSpec {
+  method: HttpMethod;
+  auth: "none" | "session" | "bearer" | "session_or_bearer" | "admin";
+  request?: string;
+  response?: string;
+}
+export const OPENAPI_INFO = {
+  title: "Vessel API",
+  version: "1.0.0",
+  description:
+    "Agent-first Vessel API. Plan-only: no apply endpoints. MCP is read-only.",
+} as const;
+export const OPENAPI_PATHS: Record<
+  string,
+  Partial<Record<HttpMethod, PathSpec>>
+> = {
+  "/api/healthz": { get: { method: "get", auth: "none", response: "Health" } },
+  "/api/readyz": { get: { method: "get", auth: "none", response: "Ready" } },
+  "/api/auth/session": {
+    get: { method: "get", auth: "session", response: "Session" },
+    post: {
+      method: "post",
+      auth: "none",
+      request: "SessionCreate",
+      response: "Session",
+    },
+    delete: { method: "delete", auth: "session", response: "Session" },
+  },
+  "/api/auth/csrf": {
+    get: { method: "get", auth: "session", response: "Csrf" },
+  },
+  "/api/credentials": {
+    get: {
+      method: "get",
+      auth: "session_or_bearer",
+      response: "CredentialList",
+    },
+    post: {
+      method: "post",
+      auth: "session_or_bearer",
+      request: "CredentialCreate",
+      response: "CredentialCreatedOnce",
+    },
+  },
+  "/api/credentials/{id}": {
+    get: { method: "get", auth: "session_or_bearer", response: "Credential" },
+    delete: {
+      method: "delete",
+      auth: "session_or_bearer",
+      response: "CredentialRevoked",
+    },
+  },
+  "/api/credentials/{id}/config": {
+    get: {
+      method: "get",
+      auth: "session_or_bearer",
+      response: "CredentialConfig",
+    },
+    put: {
+      method: "put",
+      auth: "session_or_bearer",
+      request: "CredentialConfig",
+      response: "CredentialConfig",
+    },
+  },
+  "/api/libraries/{canonicalId}": {
+    get: { method: "get", auth: "session_or_bearer", response: "VesselAnswer" },
+  },
+  "/api/libraries/{canonicalId}/dependents": {
+    get: { method: "get", auth: "session_or_bearer", response: "VesselAnswer" },
+  },
+  "/api/search": {
+    get: { method: "get", auth: "session_or_bearer", response: "VesselAnswer" },
+  },
+  "/api/composition/resolve": {
+    post: {
+      method: "post",
+      auth: "session_or_bearer",
+      request: "CompositionResolveRequest",
+      response: "VesselAnswer",
+    },
+  },
+  "/api/upgrade/guide": {
+    get: { method: "get", auth: "session_or_bearer", response: "VesselAnswer" },
+  },
+  "/api/upgrade/plan-preview": {
+    post: {
+      method: "post",
+      auth: "session_or_bearer",
+      request: "PlanPreviewRequest",
+      response: "VesselAnswer",
+    },
+  },
+  "/api/jobs": {
+    get: { method: "get", auth: "session_or_bearer", response: "JobList" },
+    post: {
+      method: "post",
+      auth: "session_or_bearer",
+      request: "JobCreate",
+      response: "Job",
+    },
+  },
+  "/api/jobs/{id}": {
+    get: { method: "get", auth: "session_or_bearer", response: "Job" },
+  },
+  "/api/usage": {
+    get: { method: "get", auth: "session_or_bearer", response: "Usage" },
+  },
+  "/api/admin/sources": {
+    get: { method: "get", auth: "admin", response: "SourceList" },
+    post: {
+      method: "post",
+      auth: "admin",
+      request: "SourceCreate",
+      response: "Source",
+    },
+  },
+  "/api/admin/sources/{id}": {
+    get: { method: "get", auth: "admin", response: "Source" },
+    put: {
+      method: "put",
+      auth: "admin",
+      request: "SourceUpdate",
+      response: "Source",
+    },
+  },
+  "/api/admin/sources/{id}/test": {
+    post: { method: "post", auth: "admin", response: "SourceTest" },
+  },
+  "/api/admin/sources/{id}/enable": {
+    post: { method: "post", auth: "admin", response: "Source" },
+  },
+  "/api/admin/sources/{id}/disable": {
+    post: { method: "post", auth: "admin", response: "Source" },
+  },
+  "/api/admin/jobs": {
+    get: { method: "get", auth: "admin", response: "JobList" },
+  },
+  "/api/admin/jobs/pause": {
+    post: { method: "post", auth: "admin", response: "QueueControl" },
+  },
+  "/api/admin/jobs/resume": {
+    post: { method: "post", auth: "admin", response: "QueueControl" },
+  },
+  "/api/admin/jobs/drain": {
+    post: { method: "post", auth: "admin", response: "QueueControl" },
+  },
+  "/api/admin/jobs/cancel": {
+    post: {
+      method: "post",
+      auth: "admin",
+      request: "BulkCancel",
+      response: "BulkCancelResult",
+    },
+  },
+  "/api/admin/jobs/retry": {
+    post: {
+      method: "post",
+      auth: "admin",
+      request: "JobRetry",
+      response: "Job",
+    },
+  },
+  "/api/admin/diagnostics": {
+    get: { method: "get", auth: "admin", response: "Diagnostics" },
+  },
+  "/api/admin/audit": {
+    get: { method: "get", auth: "admin", response: "AuditList" },
+  },
+  "/api/admin/settings": {
+    get: { method: "get", auth: "admin", response: "Settings" },
+    put: {
+      method: "put",
+      auth: "admin",
+      request: "Settings",
+      response: "Settings",
+    },
+  },
+  "/mcp": { post: { method: "post", auth: "bearer", response: "McpResponse" } },
+};
+
+export const CLI_EXIT_CODES = {
   ok: 0,
+  internal: 1,
   usage: 2,
   notFound: 3,
   denied: 4,
   conflict: 5,
   unavailable: 6,
-  internal: 1,
 } as const;
-export interface ApiErrorBody {
-  error: ErrorEnvelope;
-  requestId: string;
-}
 
-export function makeAnswer(
-  partial: Partial<VesselAnswer> & Pick<VesselAnswer, "status" | "requestId">,
-): VesselAnswer {
-  return {
-    schemaVersion: ANSWER_SCHEMA_VERSION,
-    schemaId: ANSWER_SCHEMA_ID,
-    citations: [],
-    warnings: [],
-    nextSteps: [],
-    ...partial,
-  };
-}
+export const MCP_CODE_MODE_LIMITS = {
+  wallMs: 2000,
+  cpuMs: 1000,
+  memoryMb: 64,
+  outputBytes: 65536,
+  maxCalls: 64,
+} as const;
+
 export function isCoreTool(name: string): boolean {
   return (CORE_TOOLS as readonly string[]).includes(name);
 }
 export function isSourceTool(name: string): boolean {
-  return (SOURCE_CODE_TOOLS as readonly string[]).includes(name);
+  return (SOURCE_TOOLS as readonly string[]).includes(name);
+}
+export function isDefaultTool(name: string): boolean {
+  return (DEFAULT_TOOLS as readonly string[]).includes(name);
 }
 export function sourcePackEnabled(
   allowlist: string[],
@@ -477,9 +587,7 @@ export function sourcePackEnabled(
     experimental.includes("code-tools")
   )
     return true;
-  return allowlist.some((t) =>
-    (SOURCE_CODE_TOOLS as readonly string[]).includes(t),
-  );
+  return allowlist.some((t) => isSourceTool(t));
 }
 export function toolAllowed(
   name: string,
@@ -490,59 +598,35 @@ export function toolAllowed(
   if (isCoreTool(name)) return true;
   const listed = allowlist.includes(name);
   if (name === "diff-code") {
-    // diff-code requires the source-code pack and enables/assumes it when switched on.
     return (
       listed ||
       experimental.includes("diff-code") ||
+      allExperimental ||
+      sourcePackEnabled(allowlist, experimental, false)
+    );
+  }
+  if (isSourceTool(name)) {
+    return (
+      listed ||
+      experimental.includes(name) ||
       allExperimental ||
       experimental.includes("source-code") ||
       experimental.includes("code-tools")
     );
   }
-  if (isSourceTool(name))
-    return (
-      listed ||
-      experimental.includes(name) ||
-      experimental.includes("source-code") ||
-      experimental.includes("code-tools") ||
-      allExperimental
-    );
-  if (allowlist.length === 0)
-    return (DEFAULT_ON_TOOLS as readonly string[]).includes(name);
+  if (allowlist.length === 0) return isDefaultTool(name);
   return listed;
 }
-export function effectiveTools(
-  allowlist: string[],
-  experimental: string[],
-  allExperimental: boolean,
-): string[] {
-  return (DIRECT_TOOLS as readonly string[]).filter((t) =>
-    toolAllowed(t, allowlist, experimental, allExperimental),
-  );
-}
 
-export const OPENAPI_INFO = {
-  title: "Vessel API",
-  version: "1.0.0",
-  description: "Agent-first Vessel API. Plan-only: no apply endpoints.",
-} as const;
-export const OPENAPI_PATHS = [
-  "/api/healthz",
-  "/api/readyz",
-  "/api/auth/session",
-  "/api/credentials",
-  "/api/credentials/{id}",
-  "/api/credentials/{id}/config",
-  "/api/libraries/{canonicalId}",
-  "/api/libraries/{canonicalId}/dependents",
-  "/api/search",
-  "/api/composition/resolve",
-  "/api/upgrade/guide",
-  "/api/upgrade/plan-preview",
-  "/api/jobs",
-  "/api/jobs/{id}",
-  "/api/admin/sources",
-  "/api/admin/jobs",
-  "/api/admin/diagnostics",
-  "/mcp",
-] as const;
+export function answerEnvelope(
+  partial: Partial<VesselAnswer> & Pick<VesselAnswer, "status" | "requestId">,
+): VesselAnswer {
+  return {
+    schemaVersion: ANSWER_SCHEMA_VERSION,
+    schemaId: ANSWER_SCHEMA_ID,
+    citations: [],
+    warnings: [],
+    nextSteps: [],
+    ...partial,
+  };
+}
