@@ -18,6 +18,19 @@ pub fn main() {
     let _ = resume_allowed(QueueControl.Paused)
     let _ = QueueControl.Running.label()
     let _ = readiness(true, true)
+    let _ = liveness()
+    let _ = readiness_detail(true, true, true)
+    let _ = embedding_pending_depth(0)
+    let _ = drain_ingestion("w", 30, 1)
+    let _ = drain_embedding(0)
+    let _ = claim_loop_once()
+    let _ = heartbeat_loop()
+    let _ = stale_recovery()
+    let _ = cancel_handling_cooperative()
+    let _ = supersede_handling()
+    let m = Metrics { queue_depth: 0, active_jobs: 0, embedding_pending: 0, circuit_open: false }
+    let _ = metrics_prometheus(m)
+    let _ = log_json(1, "info", "x", 1, "running", "ok")
 }
 
 pub fn worker_has_public_http_listener() -> bool {

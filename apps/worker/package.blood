@@ -1,4 +1,4 @@
-/// `vessel-worker`: Vessel indexing and codemod worker.
+/// `vessel-worker`: Vessel ingestion and indexing worker (no codemod execution).
 Package {
     name: "vessel-worker"
     version: "0.1.0"

@@ -62,7 +62,19 @@ pub fn retry_of(original_job_id: i64, new_job_id: i64) -> str {
 }
 
 pub fn partial_reason(profile_stop: bool, failed_pages: u64) -> str {
-    if profile_stop { "profile_early_stop" } else if failed_pages > 0 { "partial_failure" } else { "completed" }
+    if profile_stop { "profile_early_stop" } else if failed_pages > 0 { "partial_failure" } else { "none" }
+}
+
+pub fn job_state_from_store(s: str) -> Option<JobState> {
+    if s == "succeeded" { return .Some(JobState.Completed) }
+    parse_job_state(s)
+}
+
+pub fn job_state_to_store(s: JobState) -> str {
+    match s {
+        JobState.Completed => "succeeded"
+        _ => s.label()
+    }
 }
 
 test "job state parse" {

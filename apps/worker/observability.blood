@@ -1,0 +1,49 @@
+namespace vessel_worker
+
+pub struct LogEntry {
+    pub timestamp: u64
+    pub level: str
+    pub event: str
+    pub job_id: i64
+    pub state: str
+    pub message: str
+}
+
+pub fn log_json(ts: u64, level: str, event: str, job_id: i64, state: str, message: str) -> str {
+    "{\"ts\":${ts},\"level\":\"${level}\",\"event\":\"${event}\",\"job_id\":${job_id},\"state\":\"${state}\",\"message\":\"${message}\"}"
+}
+
+@derive(Copy)
+pub struct Metrics {
+    pub queue_depth: u64
+    pub active_jobs: u64
+    pub embedding_pending: u64
+    pub circuit_open: bool
+}
+
+pub fn metrics_prometheus(m: Metrics) -> str {
+    "vessel_queue_depth ${m.queue_depth}\nvessel_active_jobs ${m.active_jobs}\nvessel_embedding_pending ${m.embedding_pending}\nvessel_circuit_open ${m.circuit_open}"
+}
+
+pub fn liveness() -> bool {
+    true
+}
+
+priv fn readiness_detail(db_ok: bool, queue_ok: bool, worker_ok: bool) -> bool {
+    db_ok && queue_ok && worker_ok
+}
+
+pub fn embedding_pending_depth(n: u64) -> u64 {
+    n
+}
+
+test "log json contains event" {
+    let s = log_json(1, "info", "job_claimed", 42, "running", "ok")
+    assert s.contains("job_claimed")
+}
+
+test "metrics renders" {
+    let m = Metrics { queue_depth: 3, active_jobs: 1, embedding_pending: 2, circuit_open: false }
+    let s = metrics_prometheus(m)
+    assert s.contains("vessel_queue_depth 3")
+}

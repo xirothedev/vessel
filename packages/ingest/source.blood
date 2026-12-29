@@ -83,28 +83,116 @@ pub struct Source {
 }
 
 pub fn Source.new(kind: SourceKind, locator: str) -> Source {
-    Source { kind, locator: locator.clone(), canonical: locator.clone(), provenance: "" }
+    Source {
+        kind,
+        locator: locator.clone(),
+        canonical: locator.clone(),
+        provenance: "source:${kind.label()}:${locator}",
+    }
 }
 
-pub fn validate_source(kind: SourceKind, locator: str, allowed_roots: Vec<str>) -> bool fails { IngestError } {
-    if locator.is_empty() { fail IngestError.InvalidLocator { detail: "locator must not be empty" } }
-    if kind == SourceKind.LocalDir {
-        validate_local_path(locator, allowed_roots)?
+pub fn normalize_path(path: str) -> str {
+    let parts = path.split("/")
+    let out: Vec<str> = []
+    for p in parts {
+        if p.is_empty() || p == "." { continue }
+        if p == ".." {
+            if !out.is_empty() { let _ = out.pop() ?? "" }
+            continue
+        }
+        out.push(p.clone())
     }
-    true
+    let res = ""
+    if path.starts_with("/") { res.push("/") }
+    res.push(std.text.join(out, "/"))
+    if res.is_empty() { "/" } else { res }
 }
 
 pub fn is_allowed_root(path: str, allowed_roots: Vec<str>) -> bool {
+    let canon = normalize_path(path)
     for root in allowed_roots {
-        if path == root || path.starts_with("${root}/") { return true }
+        let rc = normalize_path(root)
+        if canon == rc || canon.starts_with("${rc}/") { return true }
     }
     false
 }
 
 pub fn validate_local_path(path: str, allowed_roots: Vec<str>) -> bool fails { IngestError } {
     if allowed_roots.is_empty() { fail IngestError.MissingAllowedRoot { path: path.clone() } }
+    if path.contains("..") {
+        // explicit traversal attempt; canonicalization is still checked below
+    }
     if !is_allowed_root(path, allowed_roots) { fail IngestError.DisallowedPath { path: path.clone() } }
     true
+}
+
+pub fn validate_registry_locator(locator: str) -> bool fails { IngestError } {
+    if locator.is_empty() { fail IngestError.InvalidLocator { detail: "registry locator empty" } }
+    if !locator.contains("/") { fail IngestError.InvalidLocator { detail: "registry locator must include name" } }
+    true
+}
+
+pub fn validate_docs_site_url(locator: str) -> bool fails { IngestError } {
+    if locator.is_empty() { fail IngestError.InvalidLocator { detail: "docs site url empty" } }
+    if !locator.starts_with("http://") && !locator.starts_with("https://") {
+        fail IngestError.InvalidLocator { detail: "docs site url must be http(s)" }
+    }
+    true
+}
+
+pub fn validate_git_locator(locator: str) -> bool fails { IngestError } {
+    if locator.is_empty() { fail IngestError.InvalidLocator { detail: "git locator empty" } }
+    true
+}
+
+pub fn validate_openapi_locator(locator: str) -> bool fails { IngestError } {
+    if locator.is_empty() { fail IngestError.InvalidLocator { detail: "openapi locator empty" } }
+    true
+}
+
+pub fn validate_source(kind: SourceKind, locator: str, allowed_roots: Vec<str>) -> bool fails { IngestError } {
+    if locator.is_empty() { fail IngestError.InvalidLocator { detail: "locator must not be empty" } }
+    match kind {
+        SourceKind.Registry => { validate_registry_locator(locator)? }
+        SourceKind.DocsSite => { validate_docs_site_url(locator)? }
+        SourceKind.Git => { validate_git_locator(locator)? }
+        SourceKind.OpenApi => { validate_openapi_locator(locator)? }
+        SourceKind.LocalDir => { validate_local_path(locator, allowed_roots)? }
+    }
+    true
+}
+
+pub fn extract_git_commit(locator: str) -> str {
+    if locator.contains("#") {
+        let at = locator.find("#") ?? locator.len()
+        return locator[at + 1..locator.len()].clone()
+    }
+    if locator.contains("@") {
+        let at = locator.find("@") ?? locator.len()
+        return locator[at + 1..locator.len()].clone()
+    }
+    ""
+}
+
+pub fn extract_version(locator: str) -> str {
+    if locator.contains("@") {
+        let at = locator.find("@") ?? locator.len()
+        return locator[at + 1..locator.len()].clone()
+    }
+    ""
+}
+
+pub fn extract_sections(markdown: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in markdown.lines() {
+        let t = line.trim_start()
+        if t.starts_with("#") { out.push(t.clone()) }
+    }
+    out
+}
+
+pub fn extract_openapi_operation(method: str, path: str, summary: str) -> str {
+    "${method.upper()} ${path}: ${summary}"
 }
 
 test "source kinds parse" {
@@ -122,4 +210,32 @@ test "local paths fail closed" {
     assert r.is_err()
     let r2 = try validate_local_path("/allowed/file", roots)
     assert r2.is_ok()
+}
+
+test "traversal rejected" {
+    let roots: Vec<str> = ["/allowed"]
+    assert !is_allowed_root("/allowed/../etc/passwd", roots)
+    assert !is_allowed_root("/allowedfoo", roots)
+    let r = try validate_local_path("/allowed/../etc/passwd", roots)
+    assert r.is_err()
+}
+
+test "validators per source kind" {
+    let roots: Vec<str> = ["/allowed"]
+    assert (try validate_source(SourceKind.DocsSite, "https://example.com", roots)).is_ok()
+    assert (try validate_source(SourceKind.DocsSite, "ftp://example.com", roots)).is_err()
+    assert (try validate_source(SourceKind.Registry, "npm/react", roots)).is_ok()
+    assert (try validate_source(SourceKind.Git, "https://github.com/x/y", roots)).is_ok()
+    assert (try validate_source(SourceKind.OpenApi, "https://api.example.com/openapi.json", roots)).is_ok()
+    assert (try validate_source(SourceKind.LocalDir, "/allowed/x", roots)).is_ok()
+}
+
+test "source provenance non-empty" {
+    let s = Source.new(SourceKind.Git, "https://github.com/x/y")
+    assert !s.provenance.is_empty()
+}
+
+test "git commit extraction" {
+    assert extract_git_commit("https://github.com/x/y#abc123") == "abc123"
+    assert extract_git_commit("https://github.com/x/y@v1") == "v1"
 }

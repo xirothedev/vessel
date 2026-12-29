@@ -2,6 +2,28 @@ namespace ingest
 
 pub fn canonicalize_url(url: str) -> str {
     let out = url.trim().clone()
+    // Lowercase scheme and host for dedupe stability.
+    if out.contains("://") {
+        let at = out.find("://") ?? out.len()
+        let scheme = out[0..at].lower()
+        let rest = out[at + 3..out.len()].clone()
+        let host_end = rest.find("/") ?? rest.len()
+        let q = rest.find("?") ?? rest.len()
+        let he = if q < host_end { q } else { host_end }
+        let host = rest[0..he].lower()
+        let tail = rest[he..rest.len()].clone()
+        out = "${scheme}://${host}${tail}"
+    }
+    // Normalize query parameters: sort them for stable dedupe.
+    if out.contains("?") {
+        let qat = out.find("?") ?? out.len()
+        let base = out[0..qat].clone()
+        let query = out[qat + 1..out.len()].clone()
+        let parts = query.split("&")
+        parts.sort()
+        let joined = std.text.join(parts, "&")
+        out = "${base}?${joined}"
+    }
     if out.ends_with("/") && out.len() > 1 { out = out[0..out.len() - 1].clone() }
     out
 }

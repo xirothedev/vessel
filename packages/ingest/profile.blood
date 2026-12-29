@@ -50,6 +50,23 @@ pub fn validate_page_cap(pages: u64, operator_override: bool) -> bool fails { In
     true
 }
 
+pub struct OperatorOverride {
+    pub actor: str
+    pub reason: str
+    pub pages: u64
+}
+
+pub fn override_requires_reason(reason: str) -> bool {
+    !reason.trim().is_empty()
+}
+
+pub fn validate_operator_override(actor: str, reason: str, pages: u64) -> bool fails { IngestError } {
+    if actor.trim().is_empty() { fail IngestError.InvalidProfile { detail: "operator override requires actor" } }
+    if reason.trim().is_empty() { fail IngestError.InvalidProfile { detail: "operator override requires reason" } }
+    validate_page_cap(pages, true)?
+    true
+}
+
 pub fn default_profile() -> CrawlProfile { CrawlProfile.Default }
 
 test "crawl profile defaults" {
