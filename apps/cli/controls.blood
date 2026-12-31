@@ -1,0 +1,72 @@
+namespace vessel_cli
+
+priv fn audit(action: str, kind: str, id: str) -> bool needs { store.Store } {
+    let _ = store.Store.record_audit_event(core.TenantScope.LocalOwner, store.AuditInput {
+        actor: "local-owner", action: action.clone(), target_kind: kind.clone(), target_id: id.clone(), reason: "operator_cli", metadata_json: "{}",
+    }) ?? return false
+    true
+}
+
+priv fn job_fields(row: store.JobRow) -> str {
+    "\"id\":\"${row.id}\",\"state\":${std.json.encode(row.state)},\"attempt\":${row.attempt},\"control\":${std.json.encode(row.control_state)}"
+}
+
+priv fn job(args: Vec<str>, sub: str) -> (i32, str) needs { store.Store, std.sys.Clock } {
+    let scope = core.TenantScope.LocalOwner
+    if sub == "list" && !has_flag(args, "--id") {
+        let jobs = store.Store.list_jobs(scope) ?? return unavailable()
+        let rows: Vec<str> = []
+        for row in jobs { rows.push("{${job_fields(row)}}") }
+        return success("\"jobs\":[${std.text.join(rows, ",")}]")
+    }
+    if sub != "status" && sub != "cancel" && sub != "retry" { return usage() }
+    let id = std.num.parse_i64(flag_value(args, "--id") ?? "") ?? return usage()
+    if id <= 0 { return usage() }
+    let found = store.Store.get_job(scope, id) ?? return unavailable()
+    let orig = found ?? return problem("not_found", "Check --id against job list")
+    if sub == "status" { return success(job_fields(orig)) }
+    if sub == "cancel" {
+        let result = store.Store.bulk_cancel_jobs(scope, [id], "operator_cli", "local-owner") ?? return unavailable()
+        if !audit("job.bulk_cancel", "ingestion_job", "$id") { return problem("internal", "Check job state; audit failed") }
+        return success("\"cancelled\":${result.affected}")
+    }
+    if orig.state != "failed" { return problem("conflict", "Only failed jobs can be retried") }
+    let input = store.JobInput {
+        coalescing_key: "retry:$id:${std.sys.Clock.now()}", kind: orig.kind.clone(), priority: orig.priority,
+        attempt_budget: orig.attempt_budget, library_id: orig.library_id, requested_by: "local-owner",
+        source_kind: orig.source_kind.clone(), source_locator: orig.source_locator.clone(),
+        profile: orig.profile.clone(), version: orig.version.clone(), payload_json: orig.payload_json.clone(), retry_of: .Some(id),
+    }
+    let enq = store.Store.enqueue_job(scope, input) ?? return problem("conflict", "Retry could not be enqueued")
+    let new_id = match enq { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id }
+    if !audit("job.retry", "ingestion_job", "$id") { return problem("internal", "Check job state; audit failed") }
+    success("\"id\":\"$new_id\"")
+}
+
+fn controls(args: Vec<str>, name: str) -> (i32, str) needs { store.Store, std.sys.Clock } {
+    let sub = args[1].clone()
+    let scope = core.TenantScope.LocalOwner
+    if name == "job" { return job(args, sub) }
+    if name == "diagnostics" && sub == "audit" {
+        let rows = store.Store.list_audit(scope, "") ?? return unavailable()
+        let events: Vec<str> = []
+        for row in rows { events.push(std.json.encode(row.action)) }
+        return success("\"actions\":[${std.text.join(events, ",")}]")
+    }
+    if sub == "status" { return doctor() }
+    if name != "queue" { return usage() }
+    if sub == "estimate" {
+        let rows = store.Store.list_jobs(scope) ?? return unavailable()
+        let queued: u64 = 0
+        let running: u64 = 0
+        for row in rows {
+            if row.state == "queued" { queued += 1 }
+            if row.state == "running" { running += 1 }
+        }
+        return success("\"queued\":$queued,\"running\":$running")
+    }
+    let state = match sub { "pause" => "paused", "resume" => "running", "drain" => "draining", _ => return usage() }
+    let applied = store.Store.set_queue_control(scope, state, "local-owner", "operator_cli") ?? return unavailable()
+    if !audit("queue.$sub", "queue", "local") { return problem("internal", "Check queue state; audit failed") }
+    success("\"queue\":${std.json.encode(applied)}")
+}

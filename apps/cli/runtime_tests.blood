@@ -1,0 +1,27 @@
+namespace vessel_cli
+
+test "cli unknown command" {
+    provide { std.sys.Host, store.FtsSeam, vessel_api.WorkspaceReader, std.sys.FsSys } {
+        let (code, out) = run(["nope"])
+        assert code == EXIT_USAGE
+        assert out.contains("unknown command")
+    }
+}
+
+test "cli composition resolve missing input" {
+    provide { std.sys.Host, store.FtsSeam, vessel_api.WorkspaceReader, std.sys.FsSys } {
+        let (code, out) = run(["composition", "resolve", "--json"])
+        assert code == EXIT_USAGE
+        assert out.contains("invalid_manifest")
+    }
+}
+
+test "cli usage and policy errors map to stable exit codes" {
+    for code in ["unsupported_ecosystem", "invalid_cursor", "invalid_request", "payload_too_large"] {
+        assert exit_code_for_error(code) == EXIT_USAGE
+    }
+    assert exit_code_for_error("insufficient_scope") == EXIT_DENIED
+    assert exit_code_for_error("version_not_found") == EXIT_NOT_FOUND
+    assert exit_code_for_error("source_not_indexed") == EXIT_NOT_FOUND
+    assert exit_code_for_error("temporarily_unavailable") == EXIT_UNAVAILABLE
+}

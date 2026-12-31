@@ -1,121 +1,99 @@
 #!/usr/bin/env bash
+# Also shipped as vessel-update. The release key must be provisioned independently.
 set -euo pipefail
-# Vessel CLI/MCP bootstrap (user-side).
-# Downloads release artifacts, verifies SHA256 checksums (and optional cosign signature),
-# installs vessel CLI + local vessel-mcp stdio binary. Does not configure BYOK model keys.
-
-REPO="${VESSEL_REPO:-xirothedev/vessel}"
-VERSION="${VESSEL_VERSION:-latest}"
-INSTALL_DIR="${VESSEL_INSTALL_DIR:-$HOME/.local/bin}"
-BASE_URL="${VESSEL_RELEASE_BASE:-}"
-CHECKSUMS_URL="${VESSEL_CHECKSUMS_URL:-}"
-SIGNATURE_URL="${VESSEL_SIGNATURE_URL:-}"
-DRY_RUN="${VESSEL_DRY_RUN:-0}"
-VERIFY_SIGNATURE="${VESSEL_VERIFY_SIGNATURE:-0}"
-COSIGN_IDENTITY="${VESSEL_COSIGN_IDENTITY:-}"
-COSIGN_ISSUER="${VESSEL_COSIGN_ISSUER:-https://token.actions.githubusercontent.com}"
-
-usage() {
-  cat <<'USAGE'
-Usage: bootstrap-cli.sh [--dry-run] [--version vX.Y.Z] [--install-dir DIR]
-Env:
-  VESSEL_REPO, VESSEL_VERSION, VESSEL_INSTALL_DIR
-  VESSEL_RELEASE_BASE=https://.../releases/download/vX.Y.Z  (required for real install)
-  VESSEL_CHECKSUMS_URL=.../SHA256SUMS.txt                    (required for real install)
-  VESSEL_SIGNATURE_URL=.../SHA256SUMS.txt.sig                (optional; with cosign)
-  VESSEL_VERIFY_SIGNATURE=1 VESSEL_COSIGN_IDENTITY=...       (optional cosign verification)
-  VESSEL_DRY_RUN=1                                           (print plan only)
-USAGE
-}
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --dry-run) DRY_RUN=1; shift ;;
-    --version) VERSION="${2:?}"; shift 2 ;;
-    --install-dir) INSTALL_DIR="${2:?}"; shift 2 ;;
-    -h|--help) usage; exit 0 ;;
-    *) echo "unknown arg: $1" >&2; usage; exit 2 ;;
+umask 077
+fail() { printf 'vessel: %s\n' "$1" >&2; exit 1; }
+version=${VESSEL_VERSION:-latest}
+dir=${VESSEL_INSTALL_DIR:-"$HOME/.local/bin"}
+dry=${VESSEL_DRY_RUN:-0}
+while (($#)); do
+  case $1 in
+    --version) version=${2:?}; shift 2 ;;
+    --install-dir) dir=${2:?}; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    --background)
+      [[ ${VESSEL_AUTO_UPDATE:-0} == 1 ]] || fail 'automatic updates disabled'
+      nohup /bin/bash "$0" </dev/null >/dev/null 2>&1 &
+      exit 0 ;;
+    --help|-h)
+      echo 'Usage: bootstrap-cli.sh [--dry-run] [--version vX.Y.Z] [--install-dir DIR]'
+      echo 'Set VESSEL_RELEASE_KEY to a trusted public PEM file. Dry run verifies all assets.'
+      exit 0 ;;
+    *) fail 'unknown option' ;;
   esac
 done
-
-OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-ARCH="$(uname -m)"
-case "$ARCH" in x86_64|amd64) ARCH=amd64 ;; arm64|aarch64) ARCH=arm64 ;; *) echo "unsupported arch: $ARCH" >&2; exit 2 ;; esac
-case "$OS" in linux|darwin) ;; *) echo "unsupported os: $OS" >&2; exit 2 ;; esac
-
-ASSET_CLI="vessel-${OS}-${ARCH}"
-ASSET_MCP="vessel-mcp-${OS}-${ARCH}"
-if [ "$VERSION" = "latest" ]; then
-  if [ -z "$BASE_URL" ]; then
-    echo "VESSEL_RELEASE_BASE is required (or set VESSEL_VERSION to a pinned release)." >&2
-    echo "Example: VESSEL_VERSION=v1.2.3 VESSEL_RELEASE_BASE=https://github.com/${REPO}/releases/download/v1.2.3 VESSEL_CHECKSUMS_URL=.../SHA256SUMS.txt bash scripts/bootstrap-cli.sh" >&2
-    exit 2
+[[ $version == latest || $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'invalid release version'
+[[ $dir == /* && $dir != / && /$dir/ != */../* && $dir != *$'\n'* ]] || fail 'unsafe install path'
+key=${VESSEL_RELEASE_KEY:-"$HOME/.config/vessel/release.pem"}
+[[ -f $key && ! -L $key ]] || fail 'set VESSEL_RELEASE_KEY to an independently trusted public key'
+case $(uname -s) in Linux) os=linux ;; Darwin) os=darwin ;; *) fail 'unsupported OS' ;; esac
+case $(uname -m) in x86_64|amd64) arch=amd64 ;; arm64|aarch64) arch=arm64 ;; *) fail 'unsupported architecture' ;; esac
+base=https://github.com/xirothedev/vessel/releases
+if [[ $version == latest ]]; then base=$base/latest/download; else base=$base/download/$version; fi
+base=${VESSEL_RELEASE_BASE:-$base}
+fetch() {
+  case $base in
+    https://*) curl -q -fsL --proto '=https' --proto-redir '=https' --max-time 120 "$base/$1" -o "$tmp/$1" || fail 'release download failed' ;;
+    file:///*) cp "${base#file://}/$1" "$tmp/$1" 2>/dev/null || fail 'missing local release asset' ;;
+    *) fail 'release base must use HTTPS or an absolute file URL' ;;
+  esac
+}
+tmp=$(mktemp -d)
+stage=''
+changed=()
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM HUP
+  if [[ -n $stage ]]; then
+    for dest in "${changed[@]}"; do
+      if [[ -f $stage/old-$dest ]]; then
+        mv -f "$stage/old-$dest" "$dir/$dest" || fail 'rollback failed; inspect .vessel-update in install directory'
+      else
+        rm -f "$dir/$dest"
+      fi
+    done
+    rm -rf "$stage"
   fi
-else
-  BASE_URL="${BASE_URL:-https://github.com/${REPO}/releases/download/${VERSION}}"
-  CHECKSUMS_URL="${CHECKSUMS_URL:-${BASE_URL}/SHA256SUMS.txt}"
-  SIGNATURE_URL="${SIGNATURE_URL:-${CHECKSUMS_URL}.sig}"
-fi
-
-echo "vessel bootstrap plan:"
-echo "  repo=$REPO version=$VERSION os=$OS arch=$ARCH"
-echo "  install_dir=$INSTALL_DIR"
-echo "  cli_asset=$ASSET_CLI"
-echo "  mcp_asset=$ASSET_MCP"
-echo "  base_url=${BASE_URL:-<none>}"
-echo "  checksums_url=${CHECKSUMS_URL:-<none>}"
-echo "  signature_url=${SIGNATURE_URL:-<none>}"
-
-if [ "$DRY_RUN" = "1" ]; then
-  echo "dry-run: no download/install performed"
-  exit 0
-fi
-
-[ -n "${BASE_URL}" ] || { echo "missing VESSEL_RELEASE_BASE" >&2; exit 2; }
-[ -n "${CHECKSUMS_URL}" ] || { echo "missing VESSEL_CHECKSUMS_URL" >&2; exit 2; }
-command -v curl >/dev/null || { echo "curl required" >&2; exit 2; }
-command -v sha256sum >/dev/null || command -v shasum >/dev/null || { echo "sha256sum or shasum required" >&2; exit 2; }
-
-TMP="$(mktemp -d)"
-cleanup() { rm -rf "$TMP"; }
+  rm -rf "$tmp"
+  exit "$status"
+}
 trap cleanup EXIT
-
-echo "downloading checksums..."
-curl -fsSL "$CHECKSUMS_URL" -o "$TMP/SHA256SUMS.txt"
-if [ "$VERIFY_SIGNATURE" = "1" ]; then
-  [ -n "$SIGNATURE_URL" ] || { echo "missing VESSEL_SIGNATURE_URL for signature verification" >&2; exit 2; }
-  command -v cosign >/dev/null || { echo "cosign required for signature verification" >&2; exit 2; }
-  [ -n "$COSIGN_IDENTITY" ] || { echo "missing VESSEL_COSIGN_IDENTITY for keyless verification" >&2; exit 2; }
-  echo "downloading signature..."
-  curl -fsSL "$SIGNATURE_URL" -o "$TMP/SHA256SUMS.txt.sig"
-  echo "verifying signature..."
-  cosign verify-blob --signature "$TMP/SHA256SUMS.txt.sig" --certificate-identity "$COSIGN_IDENTITY" --certificate-oidc-issuer "$COSIGN_ISSUER" "$TMP/SHA256SUMS.txt"
-fi
-
-echo "downloading artifacts..."
-curl -fsSL "${BASE_URL}/${ASSET_CLI}" -o "$TMP/$ASSET_CLI"
-curl -fsSL "${BASE_URL}/${ASSET_MCP}" -o "$TMP/$ASSET_MCP"
-
-echo "verifying checksums..."
-cd "$TMP"
-# keep only expected assets from checksum file
-grep -E "  (./)?($ASSET_CLI|$ASSET_MCP)$" SHA256SUMS.txt > SHA256SUMS.filtered.txt || { echo "checksums missing expected assets" >&2; exit 2; }
-if command -v sha256sum >/dev/null; then
-  sha256sum -c SHA256SUMS.filtered.txt
-else
-  # macOS shasum fallback
-  while read -r sum name; do
-    name="${name#./}"
-    got="$(shasum -a 256 "$name" | awk '{print $1}')"
-    [ "$got" = "$sum" ] || { echo "checksum mismatch: $name" >&2; exit 2; }
-    echo "$name: OK"
-  done < SHA256SUMS.filtered.txt
-fi
-
-mkdir -p "$INSTALL_DIR"
-install -m 0755 "$TMP/$ASSET_CLI" "$INSTALL_DIR/vessel"
-install -m 0755 "$TMP/$ASSET_MCP" "$INSTALL_DIR/vessel-mcp"
-echo "installed: $INSTALL_DIR/vessel"
-echo "installed: $INSTALL_DIR/vessel-mcp"
-echo "next: vessel setup --agent <claude-code|codex|opencode|cursor|vscode-copilot|antigravity-cli>"
-echo "note: BYOK model keys remain user-side (env/keychain) and are never sent to Vessel."
+trap 'exit 1' INT TERM HUP
+fetch SHA256SUMS.txt
+fetch SHA256SUMS.txt.sig
+openssl dgst -sha256 -verify "$key" -signature "$tmp/SHA256SUMS.txt.sig" "$tmp/SHA256SUMS.txt" >/dev/null 2>&1 || fail 'invalid release signature'
+release=$(awk 'NR==1 && $1=="#" && NF==2 {print $2}' "$tmp/SHA256SUMS.txt")
+[[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'missing signed version'
+[[ $version == latest || $release == "$version" ]] || fail 'release version mismatch'
+assets=("vessel-$os-$arch" "vessel-mcp-$os-$arch" vessel-setup.py vessel-remote.py vessel-update)
+names=(vessel vessel-mcp vessel-setup.py vessel-remote.py vessel-update)
+for asset in "${assets[@]}"; do
+  expected=$(awk -v name="$asset" '$2==name && NF==2 {print $1}' "$tmp/SHA256SUMS.txt")
+  [[ $expected =~ ^[a-f0-9]{64}$ ]] || fail 'expected one checksum per asset'
+  fetch "$asset"
+  actual=$(openssl dgst -sha256 <"$tmp/$asset" | awk '{print $NF}')
+  [[ -s $tmp/$asset && $expected == "$actual" ]] || fail 'artifact checksum mismatch'
+done
+if [[ $dry == 1 ]]; then echo verified; exit 0; fi
+ancestor=$dir
+while [[ -n $ancestor ]]; do
+  [[ ! -L $ancestor ]] || fail 'install directory cannot traverse symlinks'
+  ancestor=${ancestor%/*}
+done
+mkdir -p "$dir"
+[[ -O $dir && -w $dir ]] || fail 'use a writable user-owned install directory'
+mkdir "$dir/.vessel-update" 2>/dev/null || fail 'update in progress or interrupted; inspect .vessel-update'
+stage=$dir/.vessel-update
+for i in "${!names[@]}"; do
+  dest=${names[$i]}
+  [[ ! -L $dir/$dest && ( ! -e $dir/$dest || -f $dir/$dest ) ]] || fail 'invalid install target'
+  if [[ -f $dir/$dest ]]; then cp -p "$dir/$dest" "$stage/old-$dest"; fi
+  install -m 0755 "$tmp/${assets[$i]}" "$stage/$dest"
+done
+for dest in "${names[@]}"; do
+  changed+=("$dest")
+  mv -f "$stage/$dest" "$dir/$dest"
+done
+changed=()
+echo installed
+echo 'Add the installation directory to PATH and run vessel setup.' >&2

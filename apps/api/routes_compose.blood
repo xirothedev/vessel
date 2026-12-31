@@ -116,7 +116,7 @@ fn next_step_objects(items: Vec<str>) -> str {
     out
 }
 
-fn answer_with_library(rid: str, status: str, c: resolver.CompositionResult) -> str {
+pub fn answer_with_library(rid: str, status: str, c: resolver.CompositionResult) -> str {
     let comp = composition_body_json(c)
     let cites = citation_objects(c.citations)
     let warns = warning_objects(c.warnings)
@@ -188,6 +188,11 @@ pub fn handle_upgrade_guide(cfg: ApiConfig, req: http.Request, rid: str) -> http
         if to_opt.is_none() { return err_code("version_not_found", "toVersion not found", rid) }
     }
     let events = store.Store.list_change_events(auth.scope, lib.id) ?? return err_code("internal", "store unavailable", rid)
+    store.Store.record_usage(auth.scope, "upgrade.guide", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
+    json_ok(200u16, guide_answer(rid, lib, from_raw, to_raw, events))
+}
+
+pub fn guide_answer(rid: str, lib: store.LibraryRow, from_raw: str, to_raw: Option<str>, events: Vec<store.ChangeEventRow>) -> str {
     let changes = "["
     let cites = "["
     let first_cite = true
@@ -212,9 +217,7 @@ pub fn handle_upgrade_guide(cfg: ApiConfig, req: http.Request, rid: str) -> http
     let warning = "[{\"code\":\"partial_change_metadata\",\"message\":\"Stored change events omit release-entry and codemod fields; only persisted fields are returned.\"}]"
     let to_json = jq_opt(to_raw)
     let guide = "{\"libraryId\":${jq(lib.canonical_id)},\"fromVersion\":${jq(from_raw)},\"toVersion\":$to_json,\"changes\":$changes,\"citations\":$cites,\"warnings\":$warning}"
-    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"libraryId\":${jq(lib.canonical_id)},\"version\":${jq(from_raw)},\"upgrades\":{\"preview\":null,\"guide\":$guide},\"citations\":$cites,\"warnings\":$warning,\"nextSteps\":[]}"
-    store.Store.record_usage(auth.scope, "upgrade.guide", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
-    json_ok(200u16, body)
+    "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"libraryId\":${jq(lib.canonical_id)},\"version\":${jq(from_raw)},\"upgrades\":{\"preview\":null,\"guide\":$guide},\"citations\":$cites,\"warnings\":$warning,\"nextSteps\":[]}"
 }
 
 pub fn handle_plan_preview(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {

@@ -1,0 +1,59 @@
+namespace vessel_cli
+
+priv fn install_dir() -> Option<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? return .None
+    let path = std.sys.Env.var("VESSEL_INSTALL_DIR") ?? "$home/.local/bin"
+    if !path.starts_with("/") || path.contains("/../") { return .None }
+    .Some(path)
+}
+
+// Do not pass unrelated credentials (including model keys) to client helpers.
+priv fn environment(keys: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for key in ["PATH", "HOME", "VESSEL_INSTALL_DIR"] {
+        if std.sys.Env.var(key) is .Some(v) { out.push("$key=$v") }
+    }
+    for key in keys {
+        if std.sys.Env.var(key) is .Some(v) { out.push("$key=$v") }
+    }
+    out
+}
+
+fn update(background: bool) -> (i32, str) needs { std.sys.Host } {
+    let dir = install_dir() ?? return problem("invalid_request", "Set an absolute VESSEL_INSTALL_DIR")
+    let cmd = std.sys.command("/bin/bash")
+    cmd.env = .Some(environment(["VESSEL_AUTO_UPDATE", "VESSEL_VERSION", "VESSEL_RELEASE_KEY", "VESSEL_RELEASE_BASE", "VESSEL_DRY_RUN"]))
+    cmd.args = ["$dir/vessel-update"]
+    if background { cmd.args.push("--background") }
+    let result = std.sys.Process.run(cmd) ?? return problem("temporarily_unavailable", "Update failed; check installed updater, signed release and trusted public key")
+    if background { return success("\"update\":\"started\"") }
+    if result.stdout.trim() == "verified" { return success("\"update\":\"verified\"") }
+    if result.stdout.trim() != "installed" { return problem("internal", "Unexpected updater response") }
+    success("\"update\":\"installed\"")
+}
+
+fn client(args: Vec<str>, script: str) -> (i32, str) needs { std.sys.Host } {
+    let dir = install_dir() ?? return problem("invalid_request", "Set an absolute VESSEL_INSTALL_DIR")
+    let cmd = std.sys.command("python3")
+    let keys: Vec<str> = if script == "vessel-setup.py" { ["XDG_CONFIG_HOME", "VESSEL_PUBLIC_ORIGIN"] } else { ["VESSEL_API_URL", "VESSEL_API_TOKEN"] }
+    cmd.env = .Some(environment(keys))
+    cmd.args = ["-I", "$dir/$script"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let result = std.sys.Process.run(cmd) ?? return problem("temporarily_unavailable", "Install the signed client tools and Python 3.11+")
+    let body = result.stdout.trim()
+    let error = vessel_api.doc_raw(body, "error")
+    if vessel_api.doc_str(error, "code") is .Some(code) { return (exit_code_for_error(code), body) }
+    if vessel_api.decode_doc(body.clone()).is_none() { return problem("internal", "Invalid client response") }
+    (0, body)
+}
+
+fn setup(args: Vec<str>) -> (i32, str) needs { std.sys.Host } {
+    if flag_value(args, "--agent") is .Some(name) {
+        if !setup_agents().contains(name) { return problem("invalid_request", "Choose one of: ${std.text.join(setup_agents(), ", ")}") }
+    }
+    client(args, "vessel-setup.py")
+}
+
+fn remote(args: Vec<str>) -> (i32, str) needs { std.sys.Host } {
+    client(args, "vessel-remote.py")
+}

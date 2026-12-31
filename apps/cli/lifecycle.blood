@@ -1,0 +1,84 @@
+namespace vessel_cli
+
+fn success(fields: str) -> (i32, str) {
+    (0, "{\"schemaVersion\":\"1\",\"ok\":true,$fields}")
+}
+
+priv fn checksum(bytes: Vec<u8>) -> str {
+    let hash = std.crypto.sha256(bytes)
+    let data: Vec<u8> = []
+    for i in 0..32 { data.push(hash[i]) }
+    std.text.to_hex(data)
+}
+
+priv fn digest(path: str, pg: bool) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) ?? return .None
+    let sum = checksum(bytes)
+    if pg {
+        let meta = std.sys.Fs.read("$path.meta") ?? return .None
+        sum.push(checksum(meta))
+    }
+    .Some(sum)
+}
+
+priv fn backup_file(path: str, pg: bool) -> (i32, str) needs { store.Backup, std.sys.Fs } {
+    for dest in [path.clone(), "$path.meta", "$path.sha256"] {
+        if std.sys.Fs.exists(dest) ?? true { return problem("conflict", "Select a new backup path with --file") }
+    }
+    let report = store.Backup.backup(path) ?? return problem("temporarily_unavailable", "Backup failed; check database, directory permissions and dump tools")
+    let sum = digest(path, pg) ?? return unavailable()
+    std.sys.Fs.write_atomic("$path.sha256", std.bytes.of_str(sum)) ?? return problem("conflict", "Could not save backup checksum")
+    success("\"operator\":\"backup\",\"version\":${report.schema_version},\"bytes\":${report.bytes}")
+}
+
+priv fn restore_file(path: str, pg: bool) -> (i32, str) needs { store.Backup, std.sys.Fs } {
+    let expected = std.sys.Fs.read_text("$path.sha256") ?? return problem("not_found", "Backup checksum missing")
+    let actual = digest(path, pg) ?? return problem("not_found", "Backup files missing")
+    if expected != actual { return problem("conflict", "Backup checksum mismatch; select a verified backup") }
+    let _ = store.Backup.verify(path) ?? return problem("conflict", "Backup integrity or schema check failed")
+    let report = store.Backup.restore(path) ?? return problem("temporarily_unavailable", "Restore failed; keep services offline and inspect database health")
+    success("\"operator\":\"restore\",\"version\":${report.restored_version},\"applied\":${report.migrations_applied}")
+}
+
+fn doctor() -> (i32, str) needs { store.Store } {
+    let db = store.Store.health()
+    let applied = store.Store.applied() ?? []
+    let current = (try store.validate_schema(applied, store.Store.migrations())).is_ok()
+    let writable = store.Store.writable() ?? false
+    let state = store.Store.get_queue_control(core.TenantScope.LocalOwner) ?? ""
+    let ready = db && current && writable && !state.is_empty()
+    let error = if ready { "null" } else { "{\"code\":\"preparing\",\"message\":\"Check permissions and run vessel migrate\"}" }
+    let body = "{\"schemaVersion\":\"1\",\"ok\":$ready,\"config\":true,\"db\":$db,\"writable\":$writable,\"migrations\":$current,\"version\":${applied.len()},\"queue\":${std.json.encode(state)},\"error\":$error}"
+    (if ready { EXIT_OK } else { EXIT_UNAVAILABLE }, body)
+}
+
+fn operator(args: Vec<str>, name: str, cfg: vessel_api.ApiConfig) -> (i32, str) needs { store.Store, store.Backup, std.sys.Host } {
+    let pg = cfg.db_backend == vessel_api.DbBackend.Pg
+    let default_file = if pg { "vessel.dump" } else { "${cfg.sqlite_path}.backup" }
+    let path = flag_value(args, "--file") ?? default_file
+    if path.starts_with("-") || (!pg && path == cfg.sqlite_path) { return usage() }
+    if name == "backup" { return backup_file(path, pg) }
+    if name == "restore" { return restore_file(path, pg) }
+    if name == "doctor" { return doctor() }
+    if name == "init" || name == "migrate" {
+        let history = store.Store.applied() ?? return unavailable()
+        let pending = store.plan_migrations(history, store.Store.migrations()) ?? return problem("conflict", "Schema history mismatch; check release and backup")
+        // SQLite takes a WAL checkpoint and backup inside its migration lock.
+        if !history.is_empty() && !pending.is_empty() && pg {
+            let result = backup_file(path, true)
+            let (code, _) = result
+            if code != 0 { return result }
+        }
+        if !pg && !history.is_empty() && !pending.is_empty() {
+            let target = "${cfg.sqlite_path}.pre-migrate-v${history.len()}.bak"
+            if std.sys.Fs.exists(target) ?? true { return problem("conflict", "Archive the existing pre-migration backup before migration") }
+        }
+        let report = store.Store.migrate(store.Store.migrations()) ?? return unavailable()
+        if !report.backup.is_empty() {
+            let sum = digest(report.backup, false) ?? return unavailable()
+            std.sys.Fs.write_atomic("${report.backup}.sha256", std.bytes.of_str(sum)) ?? return problem("internal", "Migration complete but backup checksum unavailable")
+        }
+        return success("\"operator\":\"$name\",\"applied\":${report.applied}")
+    }
+    controls(args, name)
+}

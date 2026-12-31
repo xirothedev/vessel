@@ -1,0 +1,117 @@
+namespace vessel_cli
+
+priv fn inline_text(path: str, roots: Vec<str>) -> str needs { std.sys.Host, std.sys.FsSys, vessel_api.WorkspaceReader } fails { core.CoreError } {
+    let cwd = std.sys.cwd() ?? fail core.CoreError.WorkspacePathDenied { path: "" }
+    let absolute = std.path.normalize(std.path.join(cwd, path))
+    let allowed = false
+    for root in roots {
+        if root.starts_with("/") && (root == "/" || absolute.starts_with("$root/")) { allowed = true }
+    }
+    if !allowed { fail core.CoreError.WorkspacePathDenied { path: "" } }
+    let data: Vec<u8> = Vec.filled(resolver.MAX_INLINE_FILE_BYTES + 1, 0)
+    let n = vessel_api.WorkspaceReader.read(std.bytes.of_str(absolute), mut data)
+    if n == -2 { fail core.CoreError.InvalidManifest { detail: "File missing" } }
+    if n < 0 { fail core.CoreError.WorkspacePathDenied { path: "" } }
+    if n.to_u64() > resolver.MAX_INLINE_FILE_BYTES { fail core.CoreError.PayloadTooLarge { detail: "File too large" } }
+    std.text.from_utf8(data.slice(0, n.to_u64())) ?? fail core.CoreError.InvalidManifest { detail: "Invalid UTF-8" }
+}
+
+priv fn collect(cfg: vessel_api.ApiConfig, files: Vec<str>, locks: Vec<str>, stdin: bool, workspace: Option<str>) -> resolver.CompositionResult needs { std.sys.Host, std.sys.FsSys, vessel_api.WorkspaceReader } fails { core.CoreError } {
+    let manifests: Vec<resolver.ManifestInput> = []
+    let lockfiles: Vec<resolver.LockfileInput> = []
+    let roots = cfg.allowed_roots.clone()
+    if roots.is_empty() { roots.push(std.sys.cwd() ?? fail core.CoreError.WorkspacePathDenied { path: "" }) }
+    if workspace is .Some(path) { vessel_api.workspace_inputs(path, cfg, mut manifests, mut lockfiles)? }
+    if stdin {
+        let data = std.sys.Stdio.read_all_bytes(resolver.MAX_INLINE_FILE_BYTES) ?? fail core.CoreError.PayloadTooLarge { detail: "Input too large" }
+        let content = data.to_str() ?? fail core.CoreError.InvalidManifest { detail: "Invalid UTF-8" }
+        manifests.push(resolver.ManifestInput { path: "package.json", ecosystem: "npm", content })
+    }
+    if files.len() + locks.len() + manifests.len() + lockfiles.len() > resolver.MAX_INLINE_FILES {
+        fail core.CoreError.PayloadTooLarge { detail: "Too many files" }
+    }
+    for path in files {
+        let parts = path.split("/")
+        let name = parts.pop() ?? ""
+        if !name.ends_with(".json") { fail core.CoreError.UnsupportedEcosystem { ecosystem: "unknown" } }
+        manifests.push(resolver.ManifestInput { path: name, ecosystem: "npm", content: inline_text(path, roots)? })
+        resolver.validate_inline_batch(manifests, lockfiles)?
+    }
+    for path in locks {
+        let parts = path.split("/")
+        let name = parts.pop() ?? ""
+        let eco = match name {
+            "pnpm-lock.yaml" => "pnpm", "bun.lock" => "bun", "yarn.lock" => "yarn",
+            "package-lock.json" | "npm-shrinkwrap.json" => "npm",
+            _ => fail core.CoreError.UnsupportedEcosystem { ecosystem: "unknown" },
+        }
+        lockfiles.push(resolver.LockfileInput { path: name, ecosystem: eco, content: inline_text(path, roots)? })
+        resolver.validate_inline_batch(manifests, lockfiles)?
+    }
+    if manifests.is_empty() && lockfiles.is_empty() { fail core.CoreError.InvalidManifest { detail: "Missing input" } }
+    resolver.validate_inline_batch(manifests, lockfiles)?
+    for m in manifests {
+        let doc = std.json.Doc.parse(m.content.clone()) ?? fail core.CoreError.InvalidManifest { detail: "JSON required" }
+        if !doc.root().is_object() { fail core.CoreError.InvalidManifest { detail: "Object required" } }
+        for key in ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] {
+            if doc.root().get(key) is .Some(node) {
+                let _ = std.json.decode<Map<str, str>>(node.encode()) ?? fail core.CoreError.InvalidManifest { detail: "Invalid dependency map" }
+            }
+        }
+    }
+    let standalone: Map<str, str> = Map.new()
+    for lock in lockfiles {
+        resolver.validate_lockfile_input(lock)?
+        let versions = resolver.lockfile_versions(lock.path, lock.content)
+        if versions.is_empty() { fail core.CoreError.InvalidManifest { detail: "No lockfile versions" } }
+        if manifests.is_empty() {
+            for name in versions.keys_view() { standalone.insert(name.clone(), versions.get(name) ?? "") }
+        }
+    }
+    if manifests.is_empty() {
+        let content = "{\"dependencies\":${std.json.encode(standalone)}}"
+        manifests.push(resolver.ManifestInput { path: "lockfile-dependencies.json", ecosystem: "npm", content })
+    }
+    resolver.resolve_composition([], manifests, lockfiles, [], [], [])?
+}
+
+// Only exact versions can supply documentation. Offline resolution still works without a database.
+priv fn attach_snapshots(mut result: resolver.CompositionResult) needs { store.Store } {
+    let scope = core.TenantScope.LocalOwner
+    if !store.Store.health() { result.warnings.push("No local catalog; run vessel doctor"); return }
+    for row in mut result.resolved {
+        let v = row.resolved_version ?? continue
+        let found = store.Store.find_library(scope, row.canonical_id) ?? continue
+        let lib = found ?? continue
+        let version = store.Store.find_library_version(scope, lib.id, v) ?? continue
+        let exact = version ?? continue
+        let active = store.Store.active_snapshot(scope, lib.id, exact.id) ?? continue
+        let sid = active ?? continue
+        let citation = "snapshot:$sid"
+        row.documentation_snapshot = .Some(citation.clone())
+        row.citations.push(citation.clone())
+        result.documentation_snapshots.push(citation.clone())
+        result.citations.push(citation.clone())
+    }
+}
+
+fn compose(cfg: vessel_api.ApiConfig, files: Vec<str>, locks: Vec<str>, stdin: bool, workspace: Option<str>) -> (i32, str) needs { store.Store, std.sys.Host, std.sys.FsSys, vessel_api.WorkspaceReader } {
+    let result = collect(cfg, files, locks, stdin, workspace) catch { err => {
+        let code = err.code()
+        let message = match code {
+            "workspace_path_denied" => "Use a regular file under VESSEL_ALLOWED_ROOTS; hosted workspaces are disabled",
+            "payload_too_large" => "Limit inputs to 64 files, 262144 bytes per file and 100000 tokens total",
+            "unsupported_ecosystem" => "Use npm, Bun, pnpm or Yarn inputs",
+            _ => "Supply a valid package.json, lockfile or --stdin manifest",
+        }
+        return problem(code, message)
+    } }
+    if cfg.profile != vessel_api.DeploymentProfile.Hosted && std.sys.Env.var("VESSEL_API_URL").is_none() {
+        attach_snapshots(mut result)
+    }
+    if result.constraints.is_empty() {
+        result.verdict = resolver.Verdict.Unknown
+        result.warnings.push("No indexed compatibility constraints; review the resolved dependencies")
+    }
+    (0, vessel_api.answer_with_library("cli", "ok", result))
+}

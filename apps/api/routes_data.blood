@@ -145,6 +145,15 @@ pub fn handle_dependents(cfg: ApiConfig, req: http.Request, rid: str) -> http.Re
     let limit = if limit == 0u64 || limit > 200u64 { 50u64 } else { limit }
     let query = store.DependentQuery { scope: auth.scope.clone(), target: canonical.clone(), target_version: version.clone(), kinds: [], cursor: cursor.clone(), limit }
     let page: store.DependentPage = store.Store.dependents(query) ?? return err_code("invalid_cursor", "invalid dependents cursor or store unavailable", rid)
+    json_ok(200u16, dependents_answer(rid, query, page))
+}
+
+/// Shared wire shape for the API and the offline CLI.
+pub fn dependents_answer(rid: str, query: store.DependentQuery, page: store.DependentPage) -> str {
+    let canonical = query.target.clone()
+    let cursor = query.cursor.clone()
+    let version = query.target_version.clone()
+    let limit = query.limit
     let deps = "["
     let cites = "["
     let first_cite = true
@@ -166,8 +175,7 @@ pub fn handle_dependents(cfg: ApiConfig, req: http.Request, rid: str) -> http.Re
     let version_json = jq_opt(version)
     let paging = "{\"cursor\":$cursor_json,\"nextCursor\":$next_json,\"truncated\":${jbool(truncated)},\"limit\":$limit}"
     let dependents = "{\"libraryId\":${jq(canonical)},\"version\":$version_json,\"dependents\":$deps,\"paging\":$paging}"
-    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"libraryId\":${jq(canonical)},\"version\":$version_json,\"dependents\":$dependents,\"citations\":$cites,\"warnings\":[],\"nextSteps\":[],\"paging\":$paging}"
-    json_ok(200u16, body)
+    "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"libraryId\":${jq(canonical)},\"version\":$version_json,\"dependents\":$dependents,\"citations\":$cites,\"warnings\":[],\"nextSteps\":[],\"paging\":$paging}"
 }
 
 pub fn handle_search(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
