@@ -29,7 +29,7 @@ priv fn load_job(mut db: bsqlite.Database, scope: core.TenantScope, id: i64) -> 
 }
 
 /// Enqueue work. A live (queued or running) job with the same coalescing key in this scope absorbs the request.
-pub fn sq_enqueue_job(cfg: SqliteConfig, scope: core.TenantScope, input: JobInput) -> Enqueued needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+pub fn sq_enqueue_job(cfg: SqliteConfig, scope: core.TenantScope, input: JobInput, capacity: u64) -> Enqueued needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
     sq_exec(mut db, "BEGIN IMMEDIATE")?
@@ -38,11 +38,16 @@ pub fn sq_enqueue_job(cfg: SqliteConfig, scope: core.TenantScope, input: JobInpu
         sq_exec(mut db, "COMMIT")?
         return Enqueued.Coalesced { id: cell_i64(live, 0, 0) }
     }
+    if capacity != std.u64.MAX {
+        let depth = sq_query(mut db, "SELECT count(*) FROM ingestion_jobs WHERE scope_key = ?1 AND state IN ('queued','running')", [vt(scope.key())])?
+        if cell_i64(depth, 0, 0).to_u64() >= capacity { fail StoreError.QueueFull }
+    }
     if input.library_id is .Some(lib) { sq_guard_ref(mut db, scope, "libraries", lib)? }
     let p = scope_params(scope)
     let vals = [vt(input.coalescing_key), vt(input.kind), vi(input.priority), vu(input.attempt_budget), voi(input.library_id), vt(input.requested_by), vt(input.source_kind), vt(input.source_locator), vt(input.profile), vt(input.version), vt(input.payload_json), voi(input.retry_of)]
     for v in vals { p.push(v.clone()) }
     let id = sq_insert(mut db, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by, source_kind, source_locator, profile, version, payload_json, retry_of) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)", p)?
+    if input.retry_of is .Some(orig) { sq_audit_change(mut db, scope, input.requested_by, "job.retry", ("ingestion_job", "$orig"))? }
     sq_exec(mut db, "COMMIT")?
     Enqueued.Created { id }
 }
@@ -174,7 +179,7 @@ pub fn sq_supersede_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, rea
 }
 
 pub fn sq_bulk_cancel_jobs(cfg: SqliteConfig, scope: core.TenantScope, ids: Vec<i64>, reason: str, actor: str) -> BulkCancelResult needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
-    let _ = actor
+    let targets: Vec<str> = ["$id" for id in ids.clone()]
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
     sq_exec(mut db, "BEGIN IMMEDIATE")?
@@ -200,6 +205,9 @@ pub fn sq_bulk_cancel_jobs(cfg: SqliteConfig, scope: core.TenantScope, ids: Vec<
             affected += 1
         }
     }
+    let ids_text = std.text.join(targets, ",")
+    let meta = "{\"affected\":$affected,\"queued_cancelled\":$queued,\"running_requested\":$running,\"ids\":[$ids_text]}"
+    let _ = sq_insert_audit(mut db, scope, AuditInput { actor: actor.clone(), action: "bulk_cancel", target_kind: "ingestion_job", target_id: ids_text, reason: reason.clone(), metadata_json: meta })?
     sq_exec(mut db, "COMMIT")?
     BulkCancelResult { affected, queued_cancelled: queued, running_requested: running }
 }
@@ -207,9 +215,7 @@ pub fn sq_bulk_cancel_jobs(cfg: SqliteConfig, scope: core.TenantScope, ids: Vec<
 pub fn sq_record_audit_event(cfg: SqliteConfig, scope: core.TenantScope, input: AuditInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
-    let p = scope_params(scope)
-    for v in [vt(input.actor), vt(input.action), vt(input.target_kind), vt(input.target_id), vt(input.reason), vt(input.metadata_json)] { p.push(v.clone()) }
-    let id = sq_insert(mut db, "INSERT INTO audit_events (tenant_id, visibility, scope_key, actor, action, target_kind, target_id, reason, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", p)?
+    let id = sq_insert_audit(mut db, scope, input)?
     id
 }
 
@@ -238,4 +244,19 @@ pub fn sq_list_audit(cfg: SqliteConfig, scope: core.TenantScope, target_kind: st
     let p: Vec<bsqlite.OwnedVal> = if target_kind.is_empty() { [vt(scope.key())] } else { [vt(scope.key()), vt(target_kind)] }
     let rs = sq_query(mut db, sql, p)?
     [AuditEventRow { id: cell_i64(rs, k, 0), actor: cell_str(rs, k, 1), action: cell_str(rs, k, 2), target_kind: cell_str(rs, k, 3), target_id: cell_str(rs, k, 4), reason: cell_str(rs, k, 5), metadata_json: cell_opt_str(rs, k, 6), created_at: cell_str(rs, k, 7) } for k in 0..rs.len()]
+}
+
+pub fn sq_job_page(cfg: SqliteConfig, scope: core.TenantScope, status: str, before: i64, limit: u64) -> Vec<JobRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let sql = "SELECT ${job_columns()} FROM ingestion_jobs WHERE scope_key = ?1 AND (?2 = '' OR state = ?2) AND (?3 = 0 OR id < ?3) ORDER BY id DESC LIMIT ?4"
+    let rs = sq_query(mut db, sql, [vt(scope.key()), vt(status), vi(before), vu(std.num.min(limit, 201u64))])?
+    [job_at(rs, k) for k in 0..rs.len()]
+}
+
+fn sq_insert_audit(mut db: bsqlite.Database, scope: core.TenantScope, input: AuditInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let p = scope_params(scope)
+    for v in [vt(input.actor), vt(input.action), vt(input.target_kind), vt(input.target_id), vt(input.reason), vt(input.metadata_json)] { p.push(v.clone()) }
+    let id = sq_insert(mut db, "INSERT INTO audit_events (tenant_id, visibility, scope_key, actor, action, target_kind, target_id, reason, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", p)?
+    id
 }

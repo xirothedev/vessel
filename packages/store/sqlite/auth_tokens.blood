@@ -9,6 +9,10 @@ pub fn sq_insert_family_conn(mut db: bsqlite.Database, scope: core.TenantScope, 
 pub fn sq_insert_token_conn(mut db: bsqlite.Database, scope: core.TenantScope, rec: OAuthTokenRecord) -> OAuthTokenRow needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let p = scope_params(scope)
     for v in [vt(rec.token_hash), vt(rec.kind), vt(rec.family_hash), vi(rec.grant_id), voi(rec.credential_id), vt(rec.client_id), vt(rec.principal_subject), vt(rec.resource), vt(rec.scopes), vt(rec.mode), vt(rec.tool_config_json), vu(rec.created_at), vu(rec.expires_at)] { p.push(v.clone()) }
+    if rec.kind == "refresh" {
+        let until = std.num.max(rec.expires_at, rec.created_at + 2678400u64)
+        let _ = sq_run(mut db, "UPDATE oauth_clients SET expires_at = ?2 WHERE client_id = ?1 AND registration_kind = 'dcr' AND expires_at < ?2", [vt(rec.client_id), vu(until)])?
+    }
     let id = sq_insert(mut db, "INSERT INTO oauth_tokens (tenant_id, visibility, scope_key, token_hash, kind, family_hash, grant_id, credential_id, client_id, principal_subject, resource, scopes, mode, tool_config_json, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)", p)?
     OAuthTokenRow {
         id, scope_key: scope.key(), tenant_id: scope_row(scope).tenant_id, visibility: "private",

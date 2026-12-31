@@ -1,0 +1,17 @@
+namespace indexed
+
+pub fn best(versions: Vec<store.IndexedVersion>, spec: str) -> Option<store.IndexedVersion> {
+    let chosen: Option<store.IndexedVersion> = .None
+    for row in versions {
+        let semantic = resolver.is_version(row.version)
+        if row.prerelease || (semantic && row.version.contains("-")) { continue }
+        if spec != "*" && spec != "latest" && resolver.eval_range(spec, row.version) != .Satisfied { continue }
+        if chosen is .Some(prev) {
+            if semantic && resolver.is_version(prev.version) {
+                if resolver.cmp_versions(row.version, prev.version) <= 0 { continue }
+            } else if resolver.is_version(prev.version) || (!semantic && row.released <= prev.released) { continue }
+        }
+        chosen = .Some(row.clone())
+    }
+    chosen
+}

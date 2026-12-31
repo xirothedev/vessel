@@ -86,7 +86,7 @@ export const ADMIN_OPENAPI_PATHS: Record<
     put: {
       method: "put",
       auth: "admin",
-      request: "Settings",
+      request: "SettingsUpdate",
       response: "Settings",
     },
   },

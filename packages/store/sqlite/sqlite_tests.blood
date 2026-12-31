@@ -71,7 +71,7 @@ test "sqlite migrates zero, old v7 and pending v9 databases to latest" {
             let r = Store.migrate(known)?
             assert r.applied == LATEST_MIGRATION - 7
             assert Store.applied()?.len() == LATEST_MIGRATION
-            let s = Store.create_source(core.TenantScope.LocalOwner, AdminSourceInput { library_id: .None, kind: "registry", raw_locator: "npm:x", canonical_locator: "npm/x", crawl_profile: "default", metadata_json: "{}" })?
+            let s = Store.create_source(core.TenantScope.LocalOwner, AdminSourceInput { actor: "operator", enabled: true, library_id: .None, kind: "registry", raw_locator: "npm:x", canonical_locator: "npm/x", crawl_profile: "default", metadata_json: "{}" })?
             assert s.enabled
             assert Store.put_settings(core.TenantScope.LocalOwner, "policy", "{}", 10, "op")?
         }

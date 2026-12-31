@@ -23,6 +23,7 @@ const job = obj(
     id: str(),
     kind: str(),
     status: { type: "string", enum: jobStatus },
+    coalesced: boolean(),
     sourceId: nullable(str()),
     libraryId: nullable(str()),
     attempts: integer({ minimum: 0 }),
@@ -138,16 +139,25 @@ export const apiSchemas: Record<string, unknown> = {
   ),
   JobCreate: obj(
     {
-      kind: str({ minLength: 1 }),
-      sourceId: str(),
-      sourceKind: str(),
+      kind: str({ enum: ["index", "ingest"] }),
+      sourceId: str({ pattern: "^[1-9][0-9]*$" }),
+      version: str({ minLength: 1, maxLength: 128 }),
+      sourceKind: str({
+        enum: ["registry", "local_dir", "openapi", "docs_site", "git"],
+      }),
       libraryId: str(),
       locator: str(),
-      crawlProfile: str(),
+      crawlProfile: str({ enum: ["quick", "default"] }),
       metadata: freeObject("Free-form job request metadata."),
     },
     ["kind"],
-    { additionalProperties: false },
+    {
+      additionalProperties: false,
+      anyOf: [
+        { required: ["sourceId"] },
+        { required: ["sourceKind", "locator"] },
+      ],
+    },
   ),
   McpRequest: obj(
     {
@@ -176,6 +186,7 @@ export const apiSchemas: Record<string, unknown> = {
   ),
   LibraryQuery: obj(
     {
+      limit: integer({ minimum: 1, maximum: 200 }),
       version: str(),
       cursor: str(),
       include: str(),

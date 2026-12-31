@@ -6,6 +6,7 @@ const upgradeGuide = obj(
     libraryId: str(),
     fromVersion: nullable(str()),
     toVersion: nullable(str()),
+    requirementsAndRecipes: arr(str()),
     changeEvents: arr(
       obj(
         {

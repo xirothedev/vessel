@@ -6,13 +6,14 @@ Never log query strings, request/response bodies or credential values on failure
 import http.client
 import json
 import os
-from pathlib import Path
-import socket
 import sqlite3
-import subprocess
-import sys
 import tempfile
+from pathlib import Path
+from time import monotonic
 from urllib.parse import parse_qs, urlencode, urlsplit
+
+from api_catalog import catalog, jobs, validate, validated
+from api_runtime import configure, expiry, free_port, hosted, lifecycle, serve
 
 
 class Client:
@@ -23,6 +24,7 @@ class Client:
         self.count = 0
 
     def call(self, path, status=200, data=None, method=None, form=False, token=None, **extra):
+        original = data
         headers = self.headers | extra
         if token is not None:
             headers = {'Authorization': 'Bearer ' + token}
@@ -31,11 +33,13 @@ class Client:
             data = urlencode(data) if form else json.dumps(data)
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=15)
         verb = method or ('POST' if data is not None else 'GET')
+        started = monotonic()
         conn.request(verb, path, data, headers)
         response = conn.getresponse()
         self.last = response.headers
         raw = response.read()
         conn.close()
+        self.elapsed = (monotonic()-started)*1000
         label = f'{verb} {path.split("?")[0]}: {response.status}'
         try:
             payload = json.loads(raw)
@@ -47,6 +51,7 @@ class Client:
             raise AssertionError(f'{label} expected {status}, error={code}')
         if 'requestId' in payload:
             assert payload['requestId'] == self.last['X-Request-Id'], label
+        validate(path,verb,original,payload,status)
         self.count += 1
         return payload
 
@@ -54,9 +59,9 @@ class Client:
 def oauth(c, client, redirect, deny_only=False):
     call = c.call
     verifier = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'
-    authorize = dict(response_type='code', client_id=client, redirect_uri=redirect,
-                     code_challenge='E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
-                     code_challenge_method='S256', scope='mcp:read', state='test state', resource=c.origin + '/mcp')
+    authorize = {'response_type': 'code', 'client_id': client, 'redirect_uri': redirect,
+                     'code_challenge': 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+                     'code_challenge_method': 'S256', 'scope': 'mcp:read', 'state': 'test state', 'resource': c.origin + '/mcp'}
 
     def start(status=302, **changes):
         return call('/oauth/authorize?' + urlencode(authorize | changes), status)
@@ -72,8 +77,12 @@ def oauth(c, client, redirect, deny_only=False):
         request_id = start()['request_id']
         assert c.last['Location'].endswith('/connect/authorize?request_id=' + request_id)
         route = '/api/oauth/consent'
-        assert call(route + '?request_id=' + request_id)['client_id'] == client
-        body = dict(request_id=request_id, action=action)
+        pending = call(route + '?request_id=' + request_id)
+        assert pending['client_id'] == client
+        assert 'read-code' in pending['permitted_tools'] and 'read-code' not in pending['default_tools']
+        body = {'request_id': request_id, 'action': action}
+        if action == 'approve':
+            body['tool_config'] = {'allowlist': ['read-code'],'experimental': [],'allExperimental': False}
         call(route, 403, body, **{'X-CSRF-Token': 'wrong'})
         result = call(route, data=body)
         call(route, 400, body)
@@ -81,14 +90,24 @@ def oauth(c, client, redirect, deny_only=False):
         assert query['iss'] == [c.origin] and query['state'] == ['test state']
         return query
 
+    if client == 'configured':
+        settings = '/api/admin/settings'
+        call(settings, data={'allowedExperimentalTools':['grep-code']}, method='PUT')
+        rid = start()['request_id']
+        route = '/api/oauth/consent'
+        choices = call(route + '?request_id=' + rid)['permitted_tools']
+        assert 'grep-code' in choices and 'read-code' not in choices
+        call(route, 400, {'request_id':rid, 'action':'approve', 'tool_config':{'allowlist':['read-code']}})
+        call(route, data={'request_id':rid, 'action':'deny'})
+        call(settings, data={'allowedExperimentalTools':None}, method='PUT')
     assert decide('deny')['error'] == ['access_denied']
     if deny_only:
         return
 
     def exchange():
         code = decide('approve')['code'][0]
-        body = dict(grant_type='authorization_code', client_id=client, redirect_uri=redirect,
-                    code=code, code_verifier=verifier, resource=c.origin + '/mcp')
+        body = {'grant_type': 'authorization_code', 'client_id': client, 'redirect_uri': redirect,
+                    'code': code, 'code_verifier': verifier, 'resource': c.origin + '/mcp'}
         assert call('/oauth/token', 400, body | {'code_verifier': 'z' * 43}, form=True)['error'] == 'invalid_grant'
         assert call('/oauth/token', 400, body | {'resource': c.origin}, form=True)['error'] == 'invalid_target'
         result = call('/oauth/token', data=body, form=True)
@@ -98,7 +117,7 @@ def oauth(c, client, redirect, deny_only=False):
 
     tokens = exchange()
     rpc(c, tokens['access_token'])
-    refresh = dict(grant_type='refresh_token', client_id=client, refresh_token=tokens['refresh_token'])
+    refresh = {'grant_type': 'refresh_token', 'client_id': client, 'refresh_token': tokens['refresh_token']}
     rotated = call('/oauth/token', data=refresh, form=True)
     assert rotated['refresh_token'] != tokens['refresh_token']
     rpc(c, rotated['access_token'])
@@ -106,19 +125,21 @@ def oauth(c, client, redirect, deny_only=False):
     rpc(c, rotated['access_token'], 401)
     tokens = exchange()
     for _ in range(2):
-        call('/oauth/revoke', data=dict(client_id=client, token=tokens['refresh_token']), form=True)
+        call('/oauth/revoke', data={'client_id': client, 'token': tokens['refresh_token']}, form=True)
     rpc(c, tokens['access_token'], 401)
     grants = [x for x in call('/api/credentials')['credentials']
               if x['kind'] == 'mcp_oauth_grant' and x['clientId'] == client]
     assert grants and grants[0]['status'] == 'active'
+    assert grants[0]['createdAt'] and 'read-code' in grants[0]['effectiveTools'] and 'diff-code' not in grants[0]['effectiveTools']
     detail = '/api/credentials/' + grants[0]['id']
+    call(detail+'/config',403,{'toolConfig': {'allowlist': ['diff-code'],'experimental': [],'allExperimental': False}},method='PUT')
     call(detail, method='DELETE')
     assert any(x['id'] == grants[0]['id'] and x['status'] == 'revoked'
                for x in call('/api/credentials')['credentials'])
 
 
 def rpc(c, token, status=200, method='initialize'):
-    result = c.call('/mcp', status, dict(jsonrpc='2.0', id=1, method=method), token=token)
+    result = c.call('/mcp', status, {'jsonrpc': '2.0', 'id': 1, 'method': method}, token=token)
     if status == 200:
         assert result['error']['code'] == -32601
     else:
@@ -146,11 +167,14 @@ def exercise(c, redirect):
     call(session, 403, method='DELETE')
     c.headers['X-CSRF-Token'] = call('/api/auth/csrf')['csrf']
     route = '/api/credentials'
+    for invalid in ('2099-01-01 00:00:00', 'bad', False, 123):
+        call(route, 400, {'kind': 'api_token', 'label': 'invalid', 'expiresAt': invalid})
     for kind in ('api_token', 'mcp_credential'):
-        result = call(route, 201, dict(kind=kind, label='client'))
+        result = call(route, 201, {'kind': kind, 'label': 'client'})
         secret = result['secretOnce']
         detail = route + '/' + result['credential']['id']
         assert secret not in json.dumps(call(route)) and secret not in json.dumps(call(detail))
+        call(detail + '/config',data={'toolConfig': {'allowlist':['search']}},method='PUT')
         call(detail + '/config')
         call(detail + '/config', data={'mode': 'direct'}, method='PUT')
         if kind == 'api_token':
@@ -164,7 +188,7 @@ def exercise(c, redirect):
         call(detail, method='DELETE')
         rpc(c, secret, 401)
         call('/api/usage', 401, token=secret)
-    registration = dict(client_name='Native', redirect_uris=[redirect], token_endpoint_auth_method='none')
+    registration = {'client_name': 'Native', 'redirect_uris': [redirect], 'token_endpoint_auth_method': 'none'}
     call('/oauth/register', 400, registration | {'grant_types': ['authorization_code', 'urn:ietf:params:oauth:grant-type:device_code']})
     if os.getenv('VESSEL_TEST_VSCODE_CIMD') == '1':
         oauth(c, 'https://vscode.dev/oauth/client-metadata.json', 'http://127.0.0.1:33418/', deny_only=True)
@@ -172,28 +196,28 @@ def exercise(c, redirect):
     oauth(c, client, redirect)
     oauth(c, 'configured', redirect)
     call('/api/search?q=test')
-    call('/api/composition/resolve', data={'requested': ['react@18.0.0']})
+    missing=call('/api/composition/resolve', data={'requested': ['react@18.0.0']})
+    assert missing['status']=='not_found' and missing['warnings']
     composition = '/api/composition/resolve'
     call(composition, 403, {'workspace': c.workspace + '-sibling'})
     call(composition, 403, {'workspace': c.workspace + '/linked'})
     call(composition, data={'workspace': c.workspace})
-    manifest = dict(path='package.json', ecosystem='npm', content='{}')
+    manifest = {'path': 'package.json', 'ecosystem': 'npm', 'content': '{}'}
     call(composition, 413, {'manifests': [manifest] * 65})
     call(composition, 413, {'manifests': [manifest | {'content': 'x' * 262145}]})
-    preview = call('/api/upgrade/plan-preview', data={'targetLibrary': 'react'})
-    assert preview['upgrades']['preview']['applyAvailable'] is False
-    assert len(call('/api/usage')['usage']['tools']) >= 3
+    call('/api/upgrade/plan-preview',404,{'targetLibrary':'react'})
+    catalog(c)
     call('/api/libraries/missing', 400)
     call('/api/catalog/example/missing', 404)
     call('/api/jobs', 403, {'kind': 'index'}, **{'X-CSRF-Token': 'wrong'})
-    job = call('/api/jobs', 201, {'kind': 'index', 'sourceKind': 'npm', 'locator': 'react'})
+    job = jobs(c)
     assert call('/api/jobs/' + job['id'])['id'] == job['id']
     for action in ['pause', 'drain', 'resume']:
         call('/api/admin/jobs/' + action, data={})
     for path in ['audit', 'diagnostics', 'settings', 'sources', 'jobs']:
         call('/api/admin/' + path)
     src = '/api/admin/sources'
-    saved = call(src, 201, dict(kind='registry', rawLocator='npm:react'))
+    saved = call(src, 201, {'kind': 'registry', 'rawLocator': 'npm/react'})
     item = src + '/' + saved['id']
     call(item, data={'crawlProfile': 'quick'}, method='PUT')
     assert call(item)['crawlProfile'] == 'quick'
@@ -203,10 +227,11 @@ def exercise(c, redirect):
         assert call(item)['enabled'] == (action == 'enable')
     call('/api/admin/jobs/cancel', data={'ids': [job['id']]})
     assert call('/api/jobs/' + job['id'])['status'] == 'cancelled'
+    lifecycle(c)
     settings = '/api/admin/settings'
     call(settings, data={'apiKeysEnabled': False}, method='PUT')
     assert not call(settings)['apiKeysEnabled']
-    call(route, 403, dict(kind='api_token', label='disabled'))
+    call(route, 403, {'kind': 'api_token', 'label': 'disabled'})
     assert len(call('/api/admin/audit')['audit']) >= 8
     previous = c.headers['Cookie']
     call(session, 201, {})
@@ -219,14 +244,13 @@ def exercise(c, redirect):
 
 
 def run(root):
-    with socket.socket() as port:
-        port.bind(('127.0.0.1', 0))
-        c = Client(port.getsockname()[1])
+    c = Client(free_port())
     redirect = 'http://127.0.0.1:8599/callback'
-    config = dict(PATH=os.environ['PATH'], HOME=root, VESSEL_DEPLOYMENT_PROFILE='local',
-                  VESSEL_API_ADDR='127.0.0.1', VESSEL_API_PORT=str(c.port), VESSEL_PUBLIC_ORIGIN=c.origin,
-                  VESSEL_DB_PATH=root + '/fixture.db', VESSEL_PRE_REGISTERED_CLIENTS=json.dumps([
-                      dict(client_id='configured', client_name='Configured', redirect_uris=[redirect])]))
+    config = {'PATH': os.environ['PATH'], 'HOME': root, 'VESSEL_DEPLOYMENT_PROFILE': 'local',
+                  'VESSEL_API_ADDR': '127.0.0.1', 'VESSEL_API_PORT': str(c.port), 'VESSEL_PUBLIC_ORIGIN': c.origin,
+                  'VESSEL_DB_PATH': root + '/fixture.db', 'VESSEL_PRE_REGISTERED_CLIENTS': json.dumps([
+                      {'client_id': 'configured', 'client_name': 'Configured', 'redirect_uris': [redirect]}])}
+    c.db = config["VESSEL_DB_PATH"]
     c.workspace = root + '/workspace'
     Path(c.workspace).mkdir()
     Path(c.workspace, 'linked').symlink_to(root)
@@ -237,23 +261,20 @@ def run(root):
         config.update(VESSEL_DB_BACKEND='postgres', VESSEL_PG_URL=os.environ['VESSEL_TEST_PG_APP_URL'],
                       VESSEL_PG_MIGRATE_URL=pg, VESSEL_PG_APP_ROLE=os.environ['VESSEL_TEST_PG_APP_ROLE'])
     with open(root + '/log', 'wb') as log:
-        server = subprocess.Popen([Path(sys.argv[1]).resolve()], cwd=root, env=config, stdout=log, stderr=log)
-        try:
-            subprocess.run(['curl', '--noproxy', '*', '-fs', '--retry', '25', '--retry-delay', '1',
-                            '--retry-connrefused', c.origin + '/api/healthz'], stdout=subprocess.DEVNULL, check=True)
+        configure(c,config,root,log)
+        with serve(c,config,root,log):
             exercise(c, redirect)
+            expiry(c)
             if not pg:
                 with sqlite3.connect(config['VESSEL_DB_PATH']) as db:
                     assert 'vsm_' not in db.execute('SELECT secret_hash FROM credentials LIMIT 1').fetchone()[0]
                     assert not db.execute("SELECT 1 FROM oauth_cimd_cache WHERE client_id = 'https://vscode.dev/oauth/client-metadata.json'").fetchone()
                     db.execute('DROP TABLE usage_ledger')
                 assert not c.call('/api/readyz', 503)['ok']
-        finally:
-            server.terminate()
-            server.wait(timeout=12)
-        assert server.returncode == 0
+        hosted(c)
     logs = Path(root, 'log').read_text()
     assert all(x not in logs for x in ('vses_', 'vsm_', 'vsl_', 'access_token=', 'code_verifier'))
+    print('Schema checks:', validated)
     print('Postgres' if pg else 'SQLite', c.count, 'HTTP assertions passed; clean shutdown')
 
 

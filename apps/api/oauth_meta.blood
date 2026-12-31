@@ -5,9 +5,16 @@ pub fn handle_protected_resource_metadata(cfg: ApiConfig) -> http.Response {
     json_ok(200u16, body)
 }
 
-pub fn handle_as_metadata(cfg: ApiConfig) -> http.Response needs { CimdFetcher } {
+fn registration_available(cfg: ApiConfig) -> bool needs { store.Store } {
+    if !cfg.dcr_enabled { return false }
+    if cfg.profile == DeploymentProfile.Hosted { return true }
+    let policy = load_policy(core.TenantScope.LocalOwner, cfg.dcr_enabled)
+    policy.dcr_enabled && policy.registration_enabled && policy.oauth_enabled
+}
+
+pub fn handle_as_metadata(cfg: ApiConfig) -> http.Response needs { CimdFetcher, store.Store } {
     let origin = cfg.public_origin.clone()
-    let reg = if cfg.dcr_enabled { ",\"registration_endpoint\":${jq("$origin/oauth/register")}".clone() } else { "" }
+    let reg = if registration_available(cfg) { ",\"registration_endpoint\":${jq("$origin/oauth/register")}".clone() } else { "" }
     let cimd = CimdFetcher.supported()
     let body = "{\"issuer\":${jq(origin)},\"authorization_endpoint\":${jq("$origin/oauth/authorize")},\"token_endpoint\":${jq("$origin/oauth/token")}$reg,\"revocation_endpoint\":${jq("$origin/oauth/revoke")},\"response_types_supported\":[\"code\"],\"response_modes_supported\":[\"query\"],\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],\"code_challenge_methods_supported\":[\"S256\"],\"token_endpoint_auth_methods_supported\":[\"none\"],\"revocation_endpoint_auth_methods_supported\":[\"none\"],\"client_id_metadata_document_supported\":${jbool(cimd)},\"authorization_response_iss_parameter_supported\":true,\"scopes_supported\":[\"mcp:read\",\"mcp:code\"],\"documentation\":${jq("$origin/docs")}}"
     json_ok(200u16, body)
@@ -25,8 +32,7 @@ pub fn handle_oauth_register(cfg: ApiConfig, req: http.Request, rid: str) -> htt
     if !ApiState.allow_request("oauth:register", std.sys.Clock.now()) {
         return oauth_error(429u16, "temporarily_unavailable", "client registration rate limit exceeded")
     }
-    let policy = load_policy(core.TenantScope.LocalOwner, cfg.dcr_enabled)
-    if !cfg.dcr_enabled || !policy.dcr_enabled || !policy.registration_enabled || !policy.oauth_enabled { return err_code("registration_disabled", "dynamic client registration is disabled", rid) }
+    if !registration_available(cfg) { return err_code("registration_disabled", "dynamic client registration is disabled", rid) }
     if !is_json_content(req) { return err_code("invalid_client_metadata", "JSON content-type required", rid) }
     let body = body_text(req) ?? return err_code("invalid_client_metadata", "invalid client metadata", rid)
     let _ = match strict_json_object(body.clone(), dcr_keys()) { .Some(v) => v, .None => return err_code("invalid_client_metadata", "client metadata must be an object with known, non-duplicate keys", rid) }

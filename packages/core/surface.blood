@@ -23,6 +23,7 @@ pub enum ApiErrorCode {
     Forbidden
     Conflict
     RateLimited
+    QueueFull
     Internal
     InvalidToken
     InsufficientScope
@@ -60,6 +61,7 @@ pub fn ApiErrorCode.code(e: ApiErrorCode) -> str {
         ApiErrorCode.Unauthorized => "unauthorized"
         ApiErrorCode.Forbidden => "forbidden"
         ApiErrorCode.Conflict => "conflict"
+        ApiErrorCode.QueueFull => "queue_full"
         ApiErrorCode.RateLimited => "rate_limited"
         ApiErrorCode.Internal => "internal"
         ApiErrorCode.InvalidToken => "invalid_token"
@@ -99,6 +101,7 @@ pub fn ApiErrorCode.default_message(e: ApiErrorCode) -> str {
         ApiErrorCode.Unauthorized => "authentication required"
         ApiErrorCode.Forbidden => "permission denied"
         ApiErrorCode.Conflict => "conflict"
+        ApiErrorCode.QueueFull => "queue full"
         ApiErrorCode.RateLimited => "rate limited"
         ApiErrorCode.Internal => "internal error"
         ApiErrorCode.InvalidToken => "invalid token"

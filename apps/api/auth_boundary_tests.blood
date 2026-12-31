@@ -58,3 +58,12 @@ test "VS Code CIMD negotiates only supported grants and requires authorization c
     assert parse_client_doc(doc.replace("\"$device\"", "42"), id, "cimd").is_none()
     assert parse_client_doc(doc, id, "pre_registered").is_none()
 }
+
+test "individual source opt-in does not imply diff" {
+    let tools = effective_tools(ToolConfig { allowlist: ["read-code"], experimental: [], all_experimental: false }, default_policy(true))
+    assert tools.contains("read-code") && !tools.contains("diff-code") && tools.contains("query-docs")
+}
+
+test "database UTC timestamps round trip" {
+    assert iso_from_stored(.Some("2026-01-02 03:04:05")) == .Some("2026-01-02T03:04:05Z")
+}

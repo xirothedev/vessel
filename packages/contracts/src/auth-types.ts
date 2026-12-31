@@ -31,7 +31,7 @@ export interface CredentialCreate {
   label: string;
   scopes?: string[];
   mode?: CredentialMode;
-  toolConfig?: CredentialToolConfig;
+  toolConfig?: Partial<CredentialToolConfig>;
   expiresAt?: string | null;
 }
 
@@ -42,15 +42,20 @@ export interface CredentialCreatedOnce {
 }
 
 export interface CredentialConfig {
-  credentialId?: string;
-  kind?: CredentialKind;
+  credentialId: string;
+  kind: CredentialKind;
   mode: CredentialMode;
-  scopes?: string[];
+  scopes: string[];
   toolConfig: CredentialToolConfig;
-  effectiveTools?: string[];
-  updatedAt?: string;
+  effectiveTools: string[];
+  updatedAt: string;
 }
-export type CredentialConfigUpdate = CredentialConfig;
+type ConfigFields = Pick<CredentialConfig, "mode" | "scopes"> & {
+  toolConfig: Partial<CredentialToolConfig>;
+};
+export type CredentialConfigUpdate = {
+  [K in keyof ConfigFields]: Pick<ConfigFields, K> & Partial<ConfigFields>;
+}[keyof ConfigFields] & { csrf_token?: string };
 
 export interface CredentialRevoked {
   requestId?: string;

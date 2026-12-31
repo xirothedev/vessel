@@ -23,7 +23,7 @@ export interface VesselAnswer {
   composition?: CompositionResult | null;
   upgrades?: {
     preview: PlanUpgradePreview | null;
-    guide?: Record<string, unknown> | null;
+    guide?: UpgradeGuide | null;
   } | null;
   code?: CodeSection | null;
   dependents?: DependentsResult | null;
@@ -66,6 +66,25 @@ export interface ReleaseEntry {
   links: string[];
   citations: string[];
   confidenceBp: number;
+}
+export interface UpgradeGuide {
+  libraryId: string;
+  fromVersion: string | null;
+  toVersion: string | null;
+  changeEvents: Pick<
+    ChangeEvent,
+    | "libraryId"
+    | "fromVersion"
+    | "toVersion"
+    | "changeKind"
+    | "breaking"
+    | "summary"
+    | "evidence"
+    | "citation"
+  >[];
+  warnings: string[];
+  citations: string[];
+  requirementsAndRecipes?: string[];
 }
 export interface ChangeEvent {
   releaseEntryId: number | null;

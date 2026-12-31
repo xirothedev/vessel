@@ -169,7 +169,17 @@ test "postgres auth code exchange consumes once and refresh reuse revokes the fa
             let .Some(code_row) = Store.find_auth_code_auth(code_hash)? else { fail StoreError.NotFound { what: "auth code" } }
             assert code_row.scope_key == "t:a" && code_row.tenant_id == .Some("a") && code_row.consumed_at.is_none()
             let exchange_input = pg_oauth_test_exchange_input("flow", "vk_oauth_flow", 900u64)
+            for client in ["client-1", "unused-client"] {
+                let _ = Store.put_oauth_client(OAuthClientInput {
+                    client_id: client.clone(), client_name: "Local", redirect_uris_json: "[]", grant_types: "authorization_code refresh_token",
+                    response_types: "code", token_endpoint_auth_method: "none", registration_kind: "dcr", created_at: 100, expires_at: .Some(155),
+                })?
+            }
             let .Some(pair) = Store.exchange_auth_code(code_hash, 150u64, exchange_input)? else { fail StoreError.NotFound { what: "exchange" } }
+            assert Store.prune_oauth_clients(155)? == 1
+            assert Store.find_oauth_client("unused-client")?.is_none()
+            let .Some(active) = Store.find_oauth_client("client-1")? else { fail StoreError.NotFound { what: "active registration" } }
+            assert active.expires_at == .Some(2678550u64)
             assert pair.family_id > 0 && pair.access.kind == "access" && pair.refresh.kind == "refresh"
             assert pair.access.scope_key == "t:a" && pair.refresh.scope_key == "t:a"
             assert pair.access.token_hash == pg_oauth_test_hash("flow-access") && pair.refresh.token_hash == pg_oauth_test_hash("flow-refresh")
@@ -209,6 +219,8 @@ test "postgres auth code exchange consumes once and refresh reuse revokes the fa
                 }
                 _ => assert false,
             }
+            let .Some(renewed) = Store.find_oauth_client("client-1")? else { fail StoreError.NotFound { what: "renewed registration" } }
+            assert renewed.expires_at == .Some(2678560u64)
             let .Some(used_old_refresh) = Store.find_oauth_token_auth(old_refresh)? else { fail StoreError.NotFound { what: "used refresh" } }
             assert used_old_refresh.used_at == .Some(160u64) && used_old_refresh.revoked_at.is_none()
             assert Store.rotate_refresh_token(pg_oauth_test_hash("flow-refresh-2"), "wrong-client", pg_oauth_test_rotation_record("flow", "access-3", 902u64), pg_oauth_test_rotation_record("flow", "refresh-3", 1902u64), 165u64)? is RefreshOutcome.Invalid

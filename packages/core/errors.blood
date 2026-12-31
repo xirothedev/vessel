@@ -3,6 +3,10 @@ namespace core
 /// Stable, actionable error kinds shared by every Vessel package.
 @derive(Eq)
 pub enum CoreError {
+    StoreUnavailable
+    VersionMissing
+    NotIndexed
+    InvalidRange
     SchemaTooNew { found: u64, supported: u64 }
     SchemaTooOld { found: u64, minimum: u64 }
     TenantViolation { detail: str }
@@ -21,6 +25,10 @@ pub enum CoreError {
 /// Stable machine-readable code for an error.
 pub fn CoreError.code(e: CoreError) -> str {
     match e {
+        CoreError.StoreUnavailable => "internal"
+        CoreError.VersionMissing => "version_not_found"
+        CoreError.NotIndexed => "source_not_indexed"
+        CoreError.InvalidRange => "invalid_request"
         CoreError.SchemaTooNew { .. } => "schema_too_new"
         CoreError.SchemaTooOld { .. } => "schema_too_old"
         CoreError.TenantViolation { .. } => "tenant_violation"
@@ -40,6 +48,10 @@ pub fn CoreError.code(e: CoreError) -> str {
 /// One-line actionable message for an error.
 pub fn CoreError.message(e: CoreError) -> str {
     match e {
+        CoreError.StoreUnavailable => "catalog unavailable; retry later"
+        CoreError.VersionMissing => "requested version not found; select an indexed version"
+        CoreError.NotIndexed => "no active snapshot; index the source first"
+        CoreError.InvalidRange => "choose an ordered semantic version range"
         CoreError.SchemaTooNew { found, supported } => "schema version $found is newer than supported $supported: upgrade Vessel"
         CoreError.SchemaTooOld { found, minimum } => "schema version $found is older than minimum $minimum: run forward migrations"
         CoreError.TenantViolation { detail } => "tenant scope violation: $detail"

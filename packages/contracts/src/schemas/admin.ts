@@ -56,6 +56,7 @@ export const adminSchemas: Record<string, unknown> = {
       enabled: boolean(),
     },
     [],
+    { minProperties: 1, additionalProperties: false },
   ),
   SourceTest: obj(
     {

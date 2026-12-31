@@ -44,14 +44,14 @@ pub fn pg_find_snapshot(cfg: PgConfig, scope: core.TenantScope, id: i64) -> Opti
     }
 }
 
-pub fn pg_snapshot_documents(cfg: PgConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<DocumentRow> needs { PgHost } fails { StoreError } {
+pub fn pg_snapshot_documents(cfg: PgConfig, scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64) -> Vec<DocumentRow> needs { PgHost } fails { StoreError } {
     let c = pg_open_read(cfg, scope)?
     defer pg_close(move c)
     let keys = readable_keys(scope)
     let p: Vec<pg.Param> = [pi(snapshot_id)]
     for k in keys.clone() { p.push(pt(k)) }
     for k in keys.clone() { p.push(pt(k)) }
-    let sql = "SELECT d.id, d.url_or_path, d.title, d.language, d.page_kind, d.content FROM snapshot_documents sd JOIN documents d ON d.id = sd.document_id WHERE sd.snapshot_id = ?1 AND sd.scope_key IN (${placeholders(2, keys.len())}) AND d.scope_key IN (${placeholders(2 + keys.len(), keys.len())}) ORDER BY sd.ordinal, d.id"
+    let sql = "SELECT d.id, d.url_or_path, d.title, d.language, d.page_kind, substr(d.content, 1, 1201) FROM snapshot_documents sd JOIN documents d ON d.id = sd.document_id WHERE sd.snapshot_id = ?1 AND sd.scope_key IN (${placeholders(2, keys.len())}) AND d.scope_key IN (${placeholders(2 + keys.len(), keys.len())}) ORDER BY sd.ordinal, d.id LIMIT ${std.num.min(limit, 201u64)} OFFSET $offset"
     let rs = pg_query(mut c, sql, p)?
     [DocumentRow { id: pcell_i64(rs, k, 0), url_or_path: pcell_str(rs, k, 1), title: pcell_opt_str(rs, k, 2), language: pcell_opt_str(rs, k, 3), page_kind: pcell_opt_str(rs, k, 4), content: pcell_str(rs, k, 5) } for k in 0..rs.len()]
 }
@@ -71,7 +71,7 @@ pub fn pg_list_change_events(cfg: PgConfig, scope: core.TenantScope, library_id:
     let keys = readable_keys(scope)
     let p: Vec<pg.Param> = [pi(library_id)]
     for k in keys.clone() { p.push(pt(k)) }
-    let sql = "SELECT id, library_id, from_version, to_version, change_kind, breaking, summary, evidence, citation, created_at FROM change_events WHERE library_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY id"
+    let sql = "SELECT id, library_id, from_version, to_version, change_kind, breaking, summary, evidence, citation, created_at FROM change_events WHERE library_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY id LIMIT 501"
     let rs = pg_query(mut c, sql, p)?
     [pg_change_event_at(rs, k) for k in 0..rs.len()]
 }

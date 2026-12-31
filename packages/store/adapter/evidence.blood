@@ -1,0 +1,42 @@
+namespace store
+
+pub struct IndexedVersion {
+    pub version: str
+    pub id: i64
+    pub prerelease: bool
+    pub released: str
+    pub snapshot: i64
+}
+
+pub struct Requirement {
+    pub range: str
+    pub package: str
+    pub ecosystem: str
+    pub spec: str
+    pub kind: str
+    pub source: str
+    pub citation: str
+    pub resolved: Option<str>
+    pub relation: bool
+}
+
+pub struct RecipeRow {
+    pub id: i64
+    pub key: str
+    pub version: i64
+    pub title: str
+    pub description: str
+    pub libraries: str
+    pub ordinal: i64
+    pub step: str
+    pub body: str
+    pub citation: str
+}
+
+pub struct ReleaseRow {
+    pub id: i64
+    pub version: str
+    pub title: str
+    pub body: str
+    pub source: str
+}

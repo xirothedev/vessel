@@ -119,19 +119,23 @@ pub fn resolve_composition(
         }
     }
 
-    // evaluate constraints
+    evaluate_composition(move requested_out, move resolved, move edges, recipes, sourced_constraints, move doc_snaps, move warnings)
+}
+
+/// Evaluate after scoped catalog enrichment, preserving the original input provenance.
+pub fn evaluate_composition(move requested_out: Vec<str>, move resolved: Vec<ResolvedPackage>, move edges: Vec<CompositionEdge>, recipes: Vec<CompositionRecipe>, sourced_constraints: Vec<SourcedConstraint>, move doc_snaps: Vec<str>, move warnings: Vec<str>) -> CompositionResult {
     let eval_constraints: Vec<SourcedConstraint> = []
     let resolved_ids: Vec<str> = [r.canonical_id.clone() for r in resolved.clone()]
     let cid_to_version: Map<str, str> = Map.new()
     for r in resolved.clone() {
         if r.resolved_version.is_some() {
-            cid_to_version.insert(r.canonical_id.clone(), r.resolved_version.clone().unwrap_or(""))
+            cid_to_version.insert("/${r.ecosystem}/${r.package}", r.resolved_version.clone().unwrap_or(""))
         }
     }
     for c in sourced_constraints.clone() {
-        let target_ver = cid_to_version.lookup_str(c.library_id.clone()).unwrap_or("")
+        let target_ver = cid_to_version.lookup_str("/${c.target_ecosystem}/${c.target_package}").unwrap_or("")
         let has_resolved = !target_ver.is_empty()
-        let ev2 = if has_resolved && !c.target_range.is_empty() {
+        let ev2 = if has_resolved && !c.target_range.is_empty() && !c.citation.is_empty() && !c.source.is_empty() {
             eval_range(c.target_range, target_ver)
         } else {
             ConstraintEval.Unknown

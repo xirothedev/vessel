@@ -24,6 +24,8 @@ pub fn pg_set_queue_control(cfg: PgConfig, scope: core.TenantScope, state: str, 
     } else {
         let _ = pg_run(mut c, "UPDATE queue_control_state SET state = ?2, reason = ?3, actor = ?4, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1", [pt(key), pt(state), pt(reason), pt(actor)])?
     }
+    let action = if state == "paused" { "pause" } else if state == "draining" { "drain" } else { "resume" }
+    let _ = pg_insert_audit(mut c, scope, AuditInput { actor: actor.clone(), action, target_kind: "queue", target_id: scope.key(), reason: reason.clone(), metadata_json: "{}" })?
     pg_commit(mut c)?
     out
 }

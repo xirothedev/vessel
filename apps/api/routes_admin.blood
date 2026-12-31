@@ -1,29 +1,13 @@
 namespace vessel_api
 
-fn admin_job_status_filter_match(row: store.JobRow, status: str) -> bool {
-    let mapped = if row.state == "succeeded" { "done" } else { row.state.clone() }
-    mapped == status
-}
 
-pub fn handle_admin_jobs_list(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+pub fn handle_admin_jobs_list(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
     let auth = match check_admin(cfg, req) {
         AdminAuth.Allowed(p) => p,
         AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
         AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
     }
-    let pairs = query_pairs(req)
-    let status_filter = query_get(pairs, "status")
-    let jobs = store.Store.list_jobs(auth.scope) ?? return err_code("internal", "store unavailable", rid)
-    let out = "["
-    let first = true
-    for i in 0..jobs.len() {
-        let j = jobs[i].clone()
-        if status_filter is .Some(sf) { if !admin_job_status_filter_match(j, sf) { continue } }
-        if !first { out.push(",") } else { first = false }
-        out.push(job_row_json(j))
-    }
-    out.push("]")
-    json_ok(200u16, "{\"requestId\":${jq(rid)},\"jobs\":$out}")
+    jobs_page(req, rid, auth.scope, "routes_admin")
 }
 
 pub fn handle_admin_queue_state(cfg: ApiConfig, req: http.Request, rid: str, state: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
@@ -37,8 +21,6 @@ pub fn handle_admin_queue_state(cfg: ApiConfig, req: http.Request, rid: str, sta
     let target = if state == "paused" { "paused" } else if state == "draining" { "draining" } else { "running" }
     let applied = store.Store.set_queue_control(auth.scope, target, auth.subject, "admin_api") ?? return err_code("internal", "queue control update failed", rid)
     let cur = if applied == "paused" || applied == "draining" || applied == "running" { applied } else { target.clone() }
-    let action = if cur == "paused" { "pause" } else if cur == "draining" { "drain" } else { "resume" }
-    if !admin_audit(auth, action, ("queue", "default"), "{\"state\":${jq(cur)}}") { return err_code("internal", "audit unavailable", rid) }
     let paused = cur == "paused"
     let draining = cur == "draining"
     json_ok(200u16, "{\"state\":${jq(cur)},\"paused\":${jbool(paused)},\"draining\":${jbool(draining)},\"requestId\":${jq(rid)}}")
@@ -84,20 +66,10 @@ pub fn handle_admin_jobs_cancel(cfg: ApiConfig, req: http.Request, rid: str) -> 
     } else {
         store.Store.bulk_cancel_jobs(auth.scope, ids, reason, auth.subject) ?? return err_code("not_found", "one or more jobs were not found", rid)
     }
-    let target = join_csv(id_text)
-    if !admin_audit(auth, "job.bulk_cancel", ("ingestion_job", target), "{}") { return err_code("internal", "audit unavailable", rid) }
     let cancelled = res.affected
     json_ok(200u16, "{\"cancelled\":${cancelled},\"jobIds\":${jstr_array(id_text)},\"requestId\":${jq(rid)}}")
 }
 
-fn join_csv(items: Vec<str>) -> str {
-    let out = ""
-    for i in 0..items.len() {
-        if i > 0u64 { out.push(",") }
-        out.push(items[i].clone())
-    }
-    out
-}
 
 pub fn handle_admin_jobs_retry(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
     let auth = match check_admin(cfg, req) {
@@ -117,20 +89,22 @@ pub fn handle_admin_jobs_retry(cfg: ApiConfig, req: http.Request, rid: str) -> h
         .Some(v) => v, .None => return err_code("not_found", "job not found", rid),
     }
     if orig.state != "failed" { return err_code("conflict", "only failed jobs can be retried", rid) }
-    let now = std.sys.Clock.now()
     let input = store.JobInput {
-        coalescing_key: "retry:${orig.id}:${now}".clone(), kind: orig.kind.clone(), priority: orig.priority,
+        coalescing_key: orig.coalescing_key.clone(), kind: orig.kind.clone(), priority: orig.priority,
         attempt_budget: orig.attempt_budget, library_id: orig.library_id, requested_by: auth.subject.clone(),
         source_kind: orig.source_kind.clone(), source_locator: orig.source_locator.clone(),
         profile: orig.profile.clone(), version: orig.version.clone(), payload_json: orig.payload_json.clone(),
         retry_of: Option.Some(orig.id),
     }
-    let enq = store.Store.enqueue_job(auth.scope, input) ?? return err_code("conflict", "retry job could not be enqueued", rid)
+    let enq = try { store.Store.admit_job(auth.scope, input, cfg.queue_capacity)? } catch {
+        store.StoreError.QueueFull => return queue_full(rid),
+        store.StoreError.Conflict { .. } => return err_code("conflict", "job conflicts with queued work", rid),
+        err => return err_code("internal", "queue unavailable (${err.code()})", rid),
+    }
     let new_id = match enq { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id }
     let row = match store.Store.get_job(auth.scope, new_id) ?? return err_code("internal", "store unavailable", rid) {
         .Some(v) => v, .None => return err_code("internal", "retry job not found", rid),
     }
-    if !admin_audit(auth, "job.retry", ("ingestion_job", "${orig.id}".clone()), "{}") { return err_code("internal", "audit unavailable", rid) }
     json_ok(200u16, job_row_json(row))
 }
 
@@ -257,6 +231,13 @@ pub fn handle_admin_settings_put(cfg: ApiConfig, req: http.Request, rid: str) ->
     if !admin_csrf(req, auth, doc_str(text, "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
     let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
     if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
+    let changed = false
+    for key in policy_keys() { if body_has_key(text, key) { changed = true } }
+    if doc.root().get("policy") is .Some(node) {
+        if node.len() == 0 { return err_code("invalid_request", "policy must include changes", rid) }
+        changed = true
+    }
+    if !changed || body_has_key(text, "updatedBy") || body_has_key(text, "updatedAt") || field_str_strict(text, "csrf_token").is_none() { return err_code("invalid_request", "expected settings changes", rid) }
     let existing = load_policy(auth.scope, cfg.dcr_enabled)
     let parsed = match parse_policy_doc_strict(text, existing) {
         .Some(v) => v,
@@ -273,6 +254,5 @@ pub fn handle_admin_settings_put(cfg: ApiConfig, req: http.Request, rid: str) ->
     let json = policy_to_json(parsed, updated_at, updated_by)
     let saved = store.Store.put_settings(auth.scope, "tenant_policy", json, now, auth.subject) ?? return err_code("internal", "settings could not be saved", rid)
     if !saved { return err_code("internal", "settings could not be saved", rid) }
-    if !admin_audit(auth, "settings.update", ("tenant_settings", "tenant_policy"), "{}") { return err_code("internal", "audit unavailable", rid) }
     json_ok(200u16, policy_to_json(parsed, updated_at, updated_by))
 }

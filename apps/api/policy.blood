@@ -127,25 +127,8 @@ pub fn validate_tool_config(c: ToolConfig, policy: TenantPolicy) -> bool {
     true
 }
 
-pub fn source_pack_enabled(c: ToolConfig) -> bool {
-    if c.all_experimental { return true }
-    if c.experimental.contains("source-code") || c.experimental.contains("code-tools") { return true }
-    for t in c.allowlist.clone() { if is_source(t) { return true } }
-    false
-}
-
 pub fn tool_allowed(name: str, c: ToolConfig) -> bool {
-    if is_core(name) { return true }
-    let listed = c.allowlist.contains(name.clone())
-    if name == "diff-code" {
-        return listed || c.experimental.contains("diff-code") || c.all_experimental || source_pack_enabled(c)
-    }
-    if is_source(name) {
-        return listed || c.experimental.contains(name.clone()) || c.all_experimental
-            || c.experimental.contains("source-code") || c.experimental.contains("code-tools")
-    }
-    if c.allowlist.len() == 0u64 { return is_default(name) }
-    listed
+    core.tool_allowed(name, c.allowlist, c.experimental, c.all_experimental)
 }
 
 pub fn tool_policy(c: ToolConfig, p: TenantPolicy) -> ToolConfig {

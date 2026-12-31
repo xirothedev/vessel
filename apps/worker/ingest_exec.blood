@@ -130,35 +130,54 @@ fn enqueue_chunk_embeddings(scope: core.TenantScope, snapshot_id: i64, model_rev
 }
 
 pub fn execute_ingest_job(scope: core.TenantScope, job: store.JobRow, model_revision: str) -> IngestResult needs { store.Store, std.sys.Fs } fails { store.StoreError } {
-    let kind = if job.source_kind.is_empty() { "local_dir" } else { job.source_kind.clone() }
+    let kind = job.source_kind.clone()
     let locator = job.source_locator.clone()
-    let parsed = ingest.parse_source_kind(kind) ?? ingest.SourceKind.LocalDir
+    let parsed = ingest.parse_source_kind(kind) ?? fail store.StoreError.Conflict { detail: "unsupported source kind" }
     let roots: Vec<str> = ["/tmp", "/private/tmp", "/var/folders"]
     let valid = try { ingest.validate_source(parsed, locator, roots)? }
     match valid {
         .Ok(_) => {}
         .Err(_) => { fail store.StoreError.Conflict { detail: "invalid source" } }
     }
-    let docs = docs_for_job(kind, locator, roots, job.payload_json)?
+    let (expected, fixture) = decode_job_input(job.kind, job.payload_json) ?? fail store.StoreError.Conflict { detail: "invalid job descriptor" }
     let canonical = canonical_for(locator, kind)
-    let lib = ensure_library(scope, canonical)?
-    let src = store.Store.put_source(scope, store.SourceInput { library_id: .Some(lib), kind: kind.clone(), raw_locator: locator.clone(), canonical_locator: ingest.canonicalize_url(locator) })?
-    let _ = src
+    let source_key = ingest.canonicalize_url(locator)
+    let existing = false
+    let bound = job.library_id
+    for source in store.Store.list_sources(scope)? {
+        if source.kind != kind || source.scope_key != scope.key() || source.canonical_locator != source_key { continue }
+        if expected != 0 && source.id.to_u64() != expected { continue }
+        if !source.enabled || (bound.is_some() && source.library_id.is_some() && source.library_id != bound) { fail store.StoreError.Conflict { detail: "source unavailable" } }
+        if source.library_id.is_some() { bound = source.library_id }
+        existing = true
+    }
+    if expected != 0 && !existing { fail store.StoreError.Conflict { detail: "source changed" } }
+    if fixture.is_none() && kind != "local_dir" { fail store.StoreError.Unsupported { feature: "remote acquisition requires a worker source adapter" } }
+    let docs = docs_for_job(kind, locator, roots, fixture)?
+    let lib = match bound { .Some(id) => id, .None => ensure_library(scope, canonical)? }
+    if !existing {
+        let _ = store.Store.put_source(scope, store.SourceInput { library_id: .Some(lib), kind: kind.clone(), raw_locator: locator.clone(), canonical_locator: source_key })?
+    }
     let ver_str = version_or_default(job.version)
     let commit = ingest.extract_git_commit(locator)
-    let release_date = meta_line(job.payload_json, "@release_date:")
-    let release_source = meta_line(job.payload_json, "@release_source:")
-    let release_precision = meta_line(job.payload_json, "@release_precision:")
+    let content = fixture ?? ""
+    let release_date = meta_line(content, "@release_date:")
+    let release_source = meta_line(content, "@release_source:")
+    let release_precision = meta_line(content, "@release_precision:")
     let rd: Option<str> = if release_date.is_empty() { .None } else { .Some(release_date.clone()) }
     let rs: Option<str> = if release_source.is_empty() { if release_date.is_empty() { .None } else { .Some("metadata") } } else { .Some(release_source.clone()) }
     let rp: Option<str> = if release_precision.is_empty() { if release_date.is_empty() { .None } else { .Some("day") } } else { .Some(release_precision.clone()) }
-    let ver = store.Store.put_version(scope, store.VersionInput { library_id: lib, raw_version: ver_str.clone(), is_prerelease: false, release_date: rd, release_date_precision: rp, release_date_source: rs, resolved_commit: if commit.is_empty() { .None } else { .Some(commit.clone()) } })?
+    let prior = store.Store.find_library_version(scope, lib, core.normalize_version(ver_str))?
+    let ver = match prior {
+        .Some(row) => row.id,
+        .None => store.Store.put_version(scope, store.VersionInput { library_id: lib, raw_version: ver_str.clone(), is_prerelease: ver_str.contains("-"), release_date: rd, release_date_precision: rp, release_date_source: rs, resolved_commit: if commit.is_empty() { .None } else { .Some(commit.clone()) } })?
+    }
     let result = commit_and_activate(scope, lib, ver, kind, docs)?
     let _ = enqueue_chunk_embeddings(scope, result.snapshot_id, model_revision)?
     result
 }
 
-priv fn docs_for_job(kind: str, locator: str, roots: Vec<str>, payload: str) -> Vec<store.DocInput> needs { std.sys.Fs } fails { store.StoreError } {
+priv fn docs_for_job(kind: str, locator: str, roots: Vec<str>, fixture: Option<str>) -> Vec<store.DocInput> needs { std.sys.Fs } fails { store.StoreError } {
     if kind == "local_dir" {
         let files = try { ingest.read_local_dir(locator, roots)? }
         match files {
@@ -174,7 +193,8 @@ priv fn docs_for_job(kind: str, locator: str, roots: Vec<str>, payload: str) -> 
             .Err(e) => { fail store.StoreError.Conflict { detail: "local_dir read failed: ${ingest.IngestError.message(e)}" } }
         }
     }
-    parse_docs(payload, kind)
+    let content = fixture ?? fail store.StoreError.Unsupported { feature: "remote acquisition" }
+    parse_docs(content, kind)
 }
 
 test "parse_docs single payload" {

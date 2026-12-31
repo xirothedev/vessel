@@ -1488,11 +1488,11 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/Settings" }
+              "schema": { "$ref": "#/components/schemas/SettingsUpdate" }
             }
           }
         },
-        "x-vessel-request": "Settings",
+        "x-vessel-request": "SettingsUpdate",
         "x-vessel-response": "Settings"
       }
     },
@@ -2865,6 +2865,12 @@
             "schema": { "type": "string" }
           },
           {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+          },
+          {
             "name": "version",
             "in": "query",
             "required": false,
@@ -3822,11 +3828,13 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/CredentialConfig" }
+              "schema": {
+                "$ref": "#/components/schemas/CredentialConfigUpdate"
+              }
             }
           }
         },
-        "x-vessel-request": "CredentialConfig",
+        "x-vessel-request": "CredentialConfigUpdate",
         "x-vessel-response": "CredentialConfig"
       }
     },
@@ -4398,6 +4406,12 @@
             "in": "path",
             "required": true,
             "schema": { "type": "string" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "minimum": 1, "maximum": 200 }
           },
           {
             "name": "version",
@@ -6851,9 +6865,7 @@
           "request_id": { "type": "string", "minLength": 1 },
           "mode": { "$ref": "#/components/schemas/CredentialMode" },
           "scopes": { "type": "array", "items": { "type": "string" } },
-          "tool_config": {
-            "$ref": "#/components/schemas/CredentialToolConfig"
-          },
+          "tool_config": { "$ref": "#/components/schemas/ToolConfigInput" },
           "csrf_token": { "type": "string" }
         },
         "required": ["request_id"],
@@ -6875,9 +6887,7 @@
           "request_id": { "type": "string", "minLength": 1 },
           "mode": { "$ref": "#/components/schemas/CredentialMode" },
           "scopes": { "type": "array", "items": { "type": "string" } },
-          "tool_config": {
-            "$ref": "#/components/schemas/CredentialToolConfig"
-          },
+          "tool_config": { "$ref": "#/components/schemas/ToolConfigInput" },
           "reason": { "type": "string" },
           "csrf_token": { "type": "string" }
         },
@@ -6936,6 +6946,8 @@
           "effective_tool_config": {
             "$ref": "#/components/schemas/CredentialToolConfig"
           },
+          "permitted_tools": { "type": "array", "items": { "type": "string" } },
+          "default_tools": { "type": "array", "items": { "type": "string" } },
           "effective_tools": { "type": "array", "items": { "type": "string" } },
           "tenant_id": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "tenant_name": { "type": "string" },
@@ -6953,6 +6965,8 @@
           "requested_scopes",
           "mode",
           "effective_tool_config",
+          "permitted_tools",
+          "default_tools",
           "effective_tools",
           "read_only",
           "expires_at"
@@ -6985,6 +6999,8 @@
           "effective_tool_config": {
             "$ref": "#/components/schemas/CredentialToolConfig"
           },
+          "permitted_tools": { "type": "array", "items": { "type": "string" } },
+          "default_tools": { "type": "array", "items": { "type": "string" } },
           "effective_tools": { "type": "array", "items": { "type": "string" } },
           "tenant_id": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "tenant_name": { "type": "string" },
@@ -7002,6 +7018,8 @@
           "requested_scopes",
           "mode",
           "effective_tool_config",
+          "permitted_tools",
+          "default_tools",
           "effective_tools",
           "read_only",
           "expires_at"
@@ -7056,7 +7074,30 @@
           "effectiveTools": { "type": "array", "items": { "type": "string" } },
           "updatedAt": { "type": "string" }
         },
-        "required": ["mode", "toolConfig"]
+        "required": [
+          "credentialId",
+          "kind",
+          "mode",
+          "scopes",
+          "toolConfig",
+          "effectiveTools",
+          "updatedAt"
+        ]
+      },
+      "CredentialConfigUpdate": {
+        "type": "object",
+        "properties": {
+          "mode": { "$ref": "#/components/schemas/CredentialMode" },
+          "scopes": { "type": "array", "items": { "type": "string" } },
+          "toolConfig": { "$ref": "#/components/schemas/ToolConfigInput" },
+          "csrf_token": { "type": "string" }
+        },
+        "additionalProperties": false,
+        "anyOf": [
+          { "required": ["mode"] },
+          { "required": ["scopes"] },
+          { "required": ["toolConfig"] }
+        ]
       },
       "CredentialCreate": {
         "type": "object",
@@ -7071,7 +7112,7 @@
             }
           },
           "mode": { "$ref": "#/components/schemas/CredentialMode" },
-          "toolConfig": { "$ref": "#/components/schemas/CredentialToolConfig" },
+          "toolConfig": { "$ref": "#/components/schemas/ToolConfigInput" },
           "expiresAt": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
         },
         "required": ["kind", "label"]
@@ -7369,6 +7410,7 @@
           "unauthorized",
           "forbidden",
           "conflict",
+          "queue_full",
           "rate_limited",
           "internal",
           "invalid_token",
@@ -7438,6 +7480,7 @@
               "cancelled"
             ]
           },
+          "coalesced": { "type": "boolean" },
           "sourceId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "libraryId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "attempts": { "type": "integer", "minimum": 0 },
@@ -7459,12 +7502,16 @@
       "JobCreate": {
         "type": "object",
         "properties": {
-          "kind": { "type": "string", "minLength": 1 },
-          "sourceId": { "type": "string" },
-          "sourceKind": { "type": "string" },
+          "kind": { "type": "string", "enum": ["index", "ingest"] },
+          "sourceId": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+          "version": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "sourceKind": {
+            "type": "string",
+            "enum": ["registry", "local_dir", "openapi", "docs_site", "git"]
+          },
           "libraryId": { "type": "string" },
           "locator": { "type": "string" },
-          "crawlProfile": { "type": "string" },
+          "crawlProfile": { "type": "string", "enum": ["quick", "default"] },
           "metadata": {
             "type": "object",
             "additionalProperties": true,
@@ -7472,7 +7519,11 @@
           }
         },
         "required": ["kind"],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "anyOf": [
+          { "required": ["sourceId"] },
+          { "required": ["sourceKind", "locator"] }
+        ]
       },
       "JobList": {
         "type": "object",
@@ -7503,6 +7554,7 @@
       "LibraryQuery": {
         "type": "object",
         "properties": {
+          "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
           "version": { "type": "string" },
           "cursor": { "type": "string" },
           "include": { "type": "string" },
@@ -8026,8 +8078,10 @@
           "experimentalEnabled": { "type": "boolean" },
           "allowedTools": { "type": "array", "items": { "type": "string" } },
           "allowedExperimentalTools": {
-            "type": "array",
-            "items": { "type": "string" }
+            "anyOf": [
+              { "type": "array", "items": { "type": "string" } },
+              { "type": "null" }
+            ]
           },
           "allowedScopes": { "type": "array", "items": { "type": "string" } },
           "allowedModes": {
@@ -8048,6 +8102,81 @@
           "codeModeEnabled",
           "experimentalEnabled",
           "allowedTools"
+        ]
+      },
+      "SettingsUpdate": {
+        "type": "object",
+        "properties": {
+          "oauthEnabled": { "type": "boolean" },
+          "apiKeysEnabled": { "type": "boolean" },
+          "codeModeEnabled": { "type": "boolean" },
+          "experimentalEnabled": { "type": "boolean" },
+          "allowedTools": { "type": "array", "items": { "type": "string" } },
+          "allowedExperimentalTools": {
+            "anyOf": [
+              { "type": "array", "items": { "type": "string" } },
+              { "type": "null" }
+            ]
+          },
+          "allowedScopes": { "type": "array", "items": { "type": "string" } },
+          "allowedModes": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["direct", "code"] }
+          },
+          "dcrEnabled": { "type": "boolean" },
+          "registrationEnabled": { "type": "boolean" },
+          "maxCredentialsPerTenant": { "type": "integer", "minimum": 0 },
+          "maxToolAllowlist": { "type": "integer", "minimum": 0 },
+          "csrf_token": { "type": "string" },
+          "policy": {
+            "type": "object",
+            "properties": {
+              "oauthEnabled": { "type": "boolean" },
+              "apiKeysEnabled": { "type": "boolean" },
+              "codeModeEnabled": { "type": "boolean" },
+              "experimentalEnabled": { "type": "boolean" },
+              "allowedTools": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "allowedExperimentalTools": {
+                "anyOf": [
+                  { "type": "array", "items": { "type": "string" } },
+                  { "type": "null" }
+                ]
+              },
+              "allowedScopes": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "allowedModes": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["direct", "code"] }
+              },
+              "dcrEnabled": { "type": "boolean" },
+              "registrationEnabled": { "type": "boolean" },
+              "maxCredentialsPerTenant": { "type": "integer", "minimum": 0 },
+              "maxToolAllowlist": { "type": "integer", "minimum": 0 }
+            },
+            "minProperties": 1,
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false,
+        "anyOf": [
+          { "required": ["oauthEnabled"] },
+          { "required": ["apiKeysEnabled"] },
+          { "required": ["codeModeEnabled"] },
+          { "required": ["experimentalEnabled"] },
+          { "required": ["allowedTools"] },
+          { "required": ["allowedExperimentalTools"] },
+          { "required": ["allowedScopes"] },
+          { "required": ["allowedModes"] },
+          { "required": ["dcrEnabled"] },
+          { "required": ["registrationEnabled"] },
+          { "required": ["maxCredentialsPerTenant"] },
+          { "required": ["maxToolAllowlist"] },
+          { "required": ["policy"] }
         ]
       },
       "Source": {
@@ -8147,7 +8276,9 @@
             "description": "Free-form source metadata."
           },
           "enabled": { "type": "boolean" }
-        }
+        },
+        "minProperties": 1,
+        "additionalProperties": false
       },
       "SourcedConstraint": {
         "type": "object",
@@ -8186,8 +8317,10 @@
           "experimentalEnabled": { "type": "boolean" },
           "allowedTools": { "type": "array", "items": { "type": "string" } },
           "allowedExperimentalTools": {
-            "type": "array",
-            "items": { "type": "string" }
+            "anyOf": [
+              { "type": "array", "items": { "type": "string" } },
+              { "type": "null" }
+            ]
           },
           "allowedScopes": { "type": "array", "items": { "type": "string" } },
           "allowedModes": {
@@ -8208,6 +8341,16 @@
         ],
         "additionalProperties": false
       },
+      "ToolConfigInput": {
+        "type": "object",
+        "properties": {
+          "allowlist": { "type": "array", "items": { "type": "string" } },
+          "experimental": { "type": "array", "items": { "type": "string" } },
+          "allExperimental": { "type": "boolean" }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
       "UpgradeGuide": {
         "type": "object",
         "properties": {
@@ -8216,6 +8359,10 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }]
           },
           "toVersion": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "requirementsAndRecipes": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
           "changeEvents": {
             "type": "array",
             "items": {

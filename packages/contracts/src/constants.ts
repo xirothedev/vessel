@@ -25,6 +25,7 @@ export const ERROR_CODES = {
   unauthorized: "unauthorized",
   forbidden: "forbidden",
   conflict: "conflict",
+  queueFull: "queue_full",
   rateLimited: "rate_limited",
   internal: "internal",
   invalidToken: "invalid_token",

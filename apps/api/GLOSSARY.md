@@ -17,3 +17,4 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 
 - **Handler contract**: Request-to-response mapping that enforces auth/scope/path boundaries and returns versioned `VesselAnswer` or error envelopes.
 - **Workspace path denial**: Hosted composition/preview rejects local workspace paths with `workspace_path_denied`; inline manifests/lockfiles are accepted.
+- **Permitted tools**: Choices available at consent under the current tenant policy. Default tools are the initial selection; source tools require explicit consent.

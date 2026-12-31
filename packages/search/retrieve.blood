@@ -55,8 +55,7 @@ priv fn hit_of(c: store.Candidate) -> Hit {
     }
 }
 
-priv fn fingerprint(req: RetrieveRequest) -> str {
-    let body = "${normalize_query(req.query)}|${filter_key(req.filter)}"
+priv fn fingerprint(body: str) -> str {
     let d = std.hash.blake3(std.bytes.of_str(body))
     let v: Vec<u8> = []
     for i in 0..8 { v.push(d[i]) }
@@ -124,18 +123,18 @@ priv struct Prepared {
 
 priv fn prepare(req: RetrieveRequest) -> Prepared needs { store.Store } fails { store.StoreError, core.CoreError } {
     let scope = req.filter.scope.clone()
-    let fp = fingerprint(req)
-    let offset = match req.cursor.clone() {
-        .Some(t) => decode_cursor(t, req.cursor_key, Cursor { offset: 0, scope: scope.key(), query_fp: fp.clone() })?.offset
-        .None => 0
-    }
-    let limit = if req.limit == 0 { core.TOP_K } else { req.limit }
     let snaps = store.Store.active_snapshot_ids(to_query(req))?
     let rev = match req.vector.clone() {
         .Some(v) => "${v.model_revision}/${v.current_revision}"
         .None => "none"
     }
     let key = cache_key(scope.clone(), "${req.query}|vec:$rev", req.filter.clone(), ["$s" for s in snaps], "read")
+    let fp = fingerprint(key)
+    let offset = match req.cursor.clone() {
+        .Some(t) => decode_cursor(t, req.cursor_key, Cursor { offset: 0, scope: scope.key(), query_fp: fp.clone() })?.offset
+        .None => 0
+    }
+    let limit = if req.limit == 0 { core.TOP_K } else { req.limit }
     Prepared { scope, fp, offset, limit, key }
 }
 

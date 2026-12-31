@@ -74,6 +74,7 @@ describe("contracts source of truth", () => {
     expect(toolAllowed("grep-code", [], [], false)).toBe(false);
     expect(toolAllowed("grep-code", ["grep-code"], [], false)).toBe(true);
     expect(toolAllowed("read-code", [], ["source-code"], false)).toBe(true);
+    expect(toolAllowed("diff-code", ["read-code"], [], false)).toBe(false);
     expect(toolAllowed("diff-code", [], ["diff-code"], false)).toBe(true);
     expect(toolAllowed("find-symbol", [], [], true)).toBe(true);
     expect(sourcePackEnabled(["read-code"], [], false)).toBe(true);

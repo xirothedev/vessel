@@ -84,7 +84,8 @@ export function toolAllowed(
       listed ||
       experimental.includes("diff-code") ||
       allExperimental ||
-      sourcePackEnabled(allowlist, experimental, false)
+      experimental.includes("source-code") ||
+      experimental.includes("code-tools")
     );
   }
   if (isSourceTool(name)) {
@@ -104,25 +105,14 @@ export function toolPolicy(
   config: CredentialToolConfig,
   policy?: Partial<TenantSettingsPolicy> | null,
 ): CredentialToolConfig {
-  const allowedTools = policy?.allowedTools;
-  const allowlist = allowedTools
-    ? config.allowlist.filter((t) => allowedTools.includes(t))
-    : [...config.allowlist];
-  const experimentalEnabled = policy?.experimentalEnabled !== false;
-  let experimental = experimentalEnabled ? [...config.experimental] : [];
-  if (experimentalEnabled && policy?.allowedExperimentalTools) {
-    experimental = experimental.filter((t) =>
-      policy.allowedExperimentalTools!.includes(t),
-    );
-  }
-  const allExperimental =
-    experimentalEnabled &&
-    config.allExperimental &&
-    !(
-      policy?.allowedExperimentalTools &&
-      policy.allowedExperimentalTools.length > 0
-    );
-  return { allowlist, experimental, allExperimental };
+  const allowlist = effectiveTools(config, policy).filter(
+    (name) => !isCoreTool(name),
+  );
+  return {
+    allowlist: allowlist.length ? allowlist : [CORE_TOOLS[0]],
+    experimental: [],
+    allExperimental: false,
+  };
 }
 
 export function effectiveTools(
