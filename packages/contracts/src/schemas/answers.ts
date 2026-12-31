@@ -1,5 +1,5 @@
 import { ANSWER_SCHEMA_ID } from "../constants";
-import { arr, nullable, obj, ref, str } from "./helpers";
+import { arr, integer, nullable, obj, ref, str } from "./helpers";
 
 const upgradeGuide = obj(
   {
@@ -67,11 +67,29 @@ const vesselAnswer = obj(
     schemaVersion: { const: "1" },
     schemaId: { const: ANSWER_SCHEMA_ID },
     status: str({
-      enum: ["ok", "not_found", "ambiguous", "preparing", "error"],
+      enum: [
+        "ok",
+        "not_found",
+        "ambiguous",
+        "preparing",
+        "partial",
+        "ambiguous_library",
+        "version_not_found",
+        "source_not_indexed",
+        "error",
+      ],
     }),
     requestId: str(),
     libraryId: nullable(str()),
     version: nullable(str()),
+    aliases: arr(str()),
+    candidates: arr(str()),
+    availableVersions: arr(str()),
+    suffixVersion: nullable(str()),
+    requestedVersion: nullable(str()),
+    servedVersion: nullable(str()),
+    versionMatch: str({ enum: ["exact", "closest", "latest", "none"] }),
+    retryAfterSeconds: integer({ minimum: 1 }),
     docs: nullable(ref("DocsSection")),
     composition: nullable(ref("CompositionResult")),
     upgrades: nullable(ref("UpgradesSection")),

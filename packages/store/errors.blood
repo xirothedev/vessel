@@ -20,6 +20,8 @@ pub enum StoreError {
     /// The handle is read-only (query_only).
     ReadOnly
     QueueFull
+    QueuePaused
+    QueueDraining
     /// A fault injected by the contract suite fired.
     Injected { point: str }
     /// A backup or database file failed its integrity or structure check.
@@ -41,6 +43,8 @@ pub fn StoreError.code(e: StoreError) -> str {
         StoreError.NotFound { .. } => "not_found"
         StoreError.Conflict { .. } => "conflict"
         StoreError.QueueFull => "queue_full"
+        StoreError.QueuePaused => "queue_paused"
+        StoreError.QueueDraining => "queue_draining"
         StoreError.ReadOnly => "read_only"
         StoreError.Injected { .. } => "injected_fault"
         StoreError.Corrupt { .. } => "corrupt"

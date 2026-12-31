@@ -5,6 +5,11 @@ fn jq_opt(s: Option<str>) -> str { std.json.encode(s) }
 fn jstr_array(items: Vec<str>) -> str { std.json.encode(items) }
 fn jbool(b: bool) -> str { std.json.encode(b) }
 
+fn bounded_evidence(text: str) -> str {
+    if text.len() <= store.EVIDENCE_LIMIT { return text.clone() }
+    text[0..text.floor_char_boundary(store.EVIDENCE_LIMIT)].clone()
+}
+
 fn verdict_text(v: resolver.Verdict) -> str {
     match v {
         resolver.Verdict.Compatible => "compatible",
@@ -43,7 +48,7 @@ fn resolved_json(r: resolver.ResolvedPackage) -> str {
 }
 
 fn edge_json(e: resolver.CompositionEdge) -> str {
-    "{\"fromPackage\":${jq(e.from_package)},\"toPackage\":${jq(e.to_package)},\"ecosystem\":${jq(e.ecosystem)},\"rawSpecifier\":${jq(e.raw_specifier)},\"resolvedVersion\":${jq_opt(e.resolved_version)},\"dependencyKind\":${jq(dependency_kind_text(e.dependency_kind))},\"sourcePath\":${jq(e.source_path)},\"sourceLine\":${opt_u64_json(e.source_line)},\"confidenceBp\":${e.confidence_bp}}"
+    "{\"fromPackage\":${jq(e.from_package)},\"toPackage\":${jq(e.to_package)},\"ecosystem\":${jq(e.ecosystem)},\"rawSpecifier\":${jq(e.raw_specifier)},\"resolvedVersion\":${jq_opt(e.resolved_version)},\"dependencyKind\":${jq(dependency_kind_text(e.dependency_kind))},\"lockPath\":${jq_opt(e.lock_path)},\"sourcePath\":${jq(e.source_path)},\"sourceLine\":${opt_u64_json(e.source_line)},\"confidenceBp\":${e.confidence_bp}}"
 }
 
 fn constraint_json(c: resolver.SourcedConstraint) -> str {

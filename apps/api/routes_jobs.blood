@@ -1,13 +1,14 @@
 namespace vessel_api
 
 pub fn job_row_json(row: store.JobRow) -> str {
-    let status = if row.state == "succeeded" { "done" } else if row.state == "done" || row.state == "failed" || row.state == "cancelled" || row.state == "queued" || row.state == "running" { row.state.clone() } else { "running" }
+    let status = if row.state == "succeeded" { "done" } else { row.state.clone() }
+    let retry = match row.retry_of { .Some(id) => jq("$id"), .None => "null" }
     let lib = match row.library_id { .Some(id) => jq("$id"), .None => "null" }
     let err = match row.error {
         .Some(code) => if code == "source_adapter_required" { jq("source_adapter_required: configure remote acquisition before retrying") } else if code == "invalid_source_job" { jq("invalid_source_job: check source identity and resubmit") } else { jq("job failed; consult operator diagnostics") },
         .None => "null",
     }
-    "{\"id\":\"${row.id}\",\"kind\":${jq(row.kind)},\"status\":${jq(status)},\"libraryId\":$lib,\"attempts\":${row.attempt},\"maxAttempts\":${row.attempt_budget},\"error\":$err}"
+    "{\"id\":\"${row.id}\",\"kind\":${jq(row.kind)},\"status\":${jq(status)},\"libraryId\":$lib,\"retryOf\":$retry,\"attempts\":${row.attempt},\"maxAttempts\":${row.attempt_budget},\"error\":$err}"
 }
 
 pub fn handle_jobs_list(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
@@ -49,13 +50,7 @@ pub fn handle_jobs_create(cfg: ApiConfig, req: http.Request, rid: str) -> http.R
         configured = store.Store.get_source(auth.scope, id.to_i64()) ?? return err_code("internal", "source unavailable", rid)
         if configured.is_none() { return err_code("not_found", "source not found", rid) }
     } else {
-        let sources = store.Store.list_sources(auth.scope) ?? return err_code("internal", "sources unavailable", rid)
-        for row in sources {
-            if row.kind == source_kind && ingest.canonicalize_url(row.raw_locator) == ingest.canonicalize_url(locator) {
-                configured = .Some(row.clone())
-                if row.scope_key == auth.scope.key() { break }
-            }
-        }
+        configured = store.Store.source_by_locator(auth.scope, source_kind, ingest.canonicalize_url(locator)) ?? return err_code("internal", "source unavailable", rid)
     }
     let profile = doc_str(text, "crawlProfile") ?? "default"
     if configured is .Some(row) {
@@ -103,9 +98,8 @@ pub fn handle_jobs_create(cfg: ApiConfig, req: http.Request, rid: str) -> http.R
         profile, version, payload_json, retry_of: Option.None,
     }
     let enq: store.Enqueued = try { store.Store.admit_job(auth.scope, input, cfg.queue_capacity)? } catch {
-        store.StoreError.QueueFull => return queue_full(rid),
         store.StoreError.Conflict { .. } => return err_code("conflict", "job conflicts with queued work", rid),
-        err => return err_code("internal", "queue unavailable (${err.code()})", rid),
+        err => return queue_error(err, rid),
     }
     let job_id = match enq { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id }
     let row_opt: Option<store.JobRow> = store.Store.get_job(auth.scope, job_id) ?? return err_code("internal", "job unavailable", rid)
@@ -132,7 +126,7 @@ fn jobs_page(req: http.Request, rid: str, scope: core.TenantScope, route: str) -
     let status = query_get(pairs, "status") ?? ""
     let limit = parse_u64_text(query_get(pairs, "limit") ?? "50") ?? 0u64
     if limit < 1 || limit > 200 { return err_code("invalid_request", "limit must be 1..200", rid) }
-    let states: Vec<str> = ["", "done", "failed", "running", "queued", "cancelled"]
+    let states: Vec<str> = ["", "done", "failed", "running", "queued", "cancelled", "partial", "superseded"]
     if !states.contains(status) { return err_code("invalid_request", "invalid job status", rid) }
     let cursor = query_get(pairs, "cursor")
     let key = ApiState.cursor_key()
@@ -163,6 +157,12 @@ fn valid_source_locator(cfg: ApiConfig, kind: ingest.SourceKind, locator: str) -
     let cid = if base.starts_with("/") { base } else { "/$base" }
     (kind == .Registry || kind == .Git) && (try core.parse_canonical_id(cid)).is_ok()
 }
-fn queue_full(rid: str) -> http.Response {
-    json_response(429u16, "{\"requestId\":${jq(rid)},\"error\":{\"code\":\"queue_full\",\"message\":\"queue at capacity\",\"actionable\":\"Retry after five seconds.\",\"details\":{\"retryAfterSeconds\":5}}}").with_header("Retry-After", "5")
+fn queue_error(err: store.StoreError, rid: str) -> http.Response {
+    let message = match err {
+        store.StoreError.QueueFull => "queue at capacity",
+        store.StoreError.QueuePaused => "queue paused; wait for operator resume",
+        store.StoreError.QueueDraining => "queue draining; wait for operator resume",
+        _ => return err_code("internal", "queue unavailable", rid),
+    }
+    json_response(429u16, "{\"requestId\":${jq(rid)},\"error\":{\"code\":${jq(err.code())},\"message\":${jq(message)},\"actionable\":\"Retry after five seconds.\",\"details\":{\"retryAfterSeconds\":5}}}").with_header("Retry-After", "5")
 }

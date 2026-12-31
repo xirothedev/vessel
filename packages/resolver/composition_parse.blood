@@ -90,7 +90,7 @@ pub fn lockfile_versions(path: str, content: str) -> Map<str, str> {
         let pkgs = lock.packages ?? Map.new()
         for key in pkgs.keys() {
             let lp = pkgs.lookup_str(key.clone()).unwrap_or(LockPkg { version: .None, resolved: .None })
-            let ver = lp.version.clone().unwrap_or(lp.resolved.clone().unwrap_or(""))
+            let ver = lp.version.clone().unwrap_or("")
             if ver.is_empty() { continue }
             if key.is_empty() { continue }
             if !key.starts_with("node_modules/") { continue }
@@ -102,7 +102,7 @@ pub fn lockfile_versions(path: str, content: str) -> Map<str, str> {
         for key in deps.keys() {
             let lp = deps.lookup_str(key.clone()).unwrap_or(LockPkg { version: .None, resolved: .None })
             let ver = lp.version.clone().unwrap_or("")
-            if !ver.is_empty() { out.insert(key.clone(), ver.clone()) }
+            if !ver.is_empty() { record_version(mut out, key, ver) }
         }
         return out
     }
@@ -118,8 +118,8 @@ pub fn lockfile_versions(path: str, content: str) -> Map<str, str> {
             if at > 0 && colon > at {
                 let name = t[0..at].clone()
                 let verpart = t[at + 1..colon].clone()
-                if !name.is_empty() && !verpart.is_empty() && !out.contains_str(name.clone()) {
-                    out.insert(name.clone(), verpart.clone())
+                if !name.is_empty() && !verpart.is_empty() {
+                    record_version(mut out, name, verpart)
                 }
             }
         }
@@ -127,14 +127,25 @@ pub fn lockfile_versions(path: str, content: str) -> Map<str, str> {
     out
 }
 
+fn record_version(mut out: Map<str, str>, name: str, value: str) {
+    let prior = out.lookup_str(name) ?? value.clone()
+    out.insert(name.clone(), if prior == value { value.clone() } else { "" })
+}
+
 /// Resolve a version specifier against lockfile map.
 pub fn resolve_version(name: str, specifier: str, versions: Map<str, str>) -> (Option<str>, bool) {
     let v = versions.lookup_str(name.clone()).unwrap_or("")
-    if v.is_empty() {
+    if !is_version(v) {
+        if is_version(specifier) { return (.Some(core.normalize_version(specifier)), false) }
         (.None, false)
     } else {
         (.Some(v.clone()), true)
     }
+}
+
+pub fn is_prerelease(raw: str) -> bool {
+    let version = semver.Version.parse(core.normalize_version(raw)) ?? return false
+    !version.pre.is_empty()
 }
 
 pub fn is_version(raw: str) -> bool {

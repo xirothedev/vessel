@@ -7,10 +7,10 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "bun -e \"console.log('contracts ok')\"",
-    "check": "bun -e \"console.log('contracts ok')\"",
-    "typecheck": "bun -e \"console.log('contracts ok')\"",
-    "lint": "bun -e \"console.log('contracts ok')\"",
+    "build": "tsc --noEmit -p tsconfig.json",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "bun lint --no-script --max-warnings=0 --allow-unsupported src test",
     "test": "bun test"
   },
   "devDependencies": {

@@ -1,0 +1,113 @@
+namespace store
+
+/// The HTTP regression returned a prerelease from one library and stable docs from another.
+/// Exercise the same selection below the API, including cache and optional vector inputs.
+pub fn contract_default_search() needs { Store } fails { StoreError, ContractFailure } {
+    let ps = core.TenantScope.Public
+    let _ = Store.migrate(Store.migrations())?
+    let expected: Vec<i64> = []
+    for reverse in [false, true] {
+        let name = if reverse { "reverse" } else { "forward" }
+        let lib = Store.put_library(ps, lib_input("/defaults/$name", name))?
+        let versions = if reverse { ["3.0.0-rc.1", "2026-12-30", "2.9.0", "2.10.0"] } else { ["2.10.0", "2.9.0", "2026-12-30", "3.0.0-rc.1"] }
+        for label in versions {
+            let v = Store.put_version(ps, VersionInput { is_prerelease: semantic_prerelease(label), ..dated_version(lib, label, if label == "2.10.0" { "2020-01-01" } else { "2026-12-30" }) })?
+            let snap = publish(ps, lib, v, "docs", [doc("$name.md", name, "# Orchard\n\nOrchard default selection.\n")], true)?
+            let q = SearchQuery { library_ids: ["/defaults/$name"], version: .Some(label.clone()), ..find(ps, "orchard") }
+            let explicit = Store.search_chunks(q)?
+            expect(explicit.len() == 1 && explicit[0].snapshot_id == snap && explicit[0].version == label, "explicit stable, date and prerelease snapshots stay reachable")?
+            let _ = Store.put_embedding(ps, EmbeddingInput { chunk_id: explicit[0].chunk_id, provider: "fixture", model: "fixture", revision: "default-rev", vector: [1.0f64, 0.0] })?
+            if label == "2.10.0" { expected.push(snap) }
+        }
+    }
+    let global = find(ps, "orchard")
+    let hits = Store.search_chunks(global)?
+    expect(hits.len() == 2, "one default snapshot per library, not one global winner")?
+    for hit in hits {
+        expect(hit.version == "2.10.0" && expected.contains(hit.snapshot_id), "highest stable semantic version wins over dates, prereleases and insertion order")?
+    }
+    expect(Store.active_snapshot_ids(global)? == expected, "cache IDs use the same default snapshots as lexical retrieval")?
+    let vectors = Store.vector_candidates(global, "default-rev", [1.0f64, 0.0], 10)?
+    expect(vectors.len() == 2, "vectors do not merge versions")?
+    for row in vectors { expect(expected.contains(row.snapshot_id), "vector selection agrees with lexical and cache selection")? }
+
+    let dates = Store.put_library(ps, lib_input("/defaults/dates", "dates"))?
+    let date_query = SearchQuery { library_ids: ["/defaults/dates"], ..global.clone() }
+    for label in ["2026-12-31", "2026-12-30", "9.0.0-rc.1"] {
+        let v = Store.put_version(ps, VersionInput { is_prerelease: semantic_prerelease(label), ..dated_version(dates, label, label) })?
+        let _ = publish(ps, dates, v, "docs", [doc("date.md", "Date", "# Orchard\n\nOrchard date fallback.\n")], true)?
+    }
+    let dated = Store.search_chunks(date_query)?
+    expect(dated.len() == 1 && dated[0].version == "2026-12-31", "date-only defaults use release dates, not the last inserted date or prerelease")?
+
+    let beta = Store.put_library(ps, lib_input("/defaults/beta", "beta"))?
+    let bv = Store.put_version(ps, VersionInput { is_prerelease: true, ..version_input(beta, "1.0.0-beta.1") })?
+    let _ = publish(ps, beta, bv, "docs", [doc("beta.md", "Beta", "# Orchard\n\nOrchard beta only.\n")], true)?
+    let beta_query = SearchQuery { library_ids: ["/defaults/beta"], ..global.clone() }
+    expect(Store.search_chunks(beta_query)?.is_empty() && Store.active_snapshot_ids(beta_query)?.is_empty(), "a prerelease-only library has no implicit stable default")?
+
+    // The tenant pointer replaces only the same library/version, not another library's default.
+    Store.put_tenant(ps, "defaults", "Defaults")?
+    let scope = tenant("defaults")
+    let .Some(lib) = Store.find_library(ps, "/defaults/forward")? else { fail ContractFailure { case: "default library" } }
+    let .Some(ver) = Store.find_library_version(ps, lib.id, "2.10.0")? else { fail ContractFailure { case: "default version" } }
+    let private = publish(scope, lib.id, ver.id, "docs", [doc("private.md", "Private", "# Orchard\n\nOrchard private replacement.\n")], true)?
+    let tq = SearchQuery { scope, library_ids: ["/defaults/forward"], ..global }
+    let own = Store.search_chunks(tq)?
+    expect(own.len() == 1 && own[0].snapshot_id == private && own[0].version == "2.10.0", "tenant snapshot shadows the public snapshot")?
+    expect(Store.active_snapshot_ids(tq)? == [private], "cache selection preserves tenant shadowing")?
+    contract_default_labels()?
+}
+
+priv fn contract_default_labels() needs { Store } fails { StoreError, ContractFailure } {
+    let ps = core.TenantScope.Public
+    let ordinal: u64 = 0
+    for label in ["1.2.3", "1.2.3-rc.1", "1.2.3-01", "1.2.3-01alpha", "1.2.3-", "1.2.3-a..b", "01.2.3", "1.2", "18446744073709551615.0.0", "18446744073709551616.0.0", "2026-12-31"] {
+        ordinal += 1
+        let canonical = "/labels/case-$ordinal"
+        let lib = Store.put_library(ps, lib_input(canonical, "case-$ordinal"))?
+        let base = Store.put_version(ps, dated_version(lib, "2020-01-01", "2020-01-01"))?
+        let first = publish(ps, lib, base, "docs", [doc("label.md", "Label", "# Orchard\n\nOrchard label baseline.\n")], true)?
+        // Exercise stale flags as well as strict parsing: valid prereleases cannot become
+        // defaults through a missing flag; non-semantic labels are not prereleases.
+        let flagged = label == "2026-12-31"
+        let ver = Store.put_version(ps, VersionInput { is_prerelease: flagged, ..dated_version(lib, label, "2026-12-31") })?
+        let second = publish(ps, lib, ver, "docs", [doc("label.md", "Label", "# Orchard\n\nOrchard label candidate.\n")], true)?
+        let expected = if resolver.is_version(label) && (flagged || resolver.is_prerelease(label)) { first } else { second }
+        let query = SearchQuery { library_ids: [canonical], ..find(ps, "orchard") }
+        let hits = Store.search_chunks(query)?
+        expect(hits.len() == 1 && hits[0].snapshot_id == expected, "SQL default classification agrees with strict semantic parsing: $label")?
+        expect(Store.active_snapshot_ids(query)? == [expected], "cache label classification: $label")?
+    }
+}
+
+priv fn checked_default_search() needs { Store, std.sys.Stdio } fails { StoreError, ContractFailure } {
+    contract_default_search() catch {
+        StoreError.Backend { detail } => {
+            std.sys.Stdio.eprintln("default search backend: $detail")
+            fail StoreError.Backend { detail: detail.clone() }
+        }
+        ContractFailure { case } => {
+            std.sys.Stdio.eprintln("default search assertion: $case")
+            fail ContractFailure { case: case.clone() }
+        }
+        _ => ?
+    }
+}
+
+test "sqlite default search selects stable versions per library for lexical cache and vector reads" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-defaults")?
+        defer dir.close()?
+        let cfg = SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { Store.Sqlite(move cfg) } { checked_default_search()? }
+    }
+}
+
+test "postgres default search selects stable versions per library for lexical cache and vector reads" {
+    provide { std.sys.Host } {
+        let .Some(f) = pg_fixture("defaults")? else { return }
+        defer pg_fixture_drop(f)
+        provide { Store.Pg(move f.cfg.clone()) } { checked_default_search()? }
+    }
+}

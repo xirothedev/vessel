@@ -102,3 +102,21 @@ pub fn pg_set_source_enabled(cfg: PgConfig, scope: core.TenantScope, id: i64, en
     pg_commit(mut c)?
     .Some(row)
 }
+
+pub fn pg_source_by_locator(cfg: PgConfig, scope: core.TenantScope, kind: str, locator: str) -> Option<SourceRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let p: Vec<pg.Param> = [pt(scope.key()), pt(kind), pt(locator)]
+    let sql = "SELECT ${pg_source_cols()} FROM sources WHERE scope_key IN (?1, 'public') AND kind = ?2 AND canonical_locator = ?3 ORDER BY scope_key = 'public', id LIMIT 1"
+    let rs = pg_query(mut c, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(pg_source_at(rs, 0)) }
+}
+
+pub fn pg_last_config_time(cfg: PgConfig, scope: core.TenantScope, id: str) -> Option<str> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let p: Vec<pg.Param> = [pt(scope.key()), pt(id)]
+    let sql = "SELECT created_at FROM audit_events WHERE scope_key = ?1 AND target_kind = 'credential' AND target_id = ?2 AND action = 'credential.config' ORDER BY id DESC LIMIT 1"
+    let rs = pg_query(mut c, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(pcell_str(rs, 0, 0)) }
+}

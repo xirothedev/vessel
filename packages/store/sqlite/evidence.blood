@@ -3,7 +3,7 @@ namespace store
 pub fn sq_indexed_versions(cfg: SqliteConfig, scope: core.TenantScope, library_id: i64) -> Vec<IndexedVersion> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
-    let sql = "SELECT v.normalized_version, v.id, v.is_prerelease, v.release_date, a.snapshot_id FROM library_versions v JOIN active_snapshots a ON a.version_id = v.id AND a.library_id = v.library_id WHERE v.scope_key IN (?1, 'public') AND a.scope_key IN (?1, 'public') AND v.library_id = ?2 ORDER BY a.scope_key = 'public', a.id DESC"
+    let sql = "SELECT v.normalized_version, v.id, v.is_prerelease, v.release_date, a.snapshot_id FROM library_versions v JOIN active_snapshots a ON a.version_id = v.id AND a.library_id = v.library_id WHERE v.scope_key IN (?1, 'public') AND a.scope_key IN (?1, 'public') AND v.library_id = ?2 ORDER BY a.scope_key = 'public', a.id DESC LIMIT 501"
     let rs = sq_query(mut db, sql, [vt(scope.key()), vi(library_id)])?
     [IndexedVersion { version: cell_opt_str(rs, k, 0) ?? "", id: cell_i64(rs, k, 1), prerelease: cell_i64(rs, k, 2) != 0, released: cell_opt_str(rs, k, 3) ?? "", snapshot: cell_i64(rs, k, 4) } for k in 0..rs.len()]
 }
@@ -19,7 +19,7 @@ pub fn sq_requirements(cfg: SqliteConfig, scope: core.TenantScope, library_id: i
 pub fn sq_recipe_rows(cfg: SqliteConfig, scope: core.TenantScope) -> Vec<RecipeRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
-    let sql = "SELECT r.id, r.recipe_key, r.recipe_version, r.title, r.description, r.libraries_json, s.ordinal, s.title, substr(s.body, 1, 4096), s.citation FROM composition_recipes r JOIN composition_recipe_steps s ON r.id = s.recipe_id AND s.scope_key = r.scope_key WHERE r.scope_key IN (?1, 'public') ORDER BY r.id, s.ordinal LIMIT 501"
+    let sql = "SELECT r.id, r.recipe_key, r.recipe_version, r.title, r.description, r.libraries_json, s.ordinal, s.title, substr(s.body, 1, ${EVIDENCE_LIMIT + 1}), s.citation FROM composition_recipes r JOIN composition_recipe_steps s ON r.id = s.recipe_id AND s.scope_key = r.scope_key WHERE r.scope_key IN (?1, 'public') ORDER BY r.id, s.ordinal LIMIT 501"
     let rs = sq_query(mut db, sql, [vt(scope.key())])?
     [RecipeRow { id: cell_i64(rs, k, 0), key: cell_opt_str(rs, k, 1) ?? "", version: cell_i64(rs, k, 2), title: cell_opt_str(rs, k, 3) ?? "", description: cell_opt_str(rs, k, 4) ?? "", libraries: cell_opt_str(rs, k, 5) ?? "", ordinal: cell_i64(rs, k, 6), step: cell_opt_str(rs, k, 7) ?? "", body: cell_opt_str(rs, k, 8) ?? "", citation: cell_opt_str(rs, k, 9) ?? "" } for k in 0..rs.len()]
 }
@@ -27,7 +27,7 @@ pub fn sq_recipe_rows(cfg: SqliteConfig, scope: core.TenantScope) -> Vec<RecipeR
 pub fn sq_releases(cfg: SqliteConfig, scope: core.TenantScope, library_id: i64) -> Vec<ReleaseRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
-    let sql = "SELECT r.id, v.normalized_version, r.title, substr(r.body, 1, 4096), r.source_url FROM release_entries r JOIN library_versions v ON r.version_id = v.id AND r.library_id = v.library_id WHERE r.scope_key IN (?1, 'public') AND v.scope_key IN (?1, 'public') AND r.library_id = ?2 ORDER BY r.id LIMIT 501"
+    let sql = "SELECT r.id, v.normalized_version, r.title, substr(r.body, 1, ${EVIDENCE_LIMIT + 1}), r.source_url FROM release_entries r JOIN library_versions v ON r.version_id = v.id AND r.library_id = v.library_id WHERE r.scope_key IN (?1, 'public') AND v.scope_key IN (?1, 'public') AND r.library_id = ?2 ORDER BY r.id LIMIT 501"
     let rs = sq_query(mut db, sql, [vt(scope.key()), vi(library_id)])?
     [ReleaseRow { id: cell_i64(rs, k, 0), version: cell_opt_str(rs, k, 1) ?? "", title: cell_opt_str(rs, k, 2) ?? "", body: cell_opt_str(rs, k, 3) ?? "", source: cell_opt_str(rs, k, 4) ?? "" } for k in 0..rs.len()]
 }

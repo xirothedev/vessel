@@ -1,0 +1,22 @@
+namespace store
+
+fn dependent_prefix(q: DependentQuery) -> str {
+    let fields: Vec<str> = [q.scope.key(), q.target.clone(), q.target_version.clone() ?? "", std.json.encode(q.kinds)]
+    "r2:${std.json.encode(fields)}:"
+}
+
+fn dependent_cursor(q: DependentQuery, id: i64) -> str {
+    std.text.to_hex(std.bytes.of_str("${dependent_prefix(q)}$id"))
+}
+
+fn dependent_after(q: DependentQuery, token: str) -> i64 fails { StoreError } {
+    let bad = StoreError.Conflict { detail: "invalid cursor" }
+    if token.len() > 4096 { fail bad.clone() }
+    let raw = std.text.from_hex(token) ?? fail bad.clone()
+    let text = std.text.from_utf8(raw) ?? fail bad.clone()
+    let prefix = dependent_prefix(q)
+    if !text.starts_with(prefix) { fail bad.clone() }
+    let id = std.num.parse_i64(text[prefix.len()..text.len()]) ?? fail bad.clone()
+    if id <= 0 { fail bad.clone() }
+    id
+}

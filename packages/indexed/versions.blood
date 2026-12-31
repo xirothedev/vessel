@@ -1,10 +1,16 @@
 namespace indexed
 
+pub fn snapshot_info(scope: core.TenantScope, id: i64) -> store.SnapshotRow needs { store.Store } fails { core.CoreError } {
+    let row = store.Store.find_snapshot(scope, id) ?? fail core.CoreError.StoreUnavailable
+    row ?? fail core.CoreError.NotIndexed
+}
+
+
 pub fn best(versions: Vec<store.IndexedVersion>, spec: str) -> Option<store.IndexedVersion> {
     let chosen: Option<store.IndexedVersion> = .None
     for row in versions {
         let semantic = resolver.is_version(row.version)
-        if row.prerelease || (semantic && row.version.contains("-")) { continue }
+        if semantic && (row.prerelease || resolver.is_prerelease(row.version)) { continue }
         if spec != "*" && spec != "latest" && resolver.eval_range(spec, row.version) != .Satisfied { continue }
         if chosen is .Some(prev) {
             if semantic && resolver.is_version(prev.version) {

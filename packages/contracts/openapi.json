@@ -711,7 +711,18 @@
             "name": "status",
             "in": "query",
             "required": false,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string",
+              "enum": [
+                "queued",
+                "running",
+                "partial",
+                "superseded",
+                "done",
+                "failed",
+                "cancelled"
+              ]
+            }
           },
           {
             "name": "cursor",
@@ -947,6 +958,15 @@
         },
         "security": [{ "bearerAuth": [] }, { "sessionCookie": [] }],
         "x-vessel-auth": "admin",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ControlReason" }
+            }
+          }
+        },
+        "x-vessel-request": "ControlReason",
         "x-vessel-response": "QueueControl"
       }
     },
@@ -1053,6 +1073,15 @@
         },
         "security": [{ "bearerAuth": [] }, { "sessionCookie": [] }],
         "x-vessel-auth": "admin",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ControlReason" }
+            }
+          }
+        },
+        "x-vessel-request": "ControlReason",
         "x-vessel-response": "QueueControl"
       }
     },
@@ -1159,6 +1188,15 @@
         },
         "security": [{ "bearerAuth": [] }, { "sessionCookie": [] }],
         "x-vessel-auth": "admin",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ControlReason" }
+            }
+          }
+        },
+        "x-vessel-request": "ControlReason",
         "x-vessel-response": "QueueControl"
       }
     },
@@ -4052,7 +4090,18 @@
             "name": "status",
             "in": "query",
             "required": false,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string",
+              "enum": [
+                "queued",
+                "running",
+                "partial",
+                "superseded",
+                "done",
+                "failed",
+                "cancelled"
+              ]
+            }
           },
           {
             "name": "cursor",
@@ -5268,6 +5317,12 @@
           },
           {
             "name": "libraries",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "pathGlob",
             "in": "query",
             "required": false,
             "schema": { "type": "string" }
@@ -6643,17 +6698,35 @@
         "properties": {
           "ids": { "type": "array", "items": { "type": "string" } },
           "all": { "type": "boolean" },
-          "reason": { "type": "string" }
-        }
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "\\S"
+          }
+        },
+        "required": ["reason"],
+        "oneOf": [
+          { "required": ["ids"] },
+          { "required": ["all"], "properties": { "all": { "const": true } } }
+        ]
       },
       "BulkCancelResult": {
         "type": "object",
         "properties": {
+          "affected": { "type": "integer", "minimum": 0 },
+          "queuedCancelled": { "type": "integer", "minimum": 0 },
+          "runningRequested": { "type": "integer", "minimum": 0 },
           "cancelled": { "type": "integer", "minimum": 0 },
           "jobIds": { "type": "array", "items": { "type": "string" } },
           "requestId": { "type": "string" }
         },
-        "required": ["cancelled"]
+        "required": [
+          "cancelled",
+          "affected",
+          "queuedCancelled",
+          "runningRequested"
+        ]
       },
       "Citation": {
         "type": "object",
@@ -6733,6 +6806,7 @@
               "runtime"
             ]
           },
+          "lockPath": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "sourcePath": { "type": "string" },
           "sourceLine": {
             "anyOf": [{ "type": "integer" }, { "type": "null" }]
@@ -7025,6 +7099,18 @@
           "expires_at"
         ]
       },
+      "ControlReason": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "\\S"
+          }
+        },
+        "required": ["reason"]
+      },
       "Credential": {
         "type": "object",
         "properties": {
@@ -7258,6 +7344,9 @@
                 "version": {
                   "anyOf": [{ "type": "string" }, { "type": "null" }]
                 },
+                "resolvedVersion": {
+                  "anyOf": [{ "type": "string" }, { "type": "null" }]
+                },
                 "relationKind": { "type": "string" },
                 "specifier": {
                   "anyOf": [{ "type": "string" }, { "type": "null" }]
@@ -7354,7 +7443,7 @@
       "DocsSection": {
         "type": "object",
         "properties": {
-          "libraryId": { "type": "string" },
+          "libraryId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "requestedVersion": {
             "anyOf": [{ "type": "string" }, { "type": "null" }]
           },
@@ -7393,6 +7482,7 @@
       "ErrorCode": {
         "type": "string",
         "enum": [
+          "invalid_library_id",
           "invalid_id",
           "invalid_cursor",
           "invalid_manifest",
@@ -7410,6 +7500,8 @@
           "unauthorized",
           "forbidden",
           "conflict",
+          "queue_paused",
+          "queue_draining",
           "queue_full",
           "rate_limited",
           "internal",
@@ -7473,13 +7565,14 @@
             "enum": [
               "queued",
               "running",
-              "paused",
-              "draining",
+              "partial",
+              "superseded",
               "done",
               "failed",
               "cancelled"
             ]
           },
+          "retryOf": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "coalesced": { "type": "boolean" },
           "sourceId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "libraryId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
@@ -7540,7 +7633,18 @@
       "JobListQuery": {
         "type": "object",
         "properties": {
-          "status": { "type": "string" },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "partial",
+              "superseded",
+              "done",
+              "failed",
+              "cancelled"
+            ]
+          },
           "cursor": { "type": "string" },
           "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
         },
@@ -7548,8 +7652,16 @@
       },
       "JobRetry": {
         "type": "object",
-        "properties": { "id": { "type": "string", "minLength": 1 } },
-        "required": ["id"]
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "\\S"
+          }
+        },
+        "required": ["id", "reason"]
       },
       "LibraryQuery": {
         "type": "object",
@@ -8015,6 +8127,7 @@
           "query": { "type": "string" },
           "library": { "type": "string" },
           "libraries": { "type": "string" },
+          "pathGlob": { "type": "string" },
           "ecosystem": { "type": "string" },
           "version": { "type": "string" },
           "language": { "type": "string" },
@@ -8482,11 +8595,41 @@
           "schemaId": { "const": "vessel.answer/v1" },
           "status": {
             "type": "string",
-            "enum": ["ok", "not_found", "ambiguous", "preparing", "error"]
+            "enum": [
+              "ok",
+              "not_found",
+              "ambiguous",
+              "preparing",
+              "partial",
+              "ambiguous_library",
+              "version_not_found",
+              "source_not_indexed",
+              "error"
+            ]
           },
           "requestId": { "type": "string" },
           "libraryId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "version": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "candidates": { "type": "array", "items": { "type": "string" } },
+          "availableVersions": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "suffixVersion": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }]
+          },
+          "requestedVersion": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }]
+          },
+          "servedVersion": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }]
+          },
+          "versionMatch": {
+            "type": "string",
+            "enum": ["exact", "closest", "latest", "none"]
+          },
+          "retryAfterSeconds": { "type": "integer", "minimum": 1 },
           "docs": {
             "anyOf": [
               { "$ref": "#/components/schemas/DocsSection" },

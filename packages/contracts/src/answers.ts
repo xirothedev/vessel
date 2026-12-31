@@ -7,6 +7,7 @@ import type {
   ErrorEnvelope,
   NextStep,
   OutcomeStatus,
+  VersionMatch,
   Paging,
   TriState,
   WarningItem,
@@ -19,6 +20,14 @@ export interface VesselAnswer {
   requestId: string;
   libraryId?: string | null;
   version?: string | null;
+  aliases?: string[];
+  candidates?: string[];
+  availableVersions?: string[];
+  suffixVersion?: string | null;
+  requestedVersion?: string | null;
+  servedVersion?: string | null;
+  versionMatch?: VersionMatch;
+  retryAfterSeconds?: number;
   docs?: DocsSection | null;
   composition?: CompositionResult | null;
   upgrades?: {
@@ -44,6 +53,7 @@ export interface DependentsResult {
   dependents: Array<{
     libraryId: string;
     version: string | null;
+    resolvedVersion?: string | null;
     relationKind: string;
     specifier: string | null;
     citation: string;

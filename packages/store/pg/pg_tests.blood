@@ -94,6 +94,8 @@ test "postgres worker control parity: drain/audit/supersede/embed defer" {
             let _ = Store.migrate(Store.migrations())?
             let _ = Store.set_queue_control(ps, "draining", "op", "drain")?
             assert Store.get_queue_control(ps)? == "draining"
+            assert Store.claim_job(ps, "w1", 30, 100)?.is_none()
+            let _ = Store.set_queue_control(ps, "running", "op", "resume")?
             let id = match Store.enqueue_job(ps, JobInput { coalescing_key: "pw1", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: "docs_site", source_locator: "https://example.com", profile: "default", version: "1.0.0", payload_json: "# hi", retry_of: .None })? { Enqueued.Created { id } => id, Enqueued.Coalesced { id } => id }
             let claimed = Store.claim_job(ps, "w1", 30, 100)?
             assert claimed is .Some(_)

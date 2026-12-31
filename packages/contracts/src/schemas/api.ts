@@ -12,8 +12,8 @@ import {
 const jobStatus = [
   "queued",
   "running",
-  "paused",
-  "draining",
+  "partial",
+  "superseded",
   "done",
   "failed",
   "cancelled",
@@ -23,6 +23,7 @@ const job = obj(
     id: str(),
     kind: str(),
     status: { type: "string", enum: jobStatus },
+    retryOf: nullable(str()),
     coalesced: boolean(),
     sourceId: nullable(str()),
     libraryId: nullable(str()),
@@ -210,6 +211,7 @@ export const apiSchemas: Record<string, unknown> = {
       query: str(),
       library: str(),
       libraries: str(),
+      pathGlob: str(),
       ecosystem: str(),
       version: str(),
       language: str(),
@@ -233,7 +235,7 @@ export const apiSchemas: Record<string, unknown> = {
   ),
   JobListQuery: obj(
     {
-      status: str(),
+      status: { type: "string", enum: jobStatus },
       cursor: str(),
       limit: integer({ minimum: 1, maximum: 200 }),
     },

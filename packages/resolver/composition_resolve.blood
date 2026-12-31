@@ -14,29 +14,23 @@ pub fn resolve_composition(
     for l in lockfiles.clone() { validate_lockfile_input(l)? }
 
     let warnings: Vec<str> = []
-    let versions: Map<str, str> = Map.new()
-    for l in lockfiles.clone() {
-        let v = lockfile_versions(l.path, l.content)
-        for k in v.keys() {
-            let val = v.lookup_str(k.clone()).unwrap_or("")
-            if !val.is_empty() { versions.insert(k.clone(), val.clone()) }
-        }
-        if v.keys().len() == 0 && !l.content.trim().is_empty() {
-            warnings.push("lockfile '${l.path}' could not be parsed; versions may be missing")
-        }
-    }
-
-    let eco = if manifests.len() > 0 {
-        normalize_ecosystem(manifests[0].ecosystem.clone())
-    } else if lockfiles.len() > 0 {
-        normalize_ecosystem(lockfiles[0].ecosystem.clone())
-    } else { "npm" }
-
+    let eco = "npm"
     let edges: Vec<CompositionEdge> = []
     let resolved_list: Vec<ResolvedPackage> = []
     let requested_out: Vec<str> = requested.clone()
 
-    for m in manifests.clone() {
+    for m in manifests {
+        let eco = normalize_ecosystem(m.ecosystem)
+        let dir = std.path.parent(std.path.normalize(m.path)) ?? ""
+        let versions: Map<str, str> = Map.new()
+        let lock_path: Option<str> = .None
+        for lock in lockfiles {
+            if normalize_ecosystem(lock.ecosystem) != eco || (std.path.parent(std.path.normalize(lock.path)) ?? "") != dir { continue }
+            if lock_path.is_some() { fail core.CoreError.Conflict { detail: "ambiguous lockfiles for ${m.path}; supply one per ecosystem and directory" } }
+            lock_path = .Some(lock.path.clone())
+            versions = lockfile_versions(lock.path, lock.content)
+            if versions.is_empty() { warnings.push("No usable versions in ${lock.path}.") }
+        }
         let pkg_name = {
             let mm: NpmManifestJson = (try { std.json.decode<NpmManifestJson>(m.content.clone())? } catch { std.json.Bad { .. } => NpmManifestJson { name: .None, version: .None, dependencies: .None, devDependencies: .None, optionalDependencies: .None, peerDependencies: .None, overrides: .None, engines: .None, workspaces: .None } } )
             mm.name.clone().unwrap_or(m.path.clone())
@@ -44,6 +38,8 @@ pub fn resolve_composition(
         let deps = parse_manifest_deps(m.content)
         for (name, spec, section) in deps {
             let kind = kind_from_section(section)
+            if edges.len() >= MAX_INLINE_FILES { fail core.CoreError.PayloadTooLarge { detail: "too many dependencies" } }
+            if versions.lookup_str(name) == .Some("") { fail core.CoreError.Conflict { detail: "ambiguous locked versions for $name in ${m.path}" } }
             let (ver, from_lock) = resolve_version(name, spec, versions)
             let cid = "/${eco}/${name}"
             let conf: u64 = if from_lock { 9000 } else { 4000 }
@@ -54,14 +50,13 @@ pub fn resolve_composition(
                 raw_specifier: spec.clone(),
                 resolved_version: ver.clone(),
                 dependency_kind: kind,
+                lock_path: if from_lock { lock_path.clone() } else { .None },
                 source_path: m.path.clone(),
                 source_line: .None,
                 confidence_bp: conf,
             }
             edges.push(edge.clone())
-            let already = false
-            for rr in resolved_list { if rr.canonical_id == cid { already = true } }
-            if !already {
+            {
                 let doc_snap: Option<str> = if available_snapshots.contains(cid.clone()) { .Some(cid.clone()) } else { .None }
                 if ver.is_none() && !from_lock {
                     warnings.push("no lockfile version for '${name}'; using declared specifier '${spec}' with lower confidence")
@@ -75,7 +70,7 @@ pub fn resolve_composition(
                     lockfile_resolved: from_lock,
                     confidence_bp: conf,
                     documentation_snapshot: doc_snap.clone(),
-                    citations: [],
+                    citations: if from_lock { [m.path.clone(), lock_path.clone() ?? ""] } else { [m.path.clone()] },
                 }
                 resolved_list.push(rp)
             }
@@ -127,15 +122,20 @@ pub fn evaluate_composition(move requested_out: Vec<str>, move resolved: Vec<Res
     let eval_constraints: Vec<SourcedConstraint> = []
     let resolved_ids: Vec<str> = [r.canonical_id.clone() for r in resolved.clone()]
     let cid_to_version: Map<str, str> = Map.new()
-    for r in resolved.clone() {
-        if r.resolved_version.is_some() {
-            cid_to_version.insert("/${r.ecosystem}/${r.package}", r.resolved_version.clone().unwrap_or(""))
-        }
+    for r in resolved {
+        let key = "/${r.ecosystem}/${r.package}"
+        let version = r.resolved_version.clone() ?? ""
+        if cid_to_version.lookup_str(key) is .Some(prev) {
+            if prev != version {
+                warnings.push("Multiple possible versions for $key; peer compatibility unknown.")
+                cid_to_version.insert(key, "")
+            }
+        } else { cid_to_version.insert(key, version.clone()) }
     }
     for c in sourced_constraints.clone() {
         let target_ver = cid_to_version.lookup_str("/${c.target_ecosystem}/${c.target_package}").unwrap_or("")
         let has_resolved = !target_ver.is_empty()
-        let ev2 = if has_resolved && !c.target_range.is_empty() && !c.citation.is_empty() && !c.source.is_empty() {
+        let ev2 = if c.applicable && has_resolved && !c.target_range.is_empty() && !c.citation.is_empty() && !c.source.is_empty() {
             eval_range(c.target_range, target_ver)
         } else {
             ConstraintEval.Unknown
@@ -147,7 +147,7 @@ pub fn evaluate_composition(move requested_out: Vec<str>, move resolved: Vec<Res
             target_range: c.target_range.clone(),
             constraint_kind: c.constraint_kind.clone(),
             raw_requirement: c.raw_requirement.clone(),
-            evaluation: ev2,
+            applicable: c.applicable, evaluation: ev2,
             citation: c.citation.clone(),
             source: c.source.clone(),
         }

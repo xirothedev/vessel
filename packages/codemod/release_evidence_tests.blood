@@ -1,0 +1,9 @@
+namespace codemod
+
+test "explicit negation is not positive breaking evidence" {
+    for note in ["No breaking changes", "This is not a breaking change", "without any breaking changes", "non-breaking change", "not breaking"] {
+        assert detect_breaking(note) == .No
+    }
+    assert detect_breaking("No breaking changes in A. BREAKING CHANGE: B was removed.") == .Yes
+    assert detect_breaking("The word heartbreaking changes appears in this note.") == .Unknown
+}

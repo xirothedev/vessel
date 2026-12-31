@@ -69,7 +69,15 @@ describe("auth and OAuth contracts", () => {
     };
     const list: CredentialList = { requestId: "r1", credentials: [credential] };
     const create: CredentialCreate = { kind: "api_token", label: "local" };
-    const config: CredentialConfig = { mode: "direct", toolConfig };
+    const config: CredentialConfig = {
+      credentialId: credential.id,
+      kind: credential.kind,
+      scopes: credential.scopes,
+      updatedAt: credential.createdAt,
+      effectiveTools: ["resolve-library-id", "query-docs"],
+      mode: "direct",
+      toolConfig,
+    };
     const revoked: CredentialRevoked = {
       credentialId: "cred_1",
       revoked: true,
@@ -132,6 +140,8 @@ describe("auth and OAuth contracts", () => {
       requested_scopes: ["mcp:read"],
       mode: "direct",
       effective_tool_config: toolConfig,
+      default_tools: ["resolve-library-id", "query-docs"],
+      permitted_tools: ["resolve-library-id", "query-docs"],
       effective_tools: ["resolve-library-id", "query-docs"],
       read_only: true,
       expires_at: "2026-01-01T00:00:00Z",

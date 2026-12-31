@@ -69,12 +69,13 @@ export interface PlanPreviewRequest {
 export type JobStatus =
   | "queued"
   | "running"
-  | "paused"
-  | "draining"
+  | "partial"
+  | "superseded"
   | "done"
   | "failed"
   | "cancelled";
 export interface Job {
+  retryOf?: string | null;
   coalesced?: boolean;
   id: string;
   kind: string;
@@ -136,6 +137,7 @@ export interface SearchQuery {
   query?: string;
   library?: string;
   libraries?: string;
+  pathGlob?: string;
   ecosystem?: string;
   version?: string;
   language?: string;

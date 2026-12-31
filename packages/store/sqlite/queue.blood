@@ -33,9 +33,34 @@ pub fn sq_enqueue_job(cfg: SqliteConfig, scope: core.TenantScope, input: JobInpu
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
     sq_exec(mut db, "BEGIN IMMEDIATE")?
+    if input.retry_of.is_some() { fail StoreError.Conflict { detail: "use retry_job" } }
+    let result = sq_admit(mut db, scope, input, capacity)?
+    sq_exec(mut db, "COMMIT")?
+    result
+}
+
+pub fn sq_retry_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, actor: str, reason: str, capacity: u64) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    check_operator(actor, reason)?
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let input = retry_input(load_job(mut db, scope, id)?, actor)?
+    let created = sq_admit(mut db, scope, input, capacity)?
+    let Enqueued.Created { id: fresh } = created else { fail StoreError.Conflict { detail: "live retry" } }
+    let meta = "{\"retry_of\":$id,\"new_job_id\":$fresh,\"state\":\"queued\"}"
+    let _ = sq_insert_audit(mut db, scope, AuditInput { actor: actor.clone(), action: "job.retry", target_kind: "ingestion_job", target_id: "$id", reason: reason.clone(), metadata_json: meta })?
+    sq_exec(mut db, "COMMIT")?
+    fresh
+}
+
+priv fn sq_admit(mut db: bsqlite.Database, scope: core.TenantScope, input: JobInput, capacity: u64) -> Enqueued needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let control = sq_query(mut db, "SELECT state FROM queue_control_state WHERE scope_key = ?1", [vt(scope.key())])?
+    let gate = if control.len() == 0 { "running" } else { cell_str(control, 0, 0) }
+    if gate == "paused" { fail StoreError.QueuePaused }
+    if gate == "draining" { fail StoreError.QueueDraining }
     let live = sq_query(mut db, "SELECT id FROM ingestion_jobs WHERE scope_key = ?1 AND coalescing_key = ?2 AND state IN ('queued', 'running') ORDER BY id LIMIT 1", [vt(scope.key()), vt(input.coalescing_key)])?
     if live.len() > 0 {
-        sq_exec(mut db, "COMMIT")?
+        if input.retry_of.is_some() { fail StoreError.Conflict { detail: "retry already live" } }
         return Enqueued.Coalesced { id: cell_i64(live, 0, 0) }
     }
     if capacity != std.u64.MAX {
@@ -47,8 +72,6 @@ pub fn sq_enqueue_job(cfg: SqliteConfig, scope: core.TenantScope, input: JobInpu
     let vals = [vt(input.coalescing_key), vt(input.kind), vi(input.priority), vu(input.attempt_budget), voi(input.library_id), vt(input.requested_by), vt(input.source_kind), vt(input.source_locator), vt(input.profile), vt(input.version), vt(input.payload_json), voi(input.retry_of)]
     for v in vals { p.push(v.clone()) }
     let id = sq_insert(mut db, "INSERT INTO ingestion_jobs (tenant_id, visibility, scope_key, coalescing_key, kind, priority, control_state, state, attempt_budget, retryable, library_id, requested_by, source_kind, source_locator, profile, version, payload_json, retry_of) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', 'queued', ?7, 1, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)", p)?
-    if input.retry_of is .Some(orig) { sq_audit_change(mut db, scope, input.requested_by, "job.retry", ("ingestion_job", "$orig"))? }
-    sq_exec(mut db, "COMMIT")?
     Enqueued.Created { id }
 }
 
@@ -60,8 +83,11 @@ pub fn sq_claim_job(cfg: SqliteConfig, scope: core.TenantScope, owner: str, leas
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
     let key = scope.key()
-    let at = pad_time(now)
     sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let control = sq_query(mut db, "SELECT state FROM queue_control_state WHERE scope_key = ?1", [vt(scope.key())])?
+    let gate = if control.len() == 0 { "running" } else { cell_str(control, 0, 0) }
+    if gate != "running" { sq_exec(mut db, "COMMIT")?; return .None }
+    let at = pad_time(now)
     let _ = sq_run(mut db, "UPDATE ingestion_job_attempts SET outcome = 'lease_expired', finished_at = ?2 WHERE scope_key = ?1 AND outcome = 'running' AND job_id IN (SELECT id FROM ingestion_jobs WHERE scope_key = ?1 AND state = 'running' AND lease_expires_at < ?2)", [vt(key), vt(at)])?
     let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'cancelled', lease_owner = NULL, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1 AND state = 'running' AND control_state = 'cancel_requested' AND lease_expires_at < ?2", [vt(key), vt(at)])?
     let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'superseded', lease_owner = NULL, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1 AND state = 'running' AND control_state = 'supersede_requested' AND lease_expires_at < ?2", [vt(key), vt(at)])?
@@ -133,20 +159,31 @@ pub fn sq_finish_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, owner:
     next
 }
 
-/// Cancel a job. A queued job cancels at once; a running one is asked to stop at its next heartbeat.
-pub fn sq_cancel_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, reason: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+pub fn sq_transition_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, action: str, actor: str, reason: str) -> JobTransition needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
     sq_exec(mut db, "BEGIN IMMEDIATE")?
     let job = load_job(mut db, scope, id)?
-    let state = if job.state == "queued" { "cancelled" } else { job.state.clone() }
-    if job.state == "queued" {
-        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'cancelled', control_state = 'cancelled', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
-    } else if job.state == "running" {
-        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET control_state = 'cancel_requested', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
+    check_operator(actor, reason)?
+    if action != "cancel" && action != "supersede" { fail StoreError.Conflict { detail: "invalid job action" } }
+    let affected: u64 = 0
+    let state = job.state.clone()
+    if job.control_state == "active" && (state == "queued" || state == "running") {
+        let terminal = if action == "cancel" { "cancelled" } else { "superseded" }
+        let control = if state == "queued" { terminal.clone() } else { "${action}_requested" }
+        if state == "queued" { state = terminal }
+        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = ?2, control_state = ?3, cancel_reason = ?4, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(state), vt(control), vt(reason)])?
+        let metadata = "{\"state\":\"$state\",\"control\":\"$control\"}"
+        let _ = sq_insert_audit(mut db, scope, AuditInput { actor: actor.clone(), action: action.clone(), target_kind: "ingestion_job", target_id: "$id", reason: reason.clone(), metadata_json: metadata })?
+        affected = 1
     }
     sq_exec(mut db, "COMMIT")?
-    state
+    JobTransition { state, affected }
+}
+
+/// Cancel a job. A queued job cancels at once; a running one is asked to stop at its next heartbeat.
+pub fn sq_cancel_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, reason: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    sq_transition_job(cfg, scope, id, "cancel", "store", reason)?.state.clone()
 }
 
 pub fn sq_get_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> Option<JobRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
@@ -164,18 +201,7 @@ pub fn sq_job_attempts(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> V
 }
 
 pub fn sq_supersede_job(cfg: SqliteConfig, scope: core.TenantScope, id: i64, reason: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
-    let db = sq_open_write(cfg, scope)?
-    defer bsqlite.Database.close(move db)
-    sq_exec(mut db, "BEGIN IMMEDIATE")?
-    let job = load_job(mut db, scope, id)?
-    let state = if job.state == "queued" { "superseded" } else { job.state.clone() }
-    if job.state == "queued" {
-        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'superseded', control_state = 'superseded', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
-    } else if job.state == "running" {
-        let _ = sq_run(mut db, "UPDATE ingestion_jobs SET control_state = 'supersede_requested', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
-    }
-    sq_exec(mut db, "COMMIT")?
-    state
+    sq_transition_job(cfg, scope, id, "supersede", "store", reason)?.state.clone()
 }
 
 pub fn sq_bulk_cancel_jobs(cfg: SqliteConfig, scope: core.TenantScope, ids: Vec<i64>, reason: str, actor: str) -> BulkCancelResult needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
@@ -183,15 +209,16 @@ pub fn sq_bulk_cancel_jobs(cfg: SqliteConfig, scope: core.TenantScope, ids: Vec<
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
     sq_exec(mut db, "BEGIN IMMEDIATE")?
-    for id in ids.clone() {
-        let rs = sq_query(mut db, "SELECT state FROM ingestion_jobs WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key())])?
-        if rs.len() == 0 { fail StoreError.NotFound { what: "ingestion_job $id" } }
-    }
+    check_operator(actor, reason)?
+    let ordered = ids.clone()
+    ordered.sort()
     let affected: u64 = 0
     let queued: u64 = 0
     let running: u64 = 0
-    for id in ids {
-        let rs = sq_query(mut db, "SELECT state FROM ingestion_jobs WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key())])?
+    for id in ordered {
+        let rs = sq_query(mut db, "SELECT state, control_state FROM ingestion_jobs WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key())])?
+        if rs.len() == 0 { fail StoreError.NotFound { what: "ingestion_job $id" } }
+        if cell_str(rs, 0, 1) != "active" { continue }
         let st = cell_str(rs, 0, 0)
         if st == "queued" {
             let _ = sq_run(mut db, "UPDATE ingestion_jobs SET state = 'cancelled', control_state = 'cancelled', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
@@ -201,10 +228,9 @@ pub fn sq_bulk_cancel_jobs(cfg: SqliteConfig, scope: core.TenantScope, ids: Vec<
             let _ = sq_run(mut db, "UPDATE ingestion_jobs SET control_state = 'cancel_requested', cancel_reason = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1", [vi(id), vt(reason)])?
             affected += 1
             running += 1
-        } else {
-            affected += 1
         }
     }
+    if affected == 0 { sq_exec(mut db, "COMMIT")?; return BulkCancelResult { affected, queued_cancelled: queued, running_requested: running } }
     let ids_text = std.text.join(targets, ",")
     let meta = "{\"affected\":$affected,\"queued_cancelled\":$queued,\"running_requested\":$running,\"ids\":[$ids_text]}"
     let _ = sq_insert_audit(mut db, scope, AuditInput { actor: actor.clone(), action: "bulk_cancel", target_kind: "ingestion_job", target_id: ids_text, reason: reason.clone(), metadata_json: meta })?

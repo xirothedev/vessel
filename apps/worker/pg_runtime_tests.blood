@@ -53,6 +53,8 @@ test "postgres worker drain/control parity runtime" {
             assert rr.affected == 1
             let new_id = parse_msg_i64(rr.message, "retry created job ")
             assert new_id > 0
+            let audits = store.Store.list_audit_events(ps, "ingestion_job", "$rid2")?
+            assert audits.len() == 1 && audits[0].action == "job.retry"
             let got_retry = store.Store.get_job(ps, new_id)?
             match got_retry {
                 .Some(j) => { assert j.state == "queued"; assert j.retry_of is .Some(ro) && ro == rid2 }

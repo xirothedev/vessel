@@ -112,3 +112,21 @@ pub fn sq_set_source_enabled(cfg: SqliteConfig, scope: core.TenantScope, id: i64
     sq_exec(mut db, "COMMIT")?
     .Some(row)
 }
+
+pub fn sq_source_by_locator(cfg: SqliteConfig, scope: core.TenantScope, kind: str, locator: str) -> Option<SourceRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let p: Vec<bsqlite.OwnedVal> = [vt(scope.key()), vt(kind), vt(locator)]
+    let sql = "SELECT ${sq_source_cols()} FROM sources WHERE scope_key IN (?1, 'public') AND kind = ?2 AND canonical_locator = ?3 ORDER BY scope_key = 'public', id LIMIT 1"
+    let rs = sq_query(mut db, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(sq_source_at(rs, 0)) }
+}
+
+pub fn sq_last_config_time(cfg: SqliteConfig, scope: core.TenantScope, id: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let p: Vec<bsqlite.OwnedVal> = [vt(scope.key()), vt(id)]
+    let sql = "SELECT created_at FROM audit_events WHERE scope_key = ?1 AND target_kind = 'credential' AND target_id = ?2 AND action = 'credential.config' ORDER BY id DESC LIMIT 1"
+    let rs = sq_query(mut db, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(cell_str(rs, 0, 0)) }
+}

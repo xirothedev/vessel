@@ -138,8 +138,16 @@ pub fn tool_policy(c: ToolConfig, p: TenantPolicy) -> ToolConfig {
         if is_source(name) {
             if !p.experimental_enabled { continue }
             if p.allowed_experimental_tools is .Some(caps) {
-                if !caps.contains(name.clone()) && !caps.contains("source-code") && !caps.contains("code-tools") { continue }
+                if !caps.contains(name.clone()) && (name == "diff-code" || (!caps.contains("source-code") && !caps.contains("code-tools"))) { continue }
             }
+        }
+        // DIRECT_TOOLS orders the four prerequisites before diff.
+        if name == "diff-code" {
+            let complete = true
+            for prerequisite in core.source_tools() {
+                if prerequisite != name && !allow.contains(prerequisite) { complete = false }
+            }
+            if !complete { continue }
         }
         allow.push(name.clone())
     }
@@ -166,23 +174,12 @@ pub fn narrow_tool_config(base: ToolConfig, narrower: ToolConfig) -> ToolConfig 
     let non_core: Vec<str> = []
     for t in allowed.clone() { if !is_core(t) { non_core.push(t.clone()) } }
     let allow: Vec<str> = if non_core.len() > 0u64 { non_core } else { [CORE_TOOLS[0].clone()] }
-    let exp: Vec<str> = []
-    for t in narrower.experimental.clone() {
-        let base_has = base.experimental.contains(t.clone()) || (base.all_experimental && is_source(t))
-        if base_has && !exp.contains(t.clone()) { exp.push(t.clone()) }
-    }
-    let all_exp = base.all_experimental && narrower.all_experimental
-    ToolConfig { allowlist: allow, experimental: exp, all_experimental: all_exp }
+    ToolConfig { allowlist: allow, experimental: [], all_experimental: false }
 }
 
 pub fn tool_config_subset(narrower: ToolConfig, base: ToolConfig) -> bool {
     for name in DIRECT_TOOLS.clone() {
         if tool_allowed(name, narrower) && !tool_allowed(name, base) { return false }
-    }
-    if narrower.all_experimental && !base.all_experimental { return false }
-    for t in narrower.experimental.clone() {
-        let base_has = base.experimental.contains(t.clone()) || (base.all_experimental && is_source(t))
-        if !base_has { return false }
     }
     true
 }

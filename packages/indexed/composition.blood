@@ -16,9 +16,10 @@ fn lookup(scope: core.TenantScope, name: str, ecosystem: str) -> Option<store.Li
         let row = store.Store.find_library(scope, cid) ?? fail core.CoreError.StoreUnavailable
         if row.is_some() { return row }
     }
-    let resolution = store.resolve_library(scope, name) ?? fail core.CoreError.StoreUnavailable
-    if resolution is resolver.Resolution.Resolved { library_id, .. } {
-        let row = store.Store.find_library(scope, library_id) ?? fail core.CoreError.StoreUnavailable
+    let ids = store.Store.library_names(scope, resolver.normalize_alias(name), "") ?? fail core.CoreError.StoreUnavailable
+    if ids.len() > 1 { fail core.CoreError.Conflict { detail: "ambiguous library; supply a canonical ID" } }
+    if ids.len() == 1 {
+        let row = store.Store.find_library(scope, ids[0]) ?? fail core.CoreError.StoreUnavailable
         if row is .Some(lib) { if lib.ecosystem == ecosystem { return .Some(lib) } }
     }
     .None
@@ -69,7 +70,7 @@ fn indexed_package(lib: store.LibraryRow, row: store.IndexedVersion) -> resolver
 fn requirements(scope: core.TenantScope, library: i64, version: store.IndexedVersion) -> Vec<store.Requirement> needs { store.Store } fails { core.CoreError } {
     let rows = store.Store.requirements(scope, library, version.id) ?? fail core.CoreError.StoreUnavailable
     if rows.len() > 500 { fail core.CoreError.PayloadTooLarge { detail: "too many constraints" } }
-    [r.clone() for r in rows if r.range == "*" || resolver.eval_range(r.range, version.version) == .Satisfied]
+    [r.clone() for r in rows if r.range == "*" || resolver.eval_range(r.range, version.version) != .Unsatisfied]
 }
 
 fn relation_kind(kind: str) -> resolver.DependencyKind {
@@ -101,14 +102,20 @@ pub fn composition(scope: core.TenantScope, req: resolver.CompositionRequest, ri
             pkg.package = library.package_name.clone()
             pkg.ecosystem = library.ecosystem.clone()
             let versions = store.Store.indexed_versions(scope, library.id) ?? fail core.CoreError.StoreUnavailable
+            if versions.len() > 500 { fail core.CoreError.PayloadTooLarge { detail: "too many versions" } }
             let selected = select_version(versions, spec)
             if selected is .Some(ver) {
                 let ref = "snapshot:${ver.snapshot}"
                 pkg.documentation_snapshot = .Some(ref.clone())
-                pkg.resolved_version = .Some(ver.version.clone())
+                let snap = snapshot_info(scope, ver.snapshot)?
+                let complete = snap.completeness == "complete"
+                if !complete { missing = true; parsed.warnings.push("Partial snapshot for $name; compatibility unknown.") }
                 pkg.citations.push(ref.clone())
                 snapshots.push(ref)
                 for r in requirements(scope, library.id, ver)? {
+                    let applies = complete && pkg.resolved_version.is_some() && (r.range == "*" || resolver.eval_range(r.range, ver.version) == .Satisfied)
+                    if !applies { missing = true; parsed.warnings.push("Requirement applicability unknown for $name (${r.range}).") }
+                    if constraints.len() + parsed.edges.len() >= 500 { fail core.CoreError.PayloadTooLarge { detail: "too many relationships" } }
                     if r.citation.is_empty() || r.source.is_empty() {
                         parsed.warnings.push("Uncited requirement omitted; compatibility unknown.")
                         missing = true
@@ -119,7 +126,7 @@ pub fn composition(scope: core.TenantScope, req: resolver.CompositionRequest, ri
                         parsed.edges.push(resolver.CompositionEdge { from_package: pkg.package.clone(), to_package: r.package.clone(), ecosystem: r.ecosystem.clone(), raw_specifier: r.spec.clone(), resolved_version: r.resolved.clone(), dependency_kind: relation_kind(r.kind), source_path: r.source.clone(), source_line: .None, confidence_bp: 0 })
                         if r.kind != "peer" && r.kind != "runtime" && r.kind != "engine" { continue }
                     }
-                    constraints.push(resolver.SourcedConstraint { library_id: pkg.canonical_id.clone(), target_package: r.package.clone(), target_ecosystem: if r.ecosystem.is_empty() { pkg.ecosystem.clone() } else { r.ecosystem.clone() }, target_range: r.spec.clone(), constraint_kind: r.kind.clone(), raw_requirement: "${r.package} ${r.spec}", evaluation: .Unknown, citation: r.citation.clone(), source: r.source.clone() })
+                    constraints.push(resolver.SourcedConstraint { applicable: applies, library_id: pkg.canonical_id.clone(), target_package: r.package.clone(), target_ecosystem: if r.ecosystem.is_empty() { pkg.ecosystem.clone() } else { r.ecosystem.clone() }, target_range: r.spec.clone(), constraint_kind: r.kind.clone(), raw_requirement: "${r.package} ${r.spec}", evaluation: .Unknown, citation: r.citation.clone(), source: r.source.clone() })
                 }
             }
         }
@@ -130,6 +137,16 @@ pub fn composition(scope: core.TenantScope, req: resolver.CompositionRequest, ri
         packages.push(pkg)
     }
     let matched = recipes(scope, packages)?
+    for i in 0..matched.len() {
+        for j in 0..matched[i].steps.len() {
+            let body = matched[i].steps[j].body.clone()
+            if body.len() > store.EVIDENCE_LIMIT {
+                missing = true
+                parsed.warnings.push("Recipe step truncated; consult its citation before planning.")
+                matched[i].steps[j].body = bounded_evidence(body)
+            }
+        }
+    }
     let empty = snapshots.is_empty()
     let result = resolver.evaluate_composition(move parsed.requested, move packages, move parsed.edges, matched, constraints, move snapshots, move parsed.warnings)
     if missing || (constraints.is_empty() && matched.is_empty()) { result.verdict = .Unknown }

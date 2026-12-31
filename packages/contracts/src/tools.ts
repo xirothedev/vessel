@@ -63,7 +63,7 @@ export function sourcePackEnabled(
   experimental: string[],
   allExperimental: boolean,
 ): boolean {
-  if (allExperimental) return true;
+  if (allExperimental || experimental.includes("diff-code")) return true;
   if (
     experimental.includes("source-code") ||
     experimental.includes("code-tools")
@@ -79,24 +79,19 @@ export function toolAllowed(
 ): boolean {
   if (isCoreTool(name)) return true;
   const listed = allowlist.includes(name);
-  if (name === "diff-code") {
+  const diff =
+    allExperimental ||
+    experimental.includes("diff-code") ||
+    allowlist.includes("diff-code");
+  if (name === "diff-code") return diff;
+  if (isSourceTool(name))
     return (
-      listed ||
-      experimental.includes("diff-code") ||
-      allExperimental ||
-      experimental.includes("source-code") ||
-      experimental.includes("code-tools")
-    );
-  }
-  if (isSourceTool(name)) {
-    return (
+      diff ||
       listed ||
       experimental.includes(name) ||
-      allExperimental ||
       experimental.includes("source-code") ||
       experimental.includes("code-tools")
     );
-  }
   if (allowlist.length === 0) return isDefaultTool(name);
   return listed;
 }
@@ -121,7 +116,7 @@ export function effectiveTools(
 ): DirectTool[] {
   const normalized = config;
   const cap = policy?.allowedTools;
-  return DIRECT_TOOLS.filter((name) => {
+  const selected = DIRECT_TOOLS.filter((name) => {
     if (
       !toolAllowed(
         name,
@@ -138,11 +133,16 @@ export function effectiveTools(
       if (
         allowed &&
         !allowed.includes(name) &&
-        !allowed.includes("source-code") &&
-        !allowed.includes("code-tools")
+        (name === "diff-code" ||
+          (!allowed.includes("source-code") && !allowed.includes("code-tools")))
       )
         return false;
     }
     return true;
   });
+  return selected.filter(
+    (name) =>
+      name !== "diff-code" ||
+      SOURCE_TOOLS.every((tool) => selected.includes(tool)),
+  );
 }

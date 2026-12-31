@@ -46,13 +46,28 @@ export const ADMIN_OPENAPI_PATHS: Record<
     },
   },
   "/api/admin/jobs/pause": {
-    post: { method: "post", auth: "admin", response: "QueueControl" },
+    post: {
+      method: "post",
+      auth: "admin",
+      request: "ControlReason",
+      response: "QueueControl",
+    },
   },
   "/api/admin/jobs/resume": {
-    post: { method: "post", auth: "admin", response: "QueueControl" },
+    post: {
+      method: "post",
+      auth: "admin",
+      request: "ControlReason",
+      response: "QueueControl",
+    },
   },
   "/api/admin/jobs/drain": {
-    post: { method: "post", auth: "admin", response: "QueueControl" },
+    post: {
+      method: "post",
+      auth: "admin",
+      request: "ControlReason",
+      response: "QueueControl",
+    },
   },
   "/api/admin/jobs/cancel": {
     post: {

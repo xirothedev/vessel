@@ -1,5 +1,10 @@
 namespace store
 
+pub const EVIDENCE_LIMIT: u64 = 8192
+
+pub fn semantic_prerelease(version: str) -> bool { resolver.is_prerelease(version) }
+
+
 pub struct IndexedVersion {
     pub version: str
     pub id: i64
