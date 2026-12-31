@@ -30,11 +30,40 @@ an unknown remote job. Provision sidecar timeouts and egress controls independen
 
 Read [the contract](contract.blood) for the complete record and counter fields.
 Only consume results after successful completion. `partial_reason` distinguishes
-`profile_early_stop`, `partial_failure` and `none`. Keep unindexed Git rows for
-file listings only. Use `operation` and `fingerprint` for operation identity;
-`spec_hash` covers canonical JSON. `provenance.content_hash` covers normalized text.
+`profile_early_stop`, `partial_failure` and `none`.
 Absent dates are empty strings. `Error.code` is safe to log. Retry only if
 `retryable` and queue policy permits. Never log request, cursor, or record data.
+
+## Daemon handoff
+
+- Use the scoped job columns after validating the v1 envelope and enabled source.
+  Keep `Config` deployment-owned. Heartbeat between steps, including each pending
+  poll. Discard on lease loss. The daemon owns retries and snapshot activation.
+- `Relation.declared` is the manifest key. Match package edges on `target`,
+  including the package named by an `npm:` alias. Preserve `specifier` verbatim.
+  Optional entries supersede dependencies by declared key. Treat `runtime` as
+  an engine constraint only. These are declarations; no range is resolved here.
+- Git `blob` identifies the object in the resolved tree. For `CodeFileInput` use
+  `path`, original byte `size`, and `binary` as the exclusion flag (`has_nul`
+  reports actual NUL detection; undecodable bytes also set `binary`). For skipped
+  rows pass `skipped_content` as the classifier input with empty symbols and
+  references. Never chunk it. It retains fetched UTF-8 verbatim, including the
+  first 400 bytes rounded down to a character boundary. Eligible code uses
+  `content` and needs a matching `source_code` snapshot document. Handle Markdown
+  guides separately. Provenance hashes retained text, or `git-blob:<id>` for a
+  skipped row without text. Oversized blobs are never downloaded. Store currently
+  hashes its input string for skipped files; preserving the object ID for absent
+  text needs separate provenance at integration. No Store round trip is asserted.
+- OpenAPI `Run.spec_json` is the canonical spec. `Record.operation_json` retains
+  the operation object (256 KiB encoded limit), including tags, deprecation,
+  security, request and response content, status keys and inert references.
+  `evidence` is its source pointer. Use the spec for inherited settings and the
+  merged `operation.parameters` for path and operation parameters. `fingerprint`
+  includes operation ID; `chunk_fingerprint` matches `ingest.chunk_openapi` by
+  uppercase method and path. Join within `spec_hash` using the latter. The daemon
+  must persist structured details and include tag, body and response context when
+  building bounded chunks. The current shared text renderer only covers the basic
+  fields; its text hash alone cannot detect changes to the full operation.
 
 ## Deployment
 
@@ -59,14 +88,19 @@ Only the explicit `test_loopback` config accepts HTTP source fixtures at 127.0.0
 - `allowed_origins` is empty by default for docs and OpenAPI. Use exact origins,
   without a trailing slash. Docs need an explicit `version` or `v{version}` path
   segment and use that source prefix. Direct discovery follows HTML links, checks
-  robots rules, drops queries and fragments, and skips excluded sections. It stops
+  robots rules, drops queries and fragments, and skips excluded sections. Navigation
+  contributes links only. Robots denial fails the root and skips children with a
+  partial result. Direct discovery stops
   after two consecutive failures or redirects, a 50% failure rate from four attempts,
   or at most 50% unique content from six attempts. Quick allows 10 pages/depth 1,
   default 100/2, deep 500/4 only with audited `deep` approval. Set `use_firecrawl`
   and `firecrawl` to select a trusted, network-isolated, no-auth v2 sidecar origin.
   Default performs sitemap map discovery first. The sidecar must enforce robots,
-  redirect and public-only egress policy. Polling accepts only same-job continuation
-  URLs; page caps, failure and saturation stops cancel unfinished crawls.
+  redirect and public-only egress policy. Poll the job until terminal, then follow
+  increasing same-job offsets. Compare mapped and returned URLs ignoring trailing
+  slashes. Missing pages or failed rows make usable results partial. With no usable
+  page, transient target failures remain retryable across pages. Page caps, failure
+  and saturation stops cancel unfinished crawls.
 - OpenAPI 3 JSON/YAML must match `info.version`. External references are inert.
   YAML aliases are rejected. Operation count uses the narrowed page budget.
 

@@ -11,6 +11,12 @@ priv struct Evidence {
     source: str
     hash: str
     unindexed: str
+    skipped_content: str
+    size: u64
+    has_nul: bool
+    blob: str
+    details: str
+    chunk_fingerprint: str
     fingerprint: str
     spec: str
 }
@@ -29,6 +35,8 @@ priv struct Report {
     requests: u64
     bytes: u64
     duplicates: u64
+    failures: u64
+    attempts: u64
 }
 
 priv fn probe(args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { acquire.Error } {
@@ -48,12 +56,28 @@ priv fn probe(args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fa
         byte_budget: if mode == "tiny" { 32 } else { 16777216 },
     }
     let run = acquire.start(req,cfg)?
-    while !run.done { acquire.step(mut run, mode == "fire_cancel" && run.requests > 0)? }
+    while !run.done {
+        let cancel = (mode == "fire_cancel" && run.requests > 0) || (mode == "fire_pending_cancel" && run.requests >= 3)
+        acquire.step(mut run, cancel)?
+    }
     let records: Vec<Evidence> = []
     for row in run.records {
         assert row.provenance.commit == run.commit
-        assert row.provenance.content_hash == ingest.content_hash(row.content)
+        if row.unindexed.is_empty() {
+            assert row.provenance.content_hash == ingest.content_hash(row.content)
+        } else {
+            assert row.content.is_empty()
+            let input = row.skipped_content
+            let head = input[0..input.floor_char_boundary(std.num.min(400, input.len()))]
+            let skip = ingest.classify_file(row.path, row.size, row.binary, head)
+            assert skip.is_some()
+            if skip is .Some(reason) { assert reason.reason() == row.unindexed }
+            if !input.is_empty() { assert row.provenance.content_hash == ingest.content_hash(input) }
+        }
         if row.operation is .Some(op) {
+            let chunks = ingest.chunk_openapi(run.spec_json, [op.clone()])
+            assert chunks[0].fingerprint == row.chunk_fingerprint
+            assert chunks[0].spec_hash == row.spec_hash
             assert row.fingerprint == ingest.openapi_fingerprint(op.method,op.path,op.operation_id)
             assert ingest.render_operation(op) == row.content
         }
@@ -61,12 +85,15 @@ priv fn probe(args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fa
             path: row.path.clone(), title: row.title.clone(), kind: row.kind.clone(), language: row.language.clone(),
             text: row.content.clone(), source: row.evidence.clone(), etag: row.etag.clone(), hash: row.provenance.content_hash.clone(),
             unindexed: row.unindexed.clone(), fingerprint: row.fingerprint.clone(), spec: row.spec_hash.clone(),
+            size: row.size, has_nul: row.has_nul, blob: row.blob.clone(), skipped_content: row.skipped_content.clone(),
+            details: row.operation_json.clone(), chunk_fingerprint: row.chunk_fingerprint.clone(),
         })
     }
     std.json.encode(Report {
         records, version: run.version, commit: run.commit, relations: run.relations, date: run.release_date,
         precision: run.precision, date_source: run.date_source, partial: run.partial_reason, warnings: run.warnings,
         requests: run.requests, bytes: run.bytes, duplicates: run.duplicates,
+        failures: run.failures, attempts: run.attempts,
     })
 }
 

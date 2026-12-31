@@ -14,20 +14,24 @@ class Page(HTMLParser):
     def __init__(self):
         super().__init__()
         self.links = []
+        self.truncated = False
         self.body = []
         self.title = []
         self.skip = ""
         self.heading = False
 
     def handle_starttag(self, tag, attrs):
+        if tag == "a" and self.skip in ("", "nav"):
+            if len(self.links) < 2048:
+                self.links.append(dict(attrs).get("href") or "")
+            else:
+                self.truncated = True
         if self.skip:
             return
         if tag in ("script", "style", "nav", "footer", "noscript", "template"):
             self.skip = tag
         if tag == "title":
             self.heading = True
-        if tag == "a" and len(self.links) < 2048:
-            self.links.append(dict(attrs).get("href") or "")
         if tag in ("p", "br", "div", "li", "pre"):
             self.body.append("\n")
         if tag in ("h1", "h2", "h3", "h4"):
@@ -53,7 +57,9 @@ class Page(HTMLParser):
 def eligible(root, url):
     if "?" in url or "#" in url or len(url) > 2048 or not re.fullmatch(r"[!-~]+", url):
         return False
-    if not (url == root or url.startswith(root.rstrip("/") + "/")):
+    if not (
+        url.rstrip("/") == root.rstrip("/") or url.startswith(root.rstrip("/") + "/")
+    ):
         return False
     path = urlsplit(url).path
     return safe_path(path[1:].removesuffix("/")) and not re.search(EXCLUDE, path)
@@ -81,7 +87,12 @@ def direct(ctx, root):
     robots = RobotFileParser()
     rules = ctx.fetch(origin(root) + "/robots.txt", robots=True, limit=131072).decode()
     robots.parse(rules.splitlines())
-    require(robots.can_fetch("Vessel", url), "robots_denied")
+    if not robots.can_fetch("Vessel", url):
+        require(depth > 0, "robots_denied")
+        ctx.out.update(warning="partial_failure", failures=1)
+        if queue:
+            ctx.more()
+        return
     delay = int(robots.crawl_delay("Vessel") or 1)
     require(delay <= 3, "crawl_delay_exceeded")
     time.sleep(delay)
@@ -97,6 +108,8 @@ def direct(ctx, root):
         record(ctx, url, "".join(page.title) or urlsplit(url).path, text)
         state["consecutive"] = 0
         if depth < ctx.job["depth"]:
+            if page.truncated:
+                ctx.out["warning"] = "link_limit"
             known = set(seen) | {link.rstrip("/") for link, _ in queue}
             for link in page.links:
                 target = urljoin(url, link).split("#")[0].split("?")[0]

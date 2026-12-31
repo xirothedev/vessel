@@ -101,6 +101,10 @@ def routes(origin):
     for path, raw in [
         ("README.md", b"# Git guide"),
         ("src/main.ts", b"export const result = 2"),
+        ("src/client.ts", b"// @generated\r\nexport const generated = true"),
+        ("src/late.ts", b"x" * 399 + "🍎".encode() + b"y" * 30 + b"DO NOT EDIT"),
+        ("src/large.ts", b"x" * 1048577),
+        ("src/data.ts", b"a\0b"),
         ("vendor/x.ts", b"ignored"),
         ("image.bin", b"\0"),
     ]:
@@ -137,6 +141,8 @@ def service():
                 (self.command, self.path, body, self.headers.get("Authorization"))
             )
             value = paths.get(self.path, 404)
+            if callable(value):
+                value = value()
             status = value if isinstance(value, int) else 200
             data = value if isinstance(value, bytes) else json.dumps(value).encode()
             self.send_response(status)

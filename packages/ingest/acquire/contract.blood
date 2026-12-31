@@ -30,6 +30,7 @@ pub struct Error {
 
 @derive(std.Json)
 pub struct Relation {
+    pub declared: str
     pub target: str
     pub kind: str
     pub specifier: str
@@ -47,9 +48,15 @@ pub struct Record {
     pub last_modified: str
     pub provenance: ingest.Provenance
     pub unindexed: str
+    pub skipped_content: str
+    pub blob: str
+    pub has_nul: bool
+    pub binary: bool
     pub size: u64
     pub operation: Option<ingest.OpenApiOperation>
     pub fingerprint: str
+    pub chunk_fingerprint: str
+    pub operation_json: str
     pub spec_hash: str
 }
 
@@ -61,6 +68,7 @@ pub struct Run {
     priv active: str = ""
     pub done: bool = false
     pub records: Vec<Record> = []
+    pub spec_json: str = ""
     pub relations: Vec<Relation> = []
     pub commit: str = ""
     pub version: str = ""
@@ -101,6 +109,9 @@ priv struct Item {
     modified: str
     size: u64
     binary: bool
+    has_nul: bool
+    blob: str
+    details: str
     method: str
     operation_id: str
     summary: str

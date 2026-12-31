@@ -47,25 +47,35 @@ priv fn normalize(run: Run, item: Item, spec_hash: str) -> Record {
     let reason = ""
     let operation: Option<ingest.OpenApiOperation> = .None
     let fingerprint = ""
+    let chunk_fingerprint = ""
+    let skipped_content = ""
     if run.request.kind == ingest.SourceKind.Git {
         language = ingest.language_of(item.path)
         if language != "markdown" { kind = "source_code" }
-        if ingest.classify_file(item.path, item.size, item.binary, content) is .Some(skip) {
+        let end = content.floor_char_boundary(std.num.min(400, content.len()))
+        if ingest.classify_file(item.path, item.size, item.binary, content[0..end]) is .Some(skip) {
             reason = skip.reason()
-            content = ""
+            skipped_content = std.mem.take(mut content)
         }
     }
     if run.request.kind == ingest.SourceKind.OpenApi {
         let op = ingest.OpenApiOperation { method: item.method.clone(), path: item.path.clone(), operation_id: item.operation_id.clone(), summary: item.summary.clone(), description: item.description.clone(), parameters: item.parameters.clone() }
         content = ingest.render_operation(op)
         fingerprint = ingest.openapi_fingerprint(op.method, op.path, op.operation_id)
+        chunk_fingerprint = ingest.content_hash("${op.method.upper()} ${op.path}")
         operation = .Some(op)
         kind = "api"
         language = "openapi"
     }
-    let provenance = ingest.Provenance.new(run.request.kind.label(),run.request.locator,ingest.content_hash(content)).with_commit(run.commit)
+    let hash = if reason.is_empty() { ingest.content_hash(content) } else if !skipped_content.is_empty() { ingest.content_hash(skipped_content) } else { ingest.content_hash("git-blob:${item.blob}") }
+    let provenance = ingest.Provenance.new(run.request.kind.label(),run.request.locator,hash).with_commit(run.commit)
     let size = if operation.is_some() { content.len() } else { item.size }
-    Record { path: item.path.clone(), title: item.title.clone(), kind, language, content, evidence: item.evidence.clone(), etag: item.etag.clone(), last_modified: item.modified.clone(), provenance, unindexed: reason, size, operation, fingerprint, spec_hash: spec_hash.clone() }
+    Record {
+        path: item.path.clone(), title: item.title.clone(), kind, language, content, evidence: item.evidence.clone(),
+        etag: item.etag.clone(), last_modified: item.modified.clone(), provenance, unindexed: reason, size,
+        skipped_content, blob: item.blob.clone(), binary: item.binary, has_nul: item.has_nul,
+        operation, fingerprint, chunk_fingerprint, operation_json: item.details.clone(), spec_hash: spec_hash.clone(),
+    }
 }
 
 priv fn accept(mut run: Run, batch: Batch) fails { Error } {
@@ -89,6 +99,7 @@ priv fn accept(mut run: Run, batch: Batch) fails { Error } {
     }
     for relation in batch.relations { run.relations.push(relation.clone()) }
     let hash = if batch.spec.is_empty() { "" } else { ingest.openapi_spec_hash(batch.spec) }
+    if !batch.spec.is_empty() { run.spec_json = batch.spec.clone() }
     for item in batch.items {
         let record = normalize(run, item, hash)
         run.records.push(record)

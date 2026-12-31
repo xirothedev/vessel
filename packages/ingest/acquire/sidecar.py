@@ -31,7 +31,8 @@ def crawl(ctx, root):
                 for link in result["links"]
                 if eligible(root, link["url"])
             }
-            ctx.more(discovered=len(candidates))
+            require(len(candidates) <= ctx.job["pages"], "map_limit")
+            ctx.more(discovered=sorted(candidates))
             return
         prefix = re.escape(urlsplit(root).path.rstrip("/"))
         payload = {
@@ -70,9 +71,15 @@ def crawl(ctx, root):
     status = result["status"]
     if status in ("failed", "cancelled"):
         raise Failure("crawl_failed", True)
-    require(status in ("scraping", "completed"))
     ctx.out["active"] = job
+    # Pending snapshots can repeat an offset. Page only the terminal snapshot.
+    state["total"] = max(state.get("total", 0), result.get("total", 0))
+    if status == "scraping" and "next" not in state:
+        ctx.more()
+        return
+    require(status == "completed" and isinstance(result["data"], list))
     seen = state["seen"]
+    overflow = False
     for row in result["data"]:
         meta = row["metadata"]
         url = meta["sourceURL"]
@@ -82,11 +89,14 @@ def crawl(ctx, root):
         if url.rstrip("/") in seen:
             continue
         if len(seen) >= ctx.job["pages"]:
-            ctx.out["warning"] = "page_limit"
-            return
+            overflow = True
+            break
         seen.append(url.rstrip("/"))
         ctx.out["attempts"] += 1
-        if meta.get("statusCode", 200) != 200 or not row.get("markdown", "").strip():
+        code = meta.get("statusCode", 200)
+        if code != 200 or not (row.get("markdown") or "").strip():
+            if code in (408, 425, 429) or code >= 500:
+                state["transient"] = True
             ctx.out.update(failures=ctx.out["failures"] + 1, warning="partial_failure")
             state["failed"] = state.get("failed", 0) + 1
             continue
@@ -94,28 +104,29 @@ def crawl(ctx, root):
         ctx.etag = ctx.modified = ""
         record(ctx, url, meta.get("title") or url, row["markdown"])
     following = result.get("next")
-    pending = (
-        following
-        or status == "scraping"
-        or state.get("discovered", 0) > len(seen)
-        or result.get("total", 0) > len(seen)
-    )
+    missing = set(state.get("discovered", [])) - set(seen)
+    pending = overflow or following or missing or state["total"] > len(seen)
+    if not following:
+        ctx.out["active"] = ""
     if len(seen) >= ctx.job["pages"] and pending:
         ctx.out["warning"] = "page_limit"
-    elif len(seen) >= 4 and state.get("failed", 0) * 2 >= len(seen):
+    elif (pending and not following) or (
+        len(seen) >= 4 and state.get("failed", 0) * 2 >= len(seen)
+    ):
         ctx.out["warning"] = "partial_failure"
     elif pending and len(seen) >= 6 and len(state.get("hashes", [])) * 2 <= len(seen):
         ctx.out["warning"] = "saturation"
     elif following:
-        require(
-            re.fullmatch(re.escape(endpoint) + r"\?skip=\d+(?:&limit=\d+)?", following)
-            and following != state.get("next"),
-            "invalid_continuation",
+        match = re.fullmatch(
+            re.escape(endpoint) + r"\?skip=([0-9]+)(?:&limit=[0-9]+)?", following
         )
-        ctx.more(next=following)
-    elif status == "scraping":
-        ctx.more(next=endpoint)
-    else:
-        ctx.out["active"] = ""
-        if pending:
-            ctx.out["warning"] = "partial_failure"
+        if not match or not result["data"]:
+            raise Failure("invalid_continuation")
+        offset = int(match[1])
+        require(
+            state.get("offset", 0) < offset <= ctx.job["pages"], "invalid_continuation"
+        )
+        ctx.more(next=following, offset=offset)
+        return
+    if not state.get("hashes") and state.get("transient"):
+        raise Failure("upstream_busy", True)

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from fixtures import COMMIT, DATE, service
+from regression import navigation, operation_details, sidecar
 
 
 def run(origin, kind, path, mode="normal", version="1.2.3"):
@@ -40,6 +41,28 @@ def packages(origin, paths, calls):
         and report["relations"][0]["specifier"] == "^2"
     )
     assert npm(version="0.0.0") == "release_missing:false"
+    release = paths["/demo"]["versions"]["1.2.3"]
+    release.update(
+        dependencies={"alias": "npm:real@^1", "override": "npm:ignored@^2"},
+        optionalDependencies={"override": "npm:@org/real@1.2.3"},
+        peerDependencies={"@scope/peer": "npm:@org/peer@^3"},
+        devDependencies={"tool": "1.2.3"},
+        engines={"node": ">=22"},
+    )
+    edges = npm()["relations"]
+    assert [(e["kind"], e["declared"], e["target"], e["specifier"]) for e in edges] == [
+        ("dependency", "alias", "real", "npm:real@^1"),
+        ("dev", "tool", "tool", "1.2.3"),
+        ("optional", "override", "@org/real", "npm:@org/real@1.2.3"),
+        ("peer", "@scope/peer", "@org/peer", "npm:@org/peer@^3"),
+        ("runtime", "node", "node", ">=22"),
+    ]
+    assert all("#/versions/1.2.3/" in e["evidence"] for e in edges)
+    paths["/demo"]["time"] = {}
+    assert npm()["date"] == ""
+    release["dependencies"]["alias"] = "npm:@scope/"
+    assert npm() == "invalid_relation:false"
+    del release["dependencies"]["alias"]
     assert npm(mode="production") == "https_required:false"
     paths["/demo.tgz"] = b"wrong"
     assert npm() == "archive_integrity:false"
@@ -55,6 +78,16 @@ def packages(origin, paths, calls):
         rows["vendor/x.ts"]["unindexed"] == "vendor" and not rows["vendor/x.ts"]["text"]
     )
     assert rows["image.bin"]["unindexed"] == "binary"
+    assert rows["src/data.ts"]["has_nul"] and rows["src/data.ts"]["size"] == 3
+    assert rows["src/data.ts"]["unindexed"] == "binary"
+    assert rows["src/client.ts"]["unindexed"] == "generated"
+    assert rows["src/client.ts"]["skipped_content"].startswith("// @generated\r\n")
+    assert rows["src/late.ts"]["text"].encode().index(b"DO NOT EDIT") == 433
+    assert rows["src/large.ts"]["unindexed"] == "oversized"
+    assert rows["src/large.ts"]["size"] == 1048577
+    assert len({r["blob"] for r in rows.values()}) == len(rows)
+    assert len({r["hash"] for r in rows.values()}) == len(rows)
+    assert not any(c[1].endswith(rows["src/large.ts"]["blob"]) for c in calls)
     assert all(call[3] is None for call in calls)
 
 
@@ -150,6 +183,9 @@ with service() as (base, routes, log):
     packages(base, routes, log)
     specs(base, routes)
     pages(base, routes, log)
+    navigation(run, base, routes, log)
+    sidecar(run, base, routes, log)
+    operation_details(run, base, routes)
     print(
         "PASS npm, GitHub, OpenAPI JSON/YAML, direct docs, Firecrawl v2, limits and cancellation"
     )

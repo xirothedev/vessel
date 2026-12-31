@@ -10,7 +10,7 @@ import tarfile
 from datetime import datetime
 from urllib.parse import quote
 
-from transport import clean, origin, require, safe_path
+from transport import Failure, clean, origin, require, safe_path
 
 NAME = r"(?:@[a-z0-9_.-]+/)?[a-z0-9_~-][a-z0-9_.~-]*"
 
@@ -67,9 +67,16 @@ def registry(ctx):
                 and len(ctx.out["relations"]) < 2048,
                 "invalid_relation",
             )
+            resolved = target
+            if kind != "runtime" and spec.startswith("npm:"):
+                alias = re.fullmatch(rf"npm:({NAME})(?:@[^@\s].*)?", spec)
+                if not alias:
+                    raise Failure("invalid_relation")
+                resolved = alias[1]
             ctx.out["relations"].append(
                 {
-                    "target": target,
+                    "declared": target,
+                    "target": resolved,
                     "kind": kind,
                     "specifier": spec,
                     "evidence": f"{url}#/versions/{version}/{field}",
@@ -190,7 +197,7 @@ def git(ctx):
     else:
         path, blob, size = state["files"].pop(0)
         content = ""
-        binary = False
+        binary = has_nul = False
         if size <= 1048576:
             result = ctx.api(api + "/git/blobs/" + blob)
             require(
@@ -203,9 +210,10 @@ def git(ctx):
                 and hashlib.sha1(f"blob {size}\0".encode() + raw).hexdigest() == blob,
                 "blob_mismatch",
             )
+            has_nul = b"\0" in raw
             try:
                 content = raw.decode()
-                binary = "\0" in content
+                binary = has_nul
             except UnicodeDecodeError:
                 binary = True
         ctx.item(
@@ -215,6 +223,8 @@ def git(ctx):
             f"https://github.com/{repo}/blob/{state['commit']}/{path}",
             size=size,
             binary=binary,
+            has_nul=has_nul,
+            blob=blob,
         )
         ctx.out["attempts"] = 1
         if state["files"]:

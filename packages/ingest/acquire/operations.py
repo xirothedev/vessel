@@ -34,16 +34,34 @@ def parameters(values):
     return out
 
 
+def normalize_keys(value):
+    # YAML permits bare integer status keys. Normalize before sorting and
+    # reject collisions instead of overwriting a quoted status.
+    if isinstance(value, list):
+        return [normalize_keys(entry) for entry in value]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, entry in value.items():
+        require(type(key) in (int, str) and str(key) not in result)
+        result[str(key)] = normalize_keys(entry)
+    return result
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 def openapi(ctx):
     url = check_source(ctx)
-    spec = parse(ctx.fetch(url, limit=2097152).decode("utf-8-sig"))
+    spec = normalize_keys(parse(ctx.fetch(url, limit=2097152).decode("utf-8-sig")))
     require(re.fullmatch(r"3\.\d+\.\d+", spec["openapi"]), "unsupported_openapi")
     version = spec["info"]["version"]
     require(version == ctx.job["version"], "version_mismatch")
     ctx.out.update(
         version=version,
         version_source="openapi.info.version",
-        spec=json.dumps(spec, sort_keys=True, separators=(",", ":"), allow_nan=False),
+        spec=canonical(spec),
     )
     for path, item in sorted(spec["paths"].items()):
         if path.startswith("x-"):
@@ -73,6 +91,8 @@ def openapi(ctx):
                 return
             op = item[method]
             require(isinstance(op, dict) and isinstance(op.get("responses"), dict))
+            details = canonical(op)
+            require(len(details) <= 262144, "operation_limit")
             args = common | parameters(op.get("parameters", []))
             title = f"{method.upper()} {path}"
             pointer = path.replace("~", "~0").replace("/", "~1")
@@ -86,5 +106,6 @@ def openapi(ctx):
                 summary=clean(op.get("summary", "")),
                 description=clean(op.get("description", "")),
                 parameters=sorted(args.values()),
+                details=details,
             )
             ctx.out["attempts"] += 1
