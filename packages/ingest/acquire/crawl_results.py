@@ -17,8 +17,8 @@ def failed(ctx, url, *, retry=False, robots=False):
         return
     seen = state["seen"]
     if key not in seen:
-        if len(seen) >= ctx.job["pages"]:
-            return
+        # Endpoint failures are already observed, not new content admissions.
+        # consume() bounds samples; errors() bounds terminal failure enumeration.
         seen.append(key)
         ctx.out["attempts"] += 1
     failures.append(key)

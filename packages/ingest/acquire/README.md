@@ -92,7 +92,9 @@ Only the explicit `test_loopback` config accepts HTTP source fixtures at 127.0.0
   robots rules, drops queries and fragments, and skips excluded sections. Navigation
   contributes links only. Navigation-only and title-only pages can discover links
   without empty documents; they still use a page attempt. No usable content at
-  the end returns `no_content`. Robots denial fails the root and skips children
+  the end returns `no_content`. Ordinary child HTTP failures count toward bounded
+  failure stops even before the first document; root and budget failures still fail.
+  Robots denial fails the root and skips children
   with a partial result. Direct discovery stops
   after two consecutive failures or redirects, a 50% failure rate from four attempts,
   or at most 50% unique content from six attempts. Quick allows 10 pages/depth 1,
@@ -110,6 +112,10 @@ Only the explicit `test_loopback` config accepts HTTP source fixtures at 127.0.0
   slashes, then request `GET /v2/crawl/:id/errors` once in a separate checkpoint
   (1 MiB ceiling within the cumulative budget). Count each scoped failed URL once,
   including failures also present inline. Ignore out-of-prefix error entries.
+  Terminal errors are already-observed provider evidence, not additional content
+  admissions: attempts/failures can exceed the client page cap without more source
+  fetches or retained rows. Enumeration is bounded to 10,000 error entries plus the
+  response and cumulative byte budgets; status totals do not cap these counters.
   Scraper failures return `upstream_busy` (retryable without usable content);
   robots blocks return `robots_denied` (non-retryable without usable content).
   Mixed useful content stays partial and carries these notices. An unavailable
@@ -144,6 +150,7 @@ blood build --release acquire_probe.main -o "$TMPDIR/acquire-probe"
 /usr/bin/python3 -B packages/ingest/acquire/probe/integration.py "$TMPDIR/acquire-probe"
 /usr/bin/python3 -B packages/ingest/acquire/probe/outcomes.py "$TMPDIR/acquire-probe"
 /usr/bin/python3 -B packages/ingest/acquire/probe/checkpoints.py "$TMPDIR/acquire-probe"
+/usr/bin/python3 -B packages/ingest/acquire/probe/edges.py "$TMPDIR/acquire-probe"
 ```
 
 The Python harness binds only loopback, runs the compiled Blood client, checks

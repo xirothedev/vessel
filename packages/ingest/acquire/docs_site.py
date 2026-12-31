@@ -123,7 +123,16 @@ def direct(ctx, root):
                 known.add(key)
                 queue.append((target, depth + 1))
     except Failure as error:
-        if not state.get("hashes") or error.code == "byte_limit":
+        if depth == 0 or error.code == "byte_limit":
+            raise
+        # Discovery can precede the first document, but not bypass policy errors.
+        if not state.get("hashes") and error.code not in (
+            "source_missing",
+            "upstream_busy",
+            "access_denied",
+            "redirect_denied",
+            "truncated_response",
+        ):
             raise
         state["consecutive"] = state.get("consecutive", 0) + 1
         state["failed"] = state.get("failed", 0) + 1
