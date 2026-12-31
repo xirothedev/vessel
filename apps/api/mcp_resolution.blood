@@ -1,0 +1,108 @@
+namespace vessel_api
+
+fn outcome(rid: str, status: str, extra: str) -> str {
+    let hint = match status {
+        "preparing" => "Retry after 30 seconds. Check index status in the API, CLI or web app.",
+        "version_not_found" => "Select an available version.",
+        "ambiguous_library" => "Choose a canonical libraryId from candidates.",
+        _ => "Check indexed libraries and sources in the API, CLI or web app.",
+    }
+    let retry = if status == "preparing" { ",\"retryAfterSeconds\":30" } else { "" }
+    "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"requestId\":${jq(rid)},\"status\":${jq(status)},\"servedVersion\":null,\"versionMatch\":\"none\",\"warnings\":[{\"code\":${jq(status)},\"message\":${jq(hint)}}],\"nextSteps\":[{\"kind\":\"doc\",\"label\":${jq(hint)},\"value\":\"resolve-library-id\"}],\"citations\":[],\"credits\":{\"used\":0}$retry$extra}"
+}
+
+fn store_fault(rid: str) -> str { mcp_failure(rid, "temporarily_unavailable", "Store unavailable; retry later") }
+
+struct Selection {
+    id: str = ""
+    suffix: Option<str> = .None
+    requested: Option<str> = .None
+    versions: Vec<str> = []
+    notice: str = ""
+    aliases: Vec<str> = []
+}
+
+fn selection_fields(s: Selection) -> str {
+    ",\"libraryId\":${jq(s.id)},\"requestedVersion\":${jq_opt(s.requested)},\"suffixVersion\":${jq_opt(s.suffix)},\"availableVersions\":${jstr_array(s.versions)}"
+}
+
+fn resolve_key(p: Principal, rid: str, key: str, mut s: Selection, source: bool) -> Option<str> needs { store.Store } {
+    if key.len() > 512 || key.contains("//") || key.ends_with("/") || key.ends_with("@") { return .Some(mcp_failure(rid, "invalid_library_id", "Use a canonical ID or package name")) }
+    let candidates: Vec<str> = []
+    // A full indexed ID always wins, including scoped names. Only split at a known prefix.
+    let end = key.len()
+    loop {
+        let result = store.resolve_library(p.scope, key[0..end]) ?? return .Some(store_fault(rid))
+        match result {
+            .Resolved { library_id, .. } => {
+                s.id = library_id.clone()
+                if end < key.len() { s.suffix = .Some(key[end + 1..key.len()].clone()) }
+                return .None
+            },
+            .Candidates(set) => if end == key.len() {
+                for c in set.candidates { candidates.push("{\"libraryId\":${jq(c.library_id)},\"alias\":${jq(c.alias)},\"scoreBp\":${c.score_bp}}") }
+            },
+            _ => (),
+        }
+        if source { break }
+        while end > 0 { end -= 1; if key.byte(end) == 47 || key.byte(end) == 64 { break } }
+        if end == 0 { break }
+    }
+    if !candidates.is_empty() { return .Some(outcome(rid, "ambiguous_library", ",\"candidates\":[${std.text.join(candidates, ",")}]")) }
+    .Some(outcome(rid, if source { "source_not_indexed" } else { "not_found" }, ""))
+}
+
+fn select_library(p: Principal, rid: str, name: str, a: str, mut s: Selection, key: str) -> Option<str> needs { store.Store } {
+    if resolve_key(p, rid, key, mut s, false) is .Some(answer) { return .Some(answer) }
+    let lib = (store.Store.find_library(p.scope, s.id) ?? return .Some(store_fault(rid))) ?? return .Some(outcome(rid, "not_found", ""))
+    if doc_str(a, "ecosystem") is .Some(eco) { if resolver.normalize_ecosystem(eco) != lib.ecosystem { return .Some(outcome(rid, "not_found", "")) } }
+    let rows = store.Store.list_library_versions(p.scope, lib.id) ?? return .Some(store_fault(rid))
+    for v in rows { s.versions.push(v.normalized_version.clone()) }
+    let guide = name == "get-upgrade-guide" || name == "plan-upgrade"
+    s.requested = doc_str(a, if guide { "fromVersion" } else { "version" })
+    if s.requested.is_none() { s.requested = s.suffix.clone() }
+    let wanted: Vec<Option<str>> = [s.requested.clone()]
+    if guide { wanted.push(doc_str(a, "toVersion")) }
+    for item in wanted {
+        let .Some(v) = item else { continue }
+        if v == "latest" && !guide { continue }
+        if !s.versions.contains(v) { s.requested = .Some(v.clone()); return .Some(outcome(rid, "version_not_found", selection_fields(s))) }
+        if name == "query-docs" || name == "search" {
+            for row in rows {
+                if row.normalized_version != v { continue }
+                if (store.Store.active_snapshot(p.scope, lib.id, row.id) ?? return .Some(store_fault(rid))).is_none() { return .Some(outcome(rid, "preparing", selection_fields(s))) }
+            }
+        }
+    }
+    if name != "resolve-library-id" { return .None }
+    let aliases = store.Store.alias_rows(p.scope) ?? return .Some(store_fault(rid))
+    for alias in aliases { if alias.active && alias.library_id == s.id { s.aliases.push(alias.alias.clone()) } }
+    for row in rows {
+        if s.requested.is_some() && s.requested != .Some("latest") && s.requested != .Some(row.normalized_version.clone()) { continue }
+        let sid = (store.Store.active_snapshot(p.scope, lib.id, row.id) ?? return .Some(store_fault(rid))) ?? continue
+        if (store.Store.code_index_stamp(p.scope, sid) ?? return .Some(store_fault(rid))).is_some() {
+            s.notice = "Source code: searchable with grep-code, glob-code and read-code"
+            if allowed(p, "diff-code") { s.notice.push("; diff-code enabled") }
+            break
+        }
+    }
+    .None
+}
+
+fn decorate_selection(body: str, s: Selection) -> str {
+    let version_info = ""
+    if !body_has_key(body, "requestedVersion") {
+        let docs = doc_raw(body, "docs")
+        let served = doc_str(docs, "servedVersion") ?? doc_str(body, "version") ?? ""
+        let how = if served.is_empty() { "none" } else if s.requested == .Some(served.clone()) { "exact" } else { "latest" }
+        let actual = if served.is_empty() { "null" } else { jq(served) }
+        version_info = ",\"requestedVersion\":${jq_opt(s.requested)},\"servedVersion\":$actual,\"versionMatch\":${jq(how)}"
+    }
+    let result = body.clone()
+    if s.suffix.is_some() && s.requested != s.suffix {
+        let warnings = doc_raw(body, "warnings")
+        let sep = if warnings == "[]" { "" } else { "," }
+        result = result.replace("\"warnings\":$warnings", "\"warnings\":[{\"code\":\"version_conflict\",\"message\":\"Explicit version overrides the ID suffix\"}$sep${warnings[1..warnings.len()]}")
+    }
+    "${result[0..result.len() - 1]}$version_info,\"suffixVersion\":${jq_opt(s.suffix)},\"availableVersions\":${jstr_array(s.versions)}}"
+}

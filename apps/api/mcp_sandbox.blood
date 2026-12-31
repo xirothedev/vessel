@@ -3,6 +3,7 @@ namespace vessel_api
 pub extern service Sandbox {
     fn open(wall_ms: u64, cpu_ms: u64) -> i64 = "vessel_js_open"
     fn turn(handle: i64, msg: [u8], mut out: [u8]) -> i64 = "vessel_js_turn"
+    fn budget(handle: i64) -> i64 = "vessel_js_budget"
     fn close(handle: i64) = "vessel_js_close"
 }
 
@@ -14,12 +15,13 @@ const METHOD_COST: u64 = 1
 const BASE_COST: u64 = 1
 
 fn sandbox_failure(code: str) -> str {
-    "{\"status\":\"error\",\"result\":null,\"logs\":[],\"error\":{\"code\":${jq(code)},\"message\":\"Execution failed\"},\"credits\":{\"used\":0,\"breakdown\":[]}}"
+    let hint = if code == "tool_disabled" { "Check docs and enable the method on this credential." } else { "Supply one async () => expression; check method arguments and execution limits." }
+    "{\"status\":\"error\",\"result\":null,\"logs\":[],\"error\":{\"code\":${jq(code)},\"message\":${jq(hint)}},\"nextSteps\":[{\"label\":${jq(hint)}}],\"credits\":{\"used\":0,\"breakdown\":[]}}"
 }
 
 fn execute_code(cfg: ApiConfig, p: Principal, rid: str, args: str) -> str needs { ApiState, store.Store, WorkspaceReader, std.sys.Clock, Sandbox } {
     let methods: Vec<str> = []
-    for i in 0..DIRECT_TOOLS.len() { if allowed(p, DIRECT_TOOLS[i]) { methods.push(METHODS[i].clone()) } }
+    for n in DIRECT_TOOLS { if allowed(p, n) { methods.push(method_name(n)) } }
     let handle = Sandbox.open(WALL_MS, CPU_MS)
     if handle == 0 { return sandbox_failure("sandbox_unavailable") }
     defer { Sandbox.close(handle) }
@@ -35,20 +37,22 @@ fn execute_code(cfg: ApiConfig, p: Principal, rid: str, args: str) -> str needs 
             if status != "ok" { return sandbox_failure(doc_str(line, "code") ?? "sandbox_error") }
             let body = "{\"status\":\"ok\",\"result\":${doc_raw(line, "result")},\"logs\":${doc_raw(line, "logs")},\"credits\":{\"used\":$cost,\"breakdown\":[${std.text.join(breakdown, ",")}]}}"
             if body.len() > OUTPUT_BYTES { return sandbox_failure("output_limit") }
+            if Sandbox.budget(handle) == 0 { return sandbox_failure("sandbox_limit") }
             store.Store.record_usage(p.scope, "execute", cost, now_sec()) ?? return sandbox_failure("usage_unavailable")
             return body
         }
         if step == MAX_CALLS { return sandbox_failure("call_limit") }
         let method = doc_str(line, "method") ?? return sandbox_failure("sandbox_error")
         if !methods.contains(method) { return sandbox_failure("tool_disabled") }
-        for i in 0..METHODS.len() {
-            if method != METHODS[i] { continue }
-            let name = DIRECT_TOOLS[i].clone()
+        for name in DIRECT_TOOLS {
+            if method != method_name(name) { continue }
             let input = doc_raw(line, "args")
             if body_has_key(input, "workspace") || body_has_key(input, "workspacePath") { return sandbox_failure("workspace_path_denied") }
+            if Sandbox.budget(handle) == 0 { return sandbox_failure("sandbox_limit") }
             let body = read_method(cfg, p, rid, name, input)
             if body.len() > OUTPUT_BYTES { return sandbox_failure("output_limit") }
-            let charge: u64 = if name == "resolve-library-id" || body_has_key(body, "error") { 0 } else { METHOD_COST }
+            if body_has_key(body, "error") { return sandbox_failure(doc_str(doc_raw(body, "error"), "code") ?? "method_error") }
+            let charge = method_cost(name, body)
             cost += charge
             breakdown.push("{\"method\":\"vessel.$method\",\"credits\":$charge}")
             msg = "$body\n"

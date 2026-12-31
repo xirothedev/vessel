@@ -22,7 +22,7 @@ function run(code: string) {
 }
 test("guest receives only the approved bridge and JSON capabilities", () => {
   const out = run(
-    `console.log('ready');return [Object.keys(vessel),Object.isFrozen(vessel),typeof process,typeof fetch,typeof Bun,typeof require,typeof eval,typeof Function,typeof bridge,typeof emit]`,
+    `async () => {console.log('ready');return [Object.keys(vessel),Object.isFrozen(vessel),typeof process,typeof fetch,typeof Bun,typeof require,typeof eval,typeof Function,typeof bridge,typeof emit]}`,
   );
   expect(out).toEqual({
     status: "ok",
@@ -30,13 +30,27 @@ test("guest receives only the approved bridge and JSON capabilities", () => {
     result: [["getDependents"], true, ...Array(8).fill("undefined")],
   });
 });
+test("only a single async arrow is accepted", () => {
+  expect(run("async () => 42").result).toBe(42);
+  expect(run("async () => {}").result).toBeNull();
+  expect(run("async () => vessel.grepCode({})").code).toBe("tool_disabled");
+  for (const code of [
+    "return 42",
+    "() => 42",
+    "async () => 1; 2",
+    "async function f(){}",
+  ])
+    expect(run(code).code).toBe("invalid_arguments");
+});
 test("guest exceptions and quota outcomes", () => {
-  expect(run("throw Error()").status).toBe("error");
-  expect(run(`return 'x'.repeat(${limits.outputBytes})`).code).toBe(
+  expect(run("async () => {throw Error()}").status).toBe("error");
+  expect(run(`async () => 'x'.repeat(${limits.outputBytes})`).code).toBe(
     "output_limit",
   );
-  expect(run("return new Uint8Array(70000000).length").status).toBe("error");
-  expect(run("while(true){}").code).toBe("sandbox_limit");
+  expect(run("async () => new Uint8Array(70000000).length").status).toBe(
+    "error",
+  );
+  expect(run("async () => {while(true){}}").code).toBe("sandbox_limit");
 });
 test("Blood runtime constants and bridge order agree with contracts", async () => {
   const api = `${import.meta.dir}/../../apps/api`;
@@ -62,9 +76,6 @@ test("Blood runtime constants and bridge order agree with contracts", async () =
         .replace(/,\s*$/, "") + "]",
     );
   expect(values(policy, "DIRECT_TOOLS")).toEqual([...DIRECT_TOOLS]);
-  expect(
-    values(registry, "METHODS").map(
-      (m: string) => VESSEL_METHODS[`vessel.${m}`],
-    ),
-  ).toEqual([...DIRECT_TOOLS]);
+  for (const [method, tool] of Object.entries(VESSEL_METHODS))
+    expect(registry).toContain('"' + tool + '" => "' + method.slice(7) + '"');
 });

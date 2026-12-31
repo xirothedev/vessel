@@ -109,7 +109,8 @@ pub fn handle_mcp(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response 
 fn map_disabled(frame: str) -> str {
     let error = doc_raw(frame, "error")
     if (doc_str(error, "message") ?? "").starts_with("unknown tool:") {
-        return mcp_jsonrpc_error(mcp_id_raw(frame), -32602, "tool_disabled")
+        let body = mcp_failure("mcp", "tool_disabled", "Enable this tool on the credential or choose one from tools/list.")
+        return "{\"jsonrpc\":\"2.0\",\"id\":${mcp_id_raw(frame)},\"result\":{\"isError\":true,\"structuredContent\":$body,\"content\":[{\"type\":\"text\",\"text\":\"tool_disabled: Check tools/list and credential settings.\"}]}}"
     }
     frame.clone()
 }

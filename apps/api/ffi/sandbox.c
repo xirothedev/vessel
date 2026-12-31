@@ -23,9 +23,29 @@ static int64_t millis(void) {
 typedef struct {
     pid_t pid;
     int fd;
-    int64_t deadline;
+    int64_t deadline, parent_start, child_cpu, cpu_ms;
 } worker;
 
+static int64_t cpu_millis(clockid_t id) {
+    struct timespec t;
+    if (clock_gettime(id, &t)) return -1;
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+// Count parent thread work and, on Linux, the full sidecar process including startup.
+int64_t vessel_js_budget(int64_t handle) {
+    worker *w = (worker *)(intptr_t)handle;
+    int64_t now = millis(), parent = cpu_millis(CLOCK_THREAD_CPUTIME_ID);
+    if (now < 0 || now >= w->deadline || parent < w->parent_start) return 0;
+#ifdef __linux__
+    clockid_t id;
+    if (!clock_getcpuclockid(w->pid, &id)) {
+        int64_t current = cpu_millis(id);
+        if (current > w->child_cpu) w->child_cpu = current;
+    }
+#endif
+    return parent - w->parent_start + w->child_cpu < w->cpu_ms;
+}
 int64_t vessel_js_open(uint64_t wall_ms, uint64_t cpu_ms) {
     const char *bun = getenv("VESSEL_MCP_BUN");
     const char *script = getenv("VESSEL_MCP_SANDBOX");
@@ -37,6 +57,8 @@ int64_t vessel_js_open(uint64_t wall_ms, uint64_t cpu_ms) {
     int fds[2];
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds)) { free(w); return 0; }
     w->deadline = millis() + wall_ms;
+    w->parent_start = cpu_millis(CLOCK_THREAD_CPUTIME_ID);
+    w->cpu_ms = cpu_ms;
     w->pid = fork();
     if (!w->pid) {
         alarm((wall_ms + 999) / 1000);
@@ -65,7 +87,7 @@ int64_t vessel_js_open(uint64_t wall_ms, uint64_t cpu_ms) {
 static int ready(worker *w, short events) {
     struct pollfd p = {w->fd, events, 0};
     int64_t remaining = w->deadline - millis();
-    return remaining > 0 && poll(&p, 1, (int)remaining) > 0 && (p.revents & events);
+    return vessel_js_budget((intptr_t)w) && remaining > 0 && poll(&p, 1, (int)remaining) > 0 && (p.revents & events);
 }
 
 int64_t vessel_js_turn(int64_t handle, const uint8_t *in, size_t size, uint8_t *out, size_t cap) {

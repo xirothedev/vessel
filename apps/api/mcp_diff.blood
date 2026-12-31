@@ -1,0 +1,96 @@
+namespace vessel_api
+
+fn diff_path(a: str, path: str) -> bool {
+    if !matches_path(a, path) { return false }
+    if doc_str(a, "scope") == .Some("repo") { return true }
+    for part in path.split("/") {
+        if part == "tests" || part == "test" || part == "__tests__" || part == "docs" || part == "examples" || part.contains(".test.") || part.contains(".spec.") { return false }
+    }
+    true
+}
+
+fn file_body(docs: Vec<store.DocumentRow>, path: str) -> str {
+    for d in docs { if d.url_or_path == path && d.page_kind == .Some("source_code") { return d.content.clone() } }
+    ""
+}
+
+fn symbol_changes(before: Vec<store.SymbolFact>, after: Vec<store.SymbolFact>, docs: Vec<store.DocumentRow>, old: bool, a: str, mut page: SourcePage) {
+    for fact in before {
+        if page.more { break }
+        if !diff_path(a, fact.path) { continue }
+        if doc_str(a, "symbol") is .Some(s) { if fact.qualified_name != s { continue } }
+        if doc_str(a, "grep") is .Some(q) { if !fact.qualified_name.contains(q) && !fact.path.contains(q) { continue } }
+        let change = if old { "removed" } else { "added" }
+        for other in after {
+            if other.path == fact.path && other.qualified_name == fact.qualified_name {
+                change = if old && fact.fingerprint != other.fingerprint { "modified" } else { "" }
+                break
+            }
+        }
+        if change.is_empty() || (!old && (doc_bool(a, "only_breaking") ?? false)) { continue }
+        let line: u64 = 1
+        for chunk in ingest.chunk_code(fact.path, file_body(docs, fact.path)) { if chunk.symbol == fact.qualified_name { line = declaration_line(chunk); break } }
+        add_entry(mut page, fact.path, line, "\"symbol\":${jq(fact.qualified_name)},\"change\":${jq(change)},\"possiblyBreaking\":${jbool(old)},\"basis\":\"signature_only\"")
+    }
+}
+
+fn diff_page(p: Principal, base: Revision, rev: Revision, a: str, mut page: SourcePage) -> Option<str> needs { store.Store } {
+    let view = doc_str(a, "view") ?? "api"
+    let scope = doc_str(a, "scope") ?? "package"
+    if scope != "package" && scope != "repo" { return .Some("invalid_arguments") }
+    if view != "api" && body_has_key(a, "only_breaking") { return .Some("invalid_arguments") }
+    if view != "api" && view != "patch" && body_has_key(a, "symbol") { return .Some("invalid_arguments") }
+    if view != "api" && view != "patch" && view != "name-status" && view != "stat" { return .Some("invalid_arguments") }
+    let changes = store.Store.diff_inputs(p.scope, base.id, rev.id) ?? return .Some("code_search_unavailable")
+    let before = store.Store.snapshot_documents(p.scope, base.id) ?? return .Some("code_search_unavailable")
+    let after = store.Store.snapshot_documents(p.scope, rev.id) ?? return .Some("code_search_unavailable")
+    if view == "api" {
+        page.rev = base.clone()
+        symbol_changes(changes.from_symbols, changes.to_symbols, before, true, a, mut page)
+        page.rev = rev.clone()
+        symbol_changes(changes.to_symbols, changes.from_symbols, after, false, a, mut page)
+        return .None
+    }
+    for f in changes.files {
+        if page.more { break }
+        if !diff_path(a, f.path) { continue }
+        let left = file_body(before, f.path)
+        let right = file_body(after, f.path)
+        let fields = "\"change\":${jq(f.change)}"
+        let grep = doc_str(a, "grep") ?? ""
+        page.rev = if f.change == "removed" { base.clone() } else { rev.clone() }
+        if view != "patch" && !f.path.contains(grep) && !left.contains(grep) && !right.contains(grep) { continue }
+        if view == "name-status" { add_entry(mut page, f.path, 1, fields); continue }
+        let edits = diff.diff_lines(std.bytes.of_str(left), std.bytes.of_str(right))
+        if view == "stat" {
+            let stats = diff.stats(edits)
+            add_entry(mut page, f.path, 1, "$fields,\"added\":${stats.added},\"deleted\":${stats.deleted}")
+            continue
+        }
+        let old = left.lines()
+        let new = right.lines()
+        let left_chunks = ingest.chunk_code(f.path, left)
+        let right_chunks = ingest.chunk_code(f.path, right)
+        for edit in edits {
+            if edit.op == .Equal { continue }
+            let deleted = edit.op == .Delete
+            page.rev = if deleted { base.clone() } else { rev.clone() }
+            let start = if deleted { edit.a_start } else { edit.b_start }
+            let size = if deleted { edit.a_len } else { edit.b_len }
+            for i in start..start + size {
+                if page.more { break }
+                let text = if deleted { old.get_cloned(i) ?? "" } else { new.get_cloned(i) ?? "" }
+                if !text.contains(grep) { continue }
+                if doc_str(a, "symbol") is .Some(s) {
+                    let owner = if deleted { owner_of(left_chunks, i + 1) } else { owner_of(right_chunks, i + 1) }
+                    if owner != s { continue }
+                }
+                let side = if deleted { "base" } else { "target" }
+                let stop = text.floor_char_boundary(std.num.min(4000u64, text.len()))
+                if stop < text.len() { page.clipped = true }
+                add_entry(mut page, f.path, i + 1, "$fields,\"side\":${jq(side)},\"text\":${jq(clean_source(text[0..stop]))}")
+            }
+        }
+    }
+    .None
+}

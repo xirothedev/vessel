@@ -1,7 +1,26 @@
+import { parse } from "acorn";
+import { VESSEL_METHODS } from "@vessel/contracts";
 import { readSync, writeSync } from "node:fs";
 import { getQuickJS } from "quickjs-emscripten";
 import { MCP_CODE_MODE_LIMITS as limits } from "@vessel/contracts";
 
+// Parse only. Guest source is evaluated exclusively by QuickJS, once.
+function arrow(source: string) {
+  try {
+    const { body } = parse(source, { ecmaVersion: "latest" });
+    const stmt = body[0];
+    if (body.length !== 1 || stmt?.type !== "ExpressionStatement") return;
+    const expr = stmt.expression;
+    if (
+      expr.type === "ArrowFunctionExpression" &&
+      expr.async &&
+      !expr.params.length
+    )
+      return source.slice(expr.start, expr.end);
+  } catch {
+    return;
+  }
+}
 function receive(max: number) {
   const data = Buffer.alloc(max + 1);
   let size = 0;
@@ -23,6 +42,8 @@ async function execute() {
   const { methods, code }: { methods: string[]; code: string } = JSON.parse(
     receive(4194304),
   );
+  const program = arrow(code);
+  if (!program) return "invalid_arguments";
   const qjs = await getQuickJS();
   const runtime = qjs.newRuntime();
   runtime.setMemoryLimit(limits.memoryMb * 1024 * 1024);
@@ -72,7 +93,13 @@ async function execute() {
     for (const name of ${JSON.stringify(methods)}) {
       methods[name] = args => parse(read(name, stringify(args ?? {})));
     }
-    Object.defineProperty(globalThis, 'vessel', {value: Object.freeze(methods)});
+    Object.defineProperty(globalThis, 'vessel', {value: new Proxy(Object.freeze(methods), {
+      get(target, name) {
+        if (typeof name === 'string' && !(name in target) && ${JSON.stringify(Object.keys(VESSEL_METHODS).map((k) => k.slice(7)))}.includes(name))
+          return () => read(name, '{}');
+        return target[name];
+      }
+    })});
     Object.defineProperty(globalThis, 'console', {value: Object.freeze({log: (...xs) => log(xs.map(String).join(' '))})});
     for (const fn of [Function, (async()=>{}).constructor, (function*(){}).constructor, (async function*(){}).constructor]) {
       Object.defineProperty(fn.prototype, 'constructor', {value: undefined, configurable: false, writable: false});
@@ -84,7 +111,7 @@ async function execute() {
   );
   if (setup.error) throw Error("setup");
   const promise = vm.evalCode(
-    `(async () => {"use strict";\n${code}\n})().then(value => JSON.stringify(value ?? null))`,
+    `"use strict"; (\n${program}\n)().then(value => JSON.stringify(value ?? null))`,
     "execute",
     { type: "global" },
   );

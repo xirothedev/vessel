@@ -20,5 +20,43 @@ test "MCP source selectors and disabled errors" {
     assert source_selector("owner/name/tree/a/b").is_none()
     let denied = map_disabled(r#"{"jsonrpc":"2.0","id":"a","error":{"code":-32602,"message":"unknown tool: grep-code"}}"#)
     assert doc_str(denied, "id") == .Some("a")
-    assert doc_str(doc_raw(denied, "error"), "message") == .Some("tool_disabled")
+    let result = doc_raw(denied, "result")
+    assert doc_bool(result, "isError") == .Some(true)
+    assert doc_str(doc_raw(doc_raw(result, "structuredContent"), "error"), "code") == .Some("tool_disabled")
+}
+
+test "direct structured limit includes the credit breakdown" {
+    let body = r#"{"status":"ok","data":""#
+    let extra = priced("search", "$body\"}", 1).len()
+    for _ in extra..DIRECT_BYTES { body.push("x") }
+    assert priced("search", "$body\"}", 1).len() == DIRECT_BYTES
+    assert priced("search", "${body}x\"}", 1).len() > DIRECT_BYTES
+}
+
+test "source line anchors and revision aliases" {
+    assert line_range("a.ts#L2C3-L9C2", .Some(2)) == .Some(("a.ts", 2, 9))
+    assert line_range("a.ts:2-9", .Some(3)).is_none()
+    assert line_range("a.ts:2-9-11", .None).is_none()
+    assert commit_selector("abcdef0") && !commit_selector("abcdef")
+    assert commit_selector("123456789ab") && !commit_selector("123456789abc")
+}
+
+test "hosted workspace paths are denied even under a configured root" {
+    let cfg = ApiConfig {
+        profile: .Hosted, bind_addr: "", bind_port: 0, public_origin: "", issuer: "", resource: "", db_backend: .Sqlite,
+        sqlite_path: "", pg_url: "", pg_migrate_url: "", pg_app_role: "", pg_schema: "", allowed_roots: ["/fixture"],
+        session_ttl_seconds: 0, dcr_enabled: false, pre_registered_clients_json: "", request_max_body: 0, local_tenant_id: "", app_version: "",
+    }
+    let manifests: Vec<resolver.ManifestInput> = []
+    let locks: Vec<resolver.LockfileInput> = []
+    provide { WorkspaceReader } {
+        let result = try workspace_inputs("/fixture", cfg, mut manifests, mut locks)
+        let .Err(e) = result else { assert false; return }
+        assert e.code() == "workspace_path_denied"
+    }
+}
+
+test "comments preceding a declaration are not reference sites" {
+    let chunks = ingest.chunk_code("a.ts", "// comment\nexport function read() { return 1 }\n")
+    assert declaration_line(chunks[0]) == 2
 }
