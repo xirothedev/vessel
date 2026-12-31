@@ -123,7 +123,7 @@ pub fn extract_code_fences(text: str) -> Vec<str> {
             }
         } else if in_fence {
             if !buf.is_empty() { buf.push("\n") }
-            buf.push(line.clone())
+            buf.push(line)
         }
     }
     out
@@ -136,18 +136,18 @@ priv fn major_of_str(v: str) -> str {
 }
 
 pub fn change_event_from_entry(e: ReleaseEntry, from_version: Option<str>) -> ChangeEvent {
-    let breaking = detect_breaking(e.body.clone())
+    let breaking = detect_breaking(e.body)
     let major_bump = if from_version.is_some() {
         let f = from_version.clone().unwrap_or("")
-        major_of_str(f) != major_of_str(e.version.clone()) && !f.is_empty()
+        major_of_str(f) != major_of_str(e.version) && !f.is_empty()
     } else { false }
-    let basis = breaking_basis(e.body.clone(), major_bump)
+    let basis = breaking_basis(e.body, major_bump)
     ChangeEvent {
         release_entry_id: e.document_id,
         library_id: e.library_id.clone(),
         from_version: from_version.clone(),
         to_version: e.version.clone(),
-        change_kind: extract_change_kind(e.title.clone()),
+        change_kind: extract_change_kind(e.title),
         breaking: breaking,
         breaking_basis: basis,
         summary: e.title.clone(),
