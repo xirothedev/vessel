@@ -1,0 +1,102 @@
+namespace vessel_api
+
+// Bearer-only authentication and scope enforcement for the /mcp protected resource.
+// Stage 3A validates credentials and returns a protocol-level method error; tool execution
+// belongs to Stage 3B and is never faked here.
+pub fn mcp_auth_failure(cfg: ApiConfig, rid: str) -> http.Response {
+    let challenge = challenge_header(cfg, "mcp:read mcp:code", "invalid_token")
+    api_error(401u16, "invalid_token", "invalid or expired bearer credential", rid)
+        .with_header("WWW-Authenticate", challenge)
+        .with_header("Cache-Control", "no-store")
+}
+
+pub fn mcp_scope_failure(cfg: ApiConfig, rid: str, required: str) -> http.Response {
+    let challenge = challenge_header(cfg, required, "insufficient_scope")
+    api_error(403u16, "insufficient_scope", "credential lacks required scope", rid)
+        .with_header("WWW-Authenticate", challenge)
+        .with_header("Cache-Control", "no-store")
+}
+
+pub fn mcp_principal(req: http.Request, cfg: ApiConfig) -> Option<Principal> needs { store.Store, CryptoSeam, std.sys.Clock } {
+    if req.header("authorization").is_none() { return .None }
+    let token = bearer_token(req) ?? return .None
+    if token.len() < 16u64 { return .None }
+    if token.starts_with("vses_") || token.starts_with("vsl_") { return .None }
+    principal_from_bearer(req, cfg, true)
+}
+
+pub fn mcp_requires_code(body: str) -> bool {
+    let d = decode_doc(body) ?? return false
+    let root = d.root()
+    let method = match root.get("method") {
+        .Some(n) => n.as_str() ?? return false,
+        .None => return false,
+    }
+    let low = method.lower()
+    if low.contains("code") { return true }
+    let params = root.get("params") ?? return false
+    if !params.is_object() { return false }
+    let mode = match params.get("mode") {
+        .Some(n) => n.as_str() ?? return false,
+        .None => return false,
+    }
+    mode == "code"
+}
+
+pub fn mcp_jsonrpc_error(id_raw: str, code: i64, message: str) -> str {
+    let id_part = if id_raw.is_empty() { "null" } else { id_raw.clone() }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id_part,\"error\":{\"code\":$code,\"message\":${jq(message)}}}"
+}
+
+pub fn mcp_id_raw(body: str) -> str {
+    let d = decode_doc(body) ?? return "null"
+    let root = d.root()
+    match root.get("id") {
+        .Some(n) => {
+            if n.is_null() || n.is_str() || n.is_number() { n.encode() } else { "null" }
+        },
+        .None => "null",
+    }
+}
+
+pub fn handle_mcp(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    if has_query_token(req) {
+        return mcp_auth_failure(cfg, rid)
+    }
+    let p = match mcp_principal(req, cfg) {
+        .Some(v) => v,
+        .None => return mcp_auth_failure(cfg, rid),
+    }
+    if !p.scopes.contains("mcp:read") {
+        return mcp_scope_failure(cfg, rid, "mcp:read")
+    }
+    if !is_json_content(req) {
+        return api_error(415u16, "invalid_request", "application/json content-type required", rid)
+    }
+    let body = match body_text(req) {
+        .Some(v) => v,
+        .None => return api_error(400u16, "invalid_request", "request body must be valid UTF-8 JSON", rid),
+    }
+    let d = decode_doc(body.clone()) ?? {
+        let out = mcp_jsonrpc_error("null", -32700i64, "Parse error")
+        return json_response(400u16, out).with_header("Cache-Control", "no-store")
+    }
+    let root = d.root()
+    if !root.is_object() {
+        let out = mcp_jsonrpc_error("null", -32600i64, "Invalid Request")
+        return json_response(400u16, out).with_header("Cache-Control", "no-store")
+    }
+    let version = match root.get("jsonrpc") { .Some(n) => n.as_str() ?? "", .None => "" }
+    let method = match root.get("method") { .Some(n) => n.as_str() ?? "", .None => "" }
+    let id_raw = mcp_id_raw(body)
+    if version != "2.0" || method.trim().len() == 0u64 {
+        let out = mcp_jsonrpc_error(id_raw, -32600i64, "Invalid Request")
+        return json_response(400u16, out).with_header("Cache-Control", "no-store")
+    }
+    if mcp_requires_code(body) && !p.scopes.contains("mcp:code") {
+        return mcp_scope_failure(cfg, rid, "mcp:code")
+    }
+    let msg = "Method not available in the HTTP MCP auth surface: tool execution is handled by the Stage 3B MCP runtime"
+    let out = mcp_jsonrpc_error(id_raw, -32601i64, msg)
+    json_no_store(200u16, out)
+}

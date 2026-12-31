@@ -1,7 +1,7 @@
 namespace store
 
 priv fn job_columns() -> str {
-    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state, source_kind, source_locator, profile, version, payload_json, retry_of"
+    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state, source_kind, source_locator, profile, version, payload_json, retry_of, library_id"
 }
 
 priv fn job_at(rs: bsqlite.RowSet, k: u64) -> JobRow {
@@ -10,6 +10,7 @@ priv fn job_at(rs: bsqlite.RowSet, k: u64) -> JobRow {
         .None => 0
     }
     JobRow {
+        library_id: cell_opt_i64(rs, k, 17),
         id: cell_i64(rs, k, 0), coalescing_key: cell_str(rs, k, 1), kind: cell_str(rs, k, 2), state: cell_str(rs, k, 3),
         priority: cell_i64(rs, k, 4), attempt: cell_i64(rs, k, 5).to_u64(), attempt_budget: cell_i64(rs, k, 6).to_u64(),
         lease_owner: cell_opt_str(rs, k, 7), lease_expires_at: if cell_opt_str(rs, k, 8).is_some() { .Some(lease) } else { .None },
@@ -215,6 +216,26 @@ pub fn sq_record_audit_event(cfg: SqliteConfig, scope: core.TenantScope, input: 
 pub fn sq_list_audit_events(cfg: SqliteConfig, scope: core.TenantScope, target_kind: str, target_id: str) -> Vec<AuditEventRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
-    let rs = sq_query(mut db, "SELECT id, actor, action, target_kind, target_id, reason FROM audit_events WHERE scope_key = ?1 AND target_kind = ?2 AND target_id = ?3 ORDER BY id", [vt(scope.key()), vt(target_kind), vt(target_id)])?
-    [AuditEventRow { id: cell_i64(rs, k, 0), actor: cell_str(rs, k, 1), action: cell_str(rs, k, 2), target_kind: cell_str(rs, k, 3), target_id: cell_str(rs, k, 4), reason: cell_str(rs, k, 5) } for k in 0..rs.len()]
+    let rs = sq_query(mut db, "SELECT id, actor, action, target_kind, target_id, reason, metadata_json, created_at FROM audit_events WHERE scope_key = ?1 AND target_kind = ?2 AND target_id = ?3 ORDER BY id", [vt(scope.key()), vt(target_kind), vt(target_id)])?
+    [AuditEventRow { id: cell_i64(rs, k, 0), actor: cell_str(rs, k, 1), action: cell_str(rs, k, 2), target_kind: cell_str(rs, k, 3), target_id: cell_str(rs, k, 4), reason: cell_str(rs, k, 5), metadata_json: cell_opt_str(rs, k, 6), created_at: cell_str(rs, k, 7) } for k in 0..rs.len()]
+}
+
+pub fn sq_list_jobs(cfg: SqliteConfig, scope: core.TenantScope) -> Vec<JobRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT ${job_columns()} FROM ingestion_jobs WHERE scope_key = ?1 ORDER BY id DESC", [vt(scope.key())])?
+    [job_at(rs, k) for k in 0..rs.len()]
+}
+
+pub fn sq_list_audit(cfg: SqliteConfig, scope: core.TenantScope, target_kind: str) -> Vec<AuditEventRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let sql = if target_kind.is_empty() {
+        "SELECT id, actor, action, target_kind, target_id, reason, metadata_json, created_at FROM audit_events WHERE scope_key = ?1 ORDER BY id DESC"
+    } else {
+        "SELECT id, actor, action, target_kind, target_id, reason, metadata_json, created_at FROM audit_events WHERE scope_key = ?1 AND target_kind = ?2 ORDER BY id DESC"
+    }
+    let p: Vec<bsqlite.OwnedVal> = if target_kind.is_empty() { [vt(scope.key())] } else { [vt(scope.key()), vt(target_kind)] }
+    let rs = sq_query(mut db, sql, p)?
+    [AuditEventRow { id: cell_i64(rs, k, 0), actor: cell_str(rs, k, 1), action: cell_str(rs, k, 2), target_kind: cell_str(rs, k, 3), target_id: cell_str(rs, k, 4), reason: cell_str(rs, k, 5), metadata_json: cell_opt_str(rs, k, 6), created_at: cell_str(rs, k, 7) } for k in 0..rs.len()]
 }

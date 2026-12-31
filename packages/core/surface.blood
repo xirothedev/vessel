@@ -3,7 +3,7 @@ namespace core
 pub const ANSWER_SCHEMA_VERSION: str = "1"
 pub const ANSWER_SCHEMA_ID: str = "vessel.answer/v1"
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub enum ApiErrorCode {
     InvalidId
     InvalidCursor
@@ -24,6 +24,21 @@ pub enum ApiErrorCode {
     Conflict
     RateLimited
     Internal
+    InvalidToken
+    InsufficientScope
+    InvalidTarget
+    InvalidGrant
+    AccessDenied
+    InvalidScope
+    InvalidRequest
+    UnsupportedGrantType
+    InvalidClient
+    UnauthorizedClient
+    ServerError
+    TemporarilyUnavailable
+    RegistrationDisabled
+    InvalidRedirectUri
+    InvalidClientMetadata
 }
 
 pub fn ApiErrorCode.code(e: ApiErrorCode) -> str {
@@ -47,6 +62,21 @@ pub fn ApiErrorCode.code(e: ApiErrorCode) -> str {
         ApiErrorCode.Conflict => "conflict"
         ApiErrorCode.RateLimited => "rate_limited"
         ApiErrorCode.Internal => "internal"
+        ApiErrorCode.InvalidToken => "invalid_token"
+        ApiErrorCode.InsufficientScope => "insufficient_scope"
+        ApiErrorCode.InvalidTarget => "invalid_target"
+        ApiErrorCode.InvalidGrant => "invalid_grant"
+        ApiErrorCode.AccessDenied => "access_denied"
+        ApiErrorCode.InvalidScope => "invalid_scope"
+        ApiErrorCode.InvalidRequest => "invalid_request"
+        ApiErrorCode.UnsupportedGrantType => "unsupported_grant_type"
+        ApiErrorCode.InvalidClient => "invalid_client"
+        ApiErrorCode.UnauthorizedClient => "unauthorized_client"
+        ApiErrorCode.ServerError => "server_error"
+        ApiErrorCode.TemporarilyUnavailable => "temporarily_unavailable"
+        ApiErrorCode.RegistrationDisabled => "registration_disabled"
+        ApiErrorCode.InvalidRedirectUri => "invalid_redirect_uri"
+        ApiErrorCode.InvalidClientMetadata => "invalid_client_metadata"
     }
 }
 
@@ -71,6 +101,21 @@ pub fn ApiErrorCode.default_message(e: ApiErrorCode) -> str {
         ApiErrorCode.Conflict => "conflict"
         ApiErrorCode.RateLimited => "rate limited"
         ApiErrorCode.Internal => "internal error"
+        ApiErrorCode.InvalidToken => "invalid token"
+        ApiErrorCode.InsufficientScope => "insufficient scope"
+        ApiErrorCode.InvalidTarget => "invalid target"
+        ApiErrorCode.InvalidGrant => "invalid grant"
+        ApiErrorCode.AccessDenied => "access denied"
+        ApiErrorCode.InvalidScope => "invalid scope"
+        ApiErrorCode.InvalidRequest => "invalid request"
+        ApiErrorCode.UnsupportedGrantType => "unsupported grant type"
+        ApiErrorCode.InvalidClient => "invalid client"
+        ApiErrorCode.UnauthorizedClient => "unauthorized client"
+        ApiErrorCode.ServerError => "server error"
+        ApiErrorCode.TemporarilyUnavailable => "temporarily unavailable"
+        ApiErrorCode.RegistrationDisabled => "registration disabled"
+        ApiErrorCode.InvalidRedirectUri => "invalid redirect uri"
+        ApiErrorCode.InvalidClientMetadata => "invalid client metadata"
     }
 }
 
@@ -100,13 +145,13 @@ pub fn source_pack_enabled(allowlist: Vec<str>, experimental: Vec<str>, all_expe
 
 pub fn tool_allowed(name: str, allowlist: Vec<str>, experimental: Vec<str>, all_experimental: bool) -> bool {
     if is_core_tool(name) { return true }
-    let listed = contains_str(allowlist, name.clone())
+    let listed = contains_str(allowlist, name)
     if name == "diff-code" {
         // requires source-code pack and enables/assumes it when switched on
         return listed || contains_str(experimental, "diff-code") || all_experimental || contains_str(experimental, "source-code") || contains_str(experimental, "code-tools")
     }
     if is_source_tool(name) {
-        return listed || contains_str(experimental, name.clone()) || contains_str(experimental, "source-code") || contains_str(experimental, "code-tools") || all_experimental
+        return listed || contains_str(experimental, name) || contains_str(experimental, "source-code") || contains_str(experimental, "code-tools") || all_experimental
     }
     if allowlist.len() == 0 { return is_default_tool(name) }
     listed

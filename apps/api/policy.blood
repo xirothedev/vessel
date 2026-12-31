@@ -1,0 +1,217 @@
+namespace vessel_api
+
+/// Credential tool exposure choices persisted as JSON.
+@derive(Eq)
+pub struct ToolConfig {
+    pub allowlist: Vec<str>
+    pub experimental: Vec<str>
+    pub all_experimental: bool
+}
+
+/// Tenant-level capability caps loaded from Store settings (`tenant_policy`).
+@derive(Eq)
+pub struct TenantPolicy {
+    pub oauth_enabled: bool
+    pub api_keys_enabled: bool
+    pub code_mode_enabled: bool
+    pub experimental_enabled: bool
+    pub allowed_tools: Vec<str>
+    pub allowed_experimental_tools: Option<Vec<str>>
+    pub allowed_scopes: Vec<str>
+    pub allowed_modes: Vec<str>
+    pub dcr_enabled: bool
+    pub registration_enabled: bool
+    pub max_credentials_per_tenant: u64
+    pub max_tool_allowlist: u64
+}
+
+pub const DIRECT_TOOLS: Vec<str> = [
+    "resolve-library-id", "query-docs", "search", "get-dependents", "resolve-composition",
+    "get-upgrade-guide", "plan-upgrade", "grep-code", "glob-code", "read-code",
+    "find-symbol", "diff-code",
+]
+
+pub const CORE_TOOLS: Vec<str> = ["resolve-library-id", "query-docs"]
+pub const DEFAULT_TOOLS: Vec<str> = [
+    "search", "get-dependents", "resolve-composition", "get-upgrade-guide", "plan-upgrade",
+]
+pub const SOURCE_TOOLS: Vec<str> = ["grep-code", "glob-code", "read-code", "find-symbol", "diff-code"]
+pub const EXPERIMENTAL_TOKENS: Vec<str> = [
+    "grep-code", "glob-code", "read-code", "find-symbol", "diff-code", "source-code", "code-tools",
+]
+
+pub const ALL_SCOPES: Vec<str> = ["api:read", "api:write", "admin", "mcp:read", "mcp:code"]
+pub const MCP_SCOPES: Vec<str> = ["mcp:read", "mcp:code"]
+
+pub fn default_tool_config() -> ToolConfig {
+    ToolConfig { allowlist: [], experimental: [], all_experimental: false }
+}
+
+pub fn default_policy(dcr_default: bool) -> TenantPolicy {
+    TenantPolicy {
+        oauth_enabled: true, api_keys_enabled: true, code_mode_enabled: true,
+        experimental_enabled: true, allowed_tools: DIRECT_TOOLS.clone(),
+        allowed_experimental_tools: Option.None, allowed_scopes: ALL_SCOPES.clone(),
+        allowed_modes: ["direct", "code"], dcr_enabled: dcr_default,
+        registration_enabled: dcr_default, max_credentials_per_tenant: 100u64,
+        max_tool_allowlist: 64u64,
+    }
+}
+
+pub fn tool_config_to_json(c: ToolConfig) -> str {
+    "{\"allowlist\":${jstr_array(c.allowlist)},\"experimental\":${jstr_array(c.experimental)},\"allExperimental\":${jbool(c.all_experimental)}}"
+}
+
+pub fn tool_known(name: str) -> bool { DIRECT_TOOLS.contains(name) }
+
+pub fn is_core(name: str) -> bool { CORE_TOOLS.contains(name) }
+pub fn is_source(name: str) -> bool { SOURCE_TOOLS.contains(name) }
+pub fn is_default(name: str) -> bool { DEFAULT_TOOLS.contains(name) }
+
+pub fn unique_all(items: Vec<str>) -> bool {
+    let seen: Vec<str> = []
+    for s in items {
+        if seen.contains(s.clone()) { return false }
+        seen.push(s.clone())
+    }
+    true
+}
+
+pub fn scopes_valid(scopes: Vec<str>) -> bool {
+    if scopes.len() == 0u64 || !unique_all(scopes) { return false }
+    let saw_code = false
+    let saw_read = false
+    for s in scopes.clone() {
+        if !ALL_SCOPES.contains(s.clone()) { return false }
+        if s == "mcp:code" { saw_code = true }
+        if s == "mcp:read" { saw_read = true }
+    }
+    if saw_code && !saw_read { return false }
+    true
+}
+
+pub fn scopes_allowed(scopes: Vec<str>, policy: TenantPolicy) -> bool {
+    for s in scopes.clone() {
+        if !policy.allowed_scopes.contains(s.clone()) { return false }
+        if s == "mcp:code" && (!policy.code_mode_enabled || !policy.allowed_modes.contains("code")) { return false }
+    }
+    true
+}
+
+pub fn experimental_token_known(t: str) -> bool { EXPERIMENTAL_TOKENS.contains(t) }
+
+pub fn validate_tool_config(c: ToolConfig, policy: TenantPolicy) -> bool {
+    if c.allowlist.len() > policy.max_tool_allowlist { return false }
+    if !unique_all(c.allowlist) || !unique_all(c.experimental) { return false }
+    for t in c.allowlist.clone() {
+        if t.is_empty() || t.len() > 64u64 || !tool_known(t) { return false }
+        if is_core(t) { continue }
+        if !policy.allowed_tools.contains(t.clone()) { return false }
+        if is_source(t) {
+            if !policy.experimental_enabled { return false }
+            match policy.allowed_experimental_tools {
+                .Some(caps) => if !caps.contains(t.clone()) && !caps.contains("source-code") && !caps.contains("code-tools") { return false },
+                .None => (),
+            }
+        }
+    }
+    for t in c.experimental.clone() {
+        if t.is_empty() || t.len() > 64u64 || !experimental_token_known(t) { return false }
+        if !policy.experimental_enabled { return false }
+        match policy.allowed_experimental_tools {
+            .Some(caps) => if !caps.contains(t.clone()) { return false },
+            .None => (),
+        }
+    }
+    if c.all_experimental && !policy.experimental_enabled { return false }
+    true
+}
+
+pub fn source_pack_enabled(c: ToolConfig) -> bool {
+    if c.all_experimental { return true }
+    if c.experimental.contains("source-code") || c.experimental.contains("code-tools") { return true }
+    for t in c.allowlist.clone() { if is_source(t) { return true } }
+    false
+}
+
+pub fn tool_allowed(name: str, c: ToolConfig) -> bool {
+    if is_core(name) { return true }
+    let listed = c.allowlist.contains(name.clone())
+    if name == "diff-code" {
+        return listed || c.experimental.contains("diff-code") || c.all_experimental || source_pack_enabled(c)
+    }
+    if is_source(name) {
+        return listed || c.experimental.contains(name.clone()) || c.all_experimental
+            || c.experimental.contains("source-code") || c.experimental.contains("code-tools")
+    }
+    if c.allowlist.len() == 0u64 { return is_default(name) }
+    listed
+}
+
+pub fn tool_policy(c: ToolConfig, p: TenantPolicy) -> ToolConfig {
+    let allow: Vec<str> = []
+    for name in DIRECT_TOOLS {
+        if is_core(name) || !tool_allowed(name, c) || !p.allowed_tools.contains(name.clone()) { continue }
+        if is_source(name) {
+            if !p.experimental_enabled { continue }
+            if p.allowed_experimental_tools is .Some(caps) {
+                if !caps.contains(name.clone()) && !caps.contains("source-code") && !caps.contains("code-tools") { continue }
+            }
+        }
+        allow.push(name.clone())
+    }
+    if allow.is_empty() { allow.push(CORE_TOOLS[0].clone()) }
+    ToolConfig { allowlist: allow, experimental: [], all_experimental: false }
+}
+
+pub fn scopes_intersect(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in a {
+        if b.contains(s.clone()) && !out.contains(s.clone()) { out.push(s.clone()) }
+    }
+    out
+}
+
+/// Semantic intersection of allowed tool sets: empty allowlists mean defaults, so literal
+/// list intersection would widen or misrepresent grants. Result has an explicit allowlist
+/// (with a core sentinel when no non-core tool remains) so empty never re-enables defaults.
+pub fn narrow_tool_config(base: ToolConfig, narrower: ToolConfig) -> ToolConfig {
+    let allowed: Vec<str> = []
+    for name in DIRECT_TOOLS.clone() {
+        if tool_allowed(name, base) && tool_allowed(name, narrower) { allowed.push(name.clone()) }
+    }
+    let non_core: Vec<str> = []
+    for t in allowed.clone() { if !is_core(t) { non_core.push(t.clone()) } }
+    let allow: Vec<str> = if non_core.len() > 0u64 { non_core } else { [CORE_TOOLS[0].clone()] }
+    let exp: Vec<str> = []
+    for t in narrower.experimental.clone() {
+        let base_has = base.experimental.contains(t.clone()) || (base.all_experimental && is_source(t))
+        if base_has && !exp.contains(t.clone()) { exp.push(t.clone()) }
+    }
+    let all_exp = base.all_experimental && narrower.all_experimental
+    ToolConfig { allowlist: allow, experimental: exp, all_experimental: all_exp }
+}
+
+pub fn tool_config_subset(narrower: ToolConfig, base: ToolConfig) -> bool {
+    for name in DIRECT_TOOLS.clone() {
+        if tool_allowed(name, narrower) && !tool_allowed(name, base) { return false }
+    }
+    if narrower.all_experimental && !base.all_experimental { return false }
+    for t in narrower.experimental.clone() {
+        let base_has = base.experimental.contains(t.clone()) || (base.all_experimental && is_source(t))
+        if !base_has { return false }
+    }
+    true
+}
+
+pub fn effective_tools(c: ToolConfig, p: TenantPolicy) -> Vec<str> {
+    let normalized = tool_policy(c, p)
+    let out: Vec<str> = []
+    for name in DIRECT_TOOLS.clone() {
+        if !is_core(name) && !normalized.allowlist.contains(name.clone()) { continue }
+        if !is_core(name) && !p.allowed_tools.contains(name.clone()) { continue }
+        if is_source(name) && !p.experimental_enabled { continue }
+        out.push(name.clone())
+    }
+    out
+}

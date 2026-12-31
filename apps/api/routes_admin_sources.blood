@@ -1,0 +1,209 @@
+namespace vessel_api
+
+pub enum AdminAuth {
+    Allowed(Principal)
+    Unauthorized
+    Forbidden
+}
+
+pub fn check_admin(cfg: ApiConfig, req: http.Request) -> AdminAuth needs { store.Store, CryptoSeam, std.sys.Clock } {
+    match resolve_rest_auth(req, cfg) {
+        .Some(p) => if allows_scope(p, "admin") { AdminAuth.Allowed(p) } else { AdminAuth.Forbidden },
+        .None => AdminAuth.Unauthorized,
+    }
+}
+
+pub fn admin_csrf(req: http.Request, auth: Principal, body_token: Option<str>) -> bool needs { CryptoSeam, std.sys.Clock } {
+    validate_csrf(req, auth, body_token)
+}
+
+pub fn admin_audit(auth: Principal, action: str, target: (str, str), meta: str) -> bool needs { store.Store } {
+    (try store.Store.record_audit_event(auth.scope, store.AuditInput {
+        actor: auth.subject.clone(), action: action.clone(), target_kind: target.0.clone(), target_id: target.1.clone(), reason: "", metadata_json: meta.clone(),
+    })).is_ok()
+}
+
+pub fn admin_source_json(s: store.SourceRow) -> str {
+    let lib = match s.library_id { .Some(id) => "\"$id\"".clone(), .None => "null" }
+    let extra = ""
+    match s.crawl_profile.clone() { .Some(v) => extra = ",\"crawlProfile\":${jq(v)}".clone(), .None => () }
+    match s.metadata_json.clone() {
+        .Some(m) => {
+            let t = m.trim()
+            if t.starts_with("{") && t.ends_with("}") { extra = "${extra},\"metadata\":${t}".clone() }
+        },
+        .None => (),
+    }
+    match s.provenance.clone() { .Some(v) => extra = "${extra},\"provenance\":${jq(v)}".clone(), .None => () }
+    "{\"id\":\"${s.id}\",\"kind\":${jq(s.kind)},\"rawLocator\":${jq(s.raw_locator)},\"canonicalLocator\":${jq(s.canonical_locator)},\"libraryId\":$lib,\"enabled\":${jbool(s.enabled)},\"createdAt\":${jq(s.created_at)}$extra}"
+}
+
+fn source_enabled_query(raw: str) -> Option<bool> {
+    let low = raw.trim().lower()
+    if low == "true" || low == "1" { return Option.Some(true) }
+    if low == "false" || low == "0" { return Option.Some(false) }
+    Option.None
+}
+
+pub fn handle_admin_sources_list(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    let pairs = query_pairs(req)
+    let kind_filter = query_get(pairs, "kind")
+    let enabled_filter: Option<bool> = match query_get(pairs, "enabled") {
+        .Some(v) => match source_enabled_query(v) { .Some(b) => Option.Some(b), .None => return err_code("invalid_request", "enabled must be true or false", rid) },
+        .None => Option.None,
+    }
+    let rows = store.Store.list_sources(auth.scope) ?? return err_code("internal", "store unavailable", rid)
+    let items = "["
+    let first = true
+    for i in 0..rows.len() {
+        let row = rows[i].clone()
+        if kind_filter is .Some(k) { if row.kind != k { continue } }
+        if enabled_filter is .Some(e) { if row.enabled != e { continue } }
+        if !first { items.push(",") } else { first = false }
+        items.push(admin_source_json(row))
+    }
+    items.push("]")
+    json_ok(200u16, "{\"requestId\":${jq(rid)},\"sources\":$items}")
+}
+
+pub fn handle_admin_sources_create(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    if !is_json_content(req) { return err_code("invalid_request", "application/json content-type required", rid) }
+    let text = body_text(req) ?? return err_code("invalid_request", "invalid body", rid)
+    let body_tok = doc_str(text, "csrf_token")
+    if !admin_csrf(req, auth, body_tok) { return err_code("forbidden", "csrf token required", rid) }
+    let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
+    if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
+    let kind = doc_str(text, "kind") ?? return err_code("invalid_request", "kind is required", rid)
+    if kind.trim().len() == 0u64 || kind.len() > 64u64 { return err_code("invalid_request", "kind must be 1..64 chars", rid) }
+    let raw = doc_str(text, "rawLocator") ?? (doc_str(text, "locator") ?? "")
+    if raw.trim().len() == 0u64 { return err_code("invalid_request", "rawLocator is required", rid) }
+    let canonical = doc_str(text, "canonicalLocator") ?? raw.clone()
+    let profile = doc_str(text, "crawlProfile") ?? "default"
+    let meta_raw = doc_raw(text, "metadata")
+    let meta = if meta_raw == "null" { "{}" } else if meta_raw.trim().starts_with("{") { meta_raw } else { return err_code("invalid_request", "metadata must be an object", rid) }
+    let library_id: Option<i64> = Option.None
+    match doc_str(text, "libraryId") {
+        .Some(cid) => {
+            if cid.trim().len() > 0u64 {
+                let lib_opt: Option<store.LibraryRow> = store.Store.find_library(auth.scope, cid) ?? return err_code("internal", "store unavailable", rid)
+                match lib_opt { .Some(l) => { library_id = Option.Some(l.id) }, .None => return err_code("not_found", "library not found", rid) }
+            }
+        },
+        .None => (),
+    }
+    let input = store.AdminSourceInput {
+        library_id, kind: kind.clone(), raw_locator: raw.clone(), canonical_locator: canonical,
+        crawl_profile: profile, metadata_json: meta,
+    }
+    let row = store.Store.create_source(auth.scope, input) ?? return err_code("conflict", "source could not be created", rid)
+    let mut_row = row.clone()
+    if doc_bool(text, "enabled") is .Some(false) {
+        let disabled_opt: Option<store.SourceRow> = store.Store.set_source_enabled(auth.scope, row.id, false) ?? Option.None
+        match disabled_opt {
+            .Some(v) => mut_row = v,
+            .None => (),
+        }
+    }
+    if !admin_audit(auth, "source.create", ("source", "${row.id}"), "{}") { return err_code("internal", "audit unavailable", rid) }
+    json_ok(201u16, admin_source_json(mut_row))
+}
+
+pub fn handle_admin_source_get(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    let raw = decode_path_param(req, 0u64) ?? return err_code("invalid_request", "invalid source id", rid)
+    let id = parse_u64_text(raw.trim()) ?? return err_code("invalid_request", "invalid source id", rid)
+    if id == 0u64 || id > 9223372036854775807u64 { return err_code("invalid_request", "invalid source id", rid) }
+    let row_opt = store.Store.get_source(auth.scope, id.to_i64()) ?? return err_code("internal", "store unavailable", rid)
+    match row_opt { .Some(row) => json_ok(200u16, admin_source_json(row)), .None => err_code("not_found", "source not found", rid) }
+}
+
+pub fn handle_admin_source_update(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    if !is_json_content(req) { return err_code("invalid_request", "application/json content-type required", rid) }
+    let text = body_text(req) ?? return err_code("invalid_request", "invalid body", rid)
+    if !admin_csrf(req, auth, doc_str(text, "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
+    let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
+    if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
+    let raw_id = decode_path_param(req, 0u64) ?? return err_code("invalid_request", "invalid source id", rid)
+    let id = parse_u64_text(raw_id.trim()) ?? return err_code("invalid_request", "invalid source id", rid)
+    if id == 0u64 || id > 9223372036854775807u64 { return err_code("invalid_request", "invalid source id", rid) }
+    let existing = match store.Store.get_source(auth.scope, id.to_i64()) ?? return err_code("internal", "store unavailable", rid) {
+        .Some(v) => v, .None => return err_code("not_found", "source not found", rid),
+    }
+    let raw = doc_str(text, "rawLocator") ?? existing.raw_locator.clone()
+    let canonical = doc_str(text, "canonicalLocator") ?? existing.canonical_locator.clone()
+    let profile = doc_str(text, "crawlProfile") ?? (existing.crawl_profile.clone() ?? "default")
+    let meta_raw = doc_raw(text, "metadata")
+    let meta = if meta_raw == "null" { existing.metadata_json.clone() ?? "{}" } else if meta_raw.trim().starts_with("{") { meta_raw } else { return err_code("invalid_request", "metadata must be an object", rid) }
+    if raw.trim().len() == 0u64 { return err_code("invalid_request", "rawLocator must not be empty", rid) }
+    let updated = store.Store.update_source(auth.scope, id.to_i64(), store.AdminSourceUpdate { raw_locator: raw, canonical_locator: canonical, crawl_profile: profile, metadata_json: meta }) ?? return err_code("internal", "store unavailable", rid)
+    let mut_row = match updated { .Some(v) => v, .None => return err_code("not_found", "source not found", rid) }
+    if doc_bool(text, "enabled") is .Some(b) {
+        let en_opt: Option<store.SourceRow> = store.Store.set_source_enabled(auth.scope, id.to_i64(), b) ?? Option.None
+        match en_opt {
+            .Some(v) => mut_row = v, .None => (),
+        }
+    }
+    if !admin_audit(auth, "source.update", ("source", "$id"), "{}") { return err_code("internal", "audit unavailable", rid) }
+    json_ok(200u16, admin_source_json(mut_row))
+}
+
+pub fn handle_admin_source_enable(cfg: ApiConfig, req: http.Request, rid: str, enabled: bool) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    if !admin_csrf(req, auth.clone(), doc_str(body_text(req) ?? "", "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
+    let raw = decode_path_param(req, 0u64) ?? return err_code("invalid_request", "invalid source id", rid)
+    let id = parse_u64_text(raw.trim()) ?? return err_code("invalid_request", "invalid source id", rid)
+    if id == 0u64 || id > 9223372036854775807u64 { return err_code("invalid_request", "invalid source id", rid) }
+    let row_opt = store.Store.set_source_enabled(auth.scope, id.to_i64(), enabled) ?? return err_code("internal", "store unavailable", rid)
+    let row = match row_opt { .Some(v) => v, .None => return err_code("not_found", "source not found", rid) }
+    let action = if enabled { "source.enable" } else { "source.disable" }
+    if !admin_audit(auth, action, ("source", "$id"), "{}") { return err_code("internal", "audit unavailable", rid) }
+    json_ok(200u16, admin_source_json(row))
+}
+
+pub fn handle_admin_source_test(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    if !admin_csrf(req, auth.clone(), doc_str(body_text(req) ?? "", "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
+    let raw = decode_path_param(req, 0u64) ?? return err_code("invalid_request", "invalid source id", rid)
+    let id = parse_u64_text(raw.trim()) ?? return err_code("invalid_request", "invalid source id", rid)
+    if id == 0u64 || id > 9223372036854775807u64 { return err_code("invalid_request", "invalid source id", rid) }
+    let row = match store.Store.get_source(auth.scope, id.to_i64()) ?? return err_code("internal", "store unavailable", rid) {
+        .Some(v) => v, .None => return err_code("not_found", "source not found", rid),
+    }
+    let kind_ok = row.kind == "registry" || row.kind == "docs_site" || row.kind == "git" || row.kind == "openapi" || row.kind == "local_dir"
+    let ok = kind_ok && row.raw_locator.trim().len() > 0u64 && row.canonical_locator.trim().len() > 0u64
+    let status = if ok { "configuration_valid" } else { "configuration_invalid" }
+    let msg = if ok {
+        "Source configuration validated locally; remote fetch runs in ingestion workers and was not performed by this test."
+    } else {
+        "Source kind or locator configuration is invalid."
+    }
+    if !admin_audit(auth, "source.test", ("source", "$id"), "{}") { return err_code("internal", "audit unavailable", rid) }
+    json_ok(200u16, "{\"ok\":${jbool(ok)},\"sourceId\":\"$id\",\"status\":${jq(status)},\"message\":${jq(msg)},\"details\":{\"fetched\":false,\"kind\":${jq(row.kind)}}}")
+}

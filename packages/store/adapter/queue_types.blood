@@ -34,6 +34,7 @@ pub enum Enqueued {
 /// `queued`, `running`, `succeeded`, `failed` or `cancelled`. Lease times are UTC epoch seconds.
 @derive(Eq)
 pub struct JobRow {
+    pub library_id: Option<i64>
     pub id: i64
     pub coalescing_key: str
     pub kind: str
@@ -112,6 +113,8 @@ pub struct AuditEventRow {
     pub target_kind: str
     pub target_id: str
     pub reason: str
+    pub metadata_json: Option<str>
+    pub created_at: str
 }
 
 @derive(Copy, Eq)

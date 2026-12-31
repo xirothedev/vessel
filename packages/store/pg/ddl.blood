@@ -92,6 +92,23 @@ pub fn pg_rls(tb: Table) -> Vec<str> {
     ]
 }
 
+/// Narrow cross-scope authentication policies. They expose exactly one row selected by the
+/// presented hash (or credential prefix) while the transaction is in an explicit auth mode, and
+/// never make private rows visible to ordinary public reads. No BYPASSRLS role is involved.
+pub fn pg_auth_policies() -> Vec<str> {
+    let h = "current_setting('vessel.auth_hash', true)"
+    let m = "current_setting('vessel.auth_mode', true)"
+    let p = "current_setting('vessel.auth_prefix', true)"
+    [
+        "CREATE POLICY sessions_auth_read ON sessions FOR SELECT USING ($m = 'session' AND session_hash = $h)",
+        "CREATE POLICY credentials_auth_read ON credentials FOR SELECT USING ($m = 'credential' AND prefix = $p)",
+        "CREATE POLICY oauth_auth_codes_auth_read ON oauth_auth_codes FOR SELECT USING ($m = 'code' AND code_hash = $h)",
+        "CREATE POLICY oauth_auth_codes_auth_update ON oauth_auth_codes FOR UPDATE USING ($m = 'code' AND code_hash = $h) WITH CHECK (code_hash = $h AND scope_key <> 'public')",
+        "CREATE POLICY oauth_tokens_auth_read ON oauth_tokens FOR SELECT USING ($m = 'token' AND token_hash = $h)",
+        "CREATE POLICY oauth_tokens_auth_update ON oauth_tokens FOR UPDATE USING ($m = 'token' AND token_hash = $h) WITH CHECK (token_hash = $h AND scope_key <> 'public')",
+    ]
+}
+
 /// `tenants` is shared: everyone reads it (tenant activity checks), only the operator scope writes.
 pub fn pg_tenants_rls() -> Vec<str> {
     [

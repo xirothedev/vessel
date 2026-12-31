@@ -165,7 +165,8 @@ seconds or on a new MCP session/reconnect.
   use single-use rotation with token-family reuse detection: replay revokes the
   family and returns `invalid_grant`. Codes, access tokens, refresh tokens, PKCE
   verifiers, and client metadata fetch errors never appear in logs, audit
-  payloads, URLs, or telemetry.
+  payloads, or telemetry. The sole URL exception is a single-use code on the
+  exact validated client redirect. Tokens and verifiers never enter URLs.
 - **Scopes and mode:** `mcp:read` is the baseline required scope for direct-mode
   read access; `mcp:code` adds code-mode `execute` and requires `mcp:read`. A
   direct-mode credential has scopes `["mcp:read"]`; a code-mode credential has

@@ -1,0 +1,38 @@
+namespace vessel_api
+
+pub fn strict_form(req: http.Request) -> Option<Vec<(str, str)>> {
+    if req.header("authorization").is_some() || !is_form_content(req) { return .None }
+    let body = body_text(req) ?? return .None
+    let pairs = http.Form.parse(body)
+    if pairs.len() > 12 || query_has(pairs, "client_secret") || query_has(pairs, "client_assertion") { return .None }
+    for i in 0..pairs.len() {
+        for j in (i + 1u64)..pairs.len() {
+            if pairs[i].0 == pairs[j].0 { return .None }
+        }
+    }
+    Option.Some(pairs)
+}
+
+pub fn token_response(raw_access: str, raw_refresh: str, scopes: Vec<str>, resource: str) -> http.Response {
+    let body = "{\"access_token\":${jq(raw_access)},\"token_type\":\"Bearer\",\"expires_in\":$ACCESS_TOKEN_TTL_SECONDS,\"refresh_token\":${jq(raw_refresh)},\"scope\":${jq(join_scopes(scopes))},\"resource\":${jq(resource)}}"
+    json_no_store(200u16, body)
+}
+
+pub fn expired_or_revoked_code(row: store.AuthCodeRow, now: u64) -> bool {
+    row.consumed_at.is_some() || row.expires_at <= now
+}
+
+pub fn scope_subset(narrower: Vec<str>, wider: Vec<str>) -> bool {
+    for s in narrower.clone() {
+        if !wider.contains(s) { return false }
+    }
+    true
+}
+
+/// Validate an OAuth scope parameter: non-empty, unique, supported, MCP-only, and mcp:read present.
+pub fn requested_mcp_scopes(raw: str) -> Option<Vec<str>> {
+    let parsed = split_scopes(raw)
+    if parsed.len() == 0u64 || !scopes_valid(parsed) { return .None }
+    if !mcp_scopes_only(parsed) || !parsed.contains("mcp:read") { return .None }
+    Option.Some(parsed)
+}

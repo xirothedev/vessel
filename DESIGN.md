@@ -304,30 +304,30 @@ stays per ADR-0002.
 
 ### Canonical term table
 
-| Concept                    | Canonical term                      | User web / docs label              | Admin console label  | Avoid / notes                                                              |
-| -------------------------- | ----------------------------------- | ---------------------------------- | -------------------- | -------------------------------------------------------------------------- |
-| Canonical library identity | Library                             | Library                            | Library              | Repo/repository only for Git source context                                |
-| Versioned docs snapshot    | Library version / Snapshot          | Version                            | Snapshot             | Build/release copy                                                         |
-| Indexed origin             | Source                              | Source                             | Source               | Feed/crawler                                                               |
-| Dependency context         | Composition                         | Composition                        | Composition          | Install plan/solve                                                         |
-| Cited guidance             | Recipe                              | Recipe                             | Recipe               | Script/codemod runner                                                      |
-| Upgrade guidance           | Upgrade guide                       | Upgrade guide                      | Upgrade guide        | Migration script/apply plan                                                |
-| Deterministic preview      | Plan preview                        | Plan preview                       | Plan preview         | Plan file/patch                                                            |
-| Persisted output           | Plan file                           | Plan file                          | Plan file            | Patch/codemod                                                              |
-| Source evidence            | Citation                            | Citation                           | Citation             | Reference (use citation)                                                   |
-| Compatibility result       | Verdict                             | Verdict                            | Verdict              | Status (reserve for jobs)                                                  |
-| Breaking change            | Breaking change                     | Breaking change                    | Breaking change      | Major bump/guess                                                           |
-| Workspace context          | Workspace                           | Workspace                          | Workspace            | Project folder (unless folder path)                                        |
+| Concept                    | Canonical term                      | User web / docs label              | Admin console label  | Avoid / notes                                                                                |
+| -------------------------- | ----------------------------------- | ---------------------------------- | -------------------- | -------------------------------------------------------------------------------------------- |
+| Canonical library identity | Library                             | Library                            | Library              | Repo/repository only for Git source context                                                  |
+| Versioned docs snapshot    | Library version / Snapshot          | Version                            | Snapshot             | Build/release copy                                                                           |
+| Indexed origin             | Source                              | Source                             | Source               | Feed/crawler                                                                                 |
+| Dependency context         | Composition                         | Composition                        | Composition          | Install plan/solve                                                                           |
+| Cited guidance             | Recipe                              | Recipe                             | Recipe               | Script/codemod runner                                                                        |
+| Upgrade guidance           | Upgrade guide                       | Upgrade guide                      | Upgrade guide        | Migration script/apply plan                                                                  |
+| Deterministic preview      | Plan preview                        | Plan preview                       | Plan preview         | Plan file/patch                                                                              |
+| Persisted output           | Plan file                           | Plan file                          | Plan file            | Patch/codemod                                                                                |
+| Source evidence            | Citation                            | Citation                           | Citation             | Reference (use citation)                                                                     |
+| Compatibility result       | Verdict                             | Verdict                            | Verdict              | Status (reserve for jobs)                                                                    |
+| Breaking change            | Breaking change                     | Breaking change                    | Breaking change      | Major bump/guess                                                                             |
+| Workspace context          | Workspace                           | Workspace                          | Workspace            | Project folder (unless folder path)                                                          |
 | Credential                 | Credential                          | Credential                         | Credential           | API token, MCP credential, and MCP OAuth grant are kinds; avoid Key/Token as canonical terms |
-| MCP OAuth grant            | Connected app                       | Connected app                      | OAuth grant          | Client secret or static token; tokens are opaque credentials, never shown in logs |
-| MCP OAuth consent          | Authorize access                    | Authorize access                   | OAuth login          | SSO/OIDC login; MCP OAuth only authorizes an existing Vessel session       |
-| Tool exposure setting      | Tool allowlist / Experimental tools | Enabled tools / Experimental tools | Tool exposure policy | Client-side feature flag                                                   |
-| Ingestion work             | Job                                 | Job                                | Ingestion job        | Task (reserve Task for v1.1 Tasklist)                                      |
-| Queue control              | Drain                               | Drain (admin)                      | Drain                | Flush                                                                      |
-| Operator action record     | Audit event                         | Audit event                        | Audit event          | Log line                                                                   |
-| Diagnostic information     | Diagnostics                         | Diagnostics                        | Diagnostics          | Debug dump                                                                 |
-| Alias override             | Alias override                      | Alias                              | Alias override       | Redirect (use redirect only for HTTP)                                      |
-| Vessel documentation       | Vessel docs                         | Docs                               | Docs                 | Docs7                                                                      |
+| MCP OAuth grant            | Connected app                       | Connected app                      | OAuth grant          | Client secret or static token; tokens are opaque credentials, never shown in logs            |
+| MCP OAuth consent          | Authorize access                    | Authorize access                   | OAuth login          | SSO/OIDC login; MCP OAuth only authorizes an existing Vessel session                         |
+| Tool exposure setting      | Tool allowlist / Experimental tools | Enabled tools / Experimental tools | Tool exposure policy | Client-side feature flag                                                                     |
+| Ingestion work             | Job                                 | Job                                | Ingestion job        | Task (reserve Task for v1.1 Tasklist)                                                        |
+| Queue control              | Drain                               | Drain (admin)                      | Drain                | Flush                                                                                        |
+| Operator action record     | Audit event                         | Audit event                        | Audit event          | Log line                                                                                     |
+| Diagnostic information     | Diagnostics                         | Diagnostics                        | Diagnostics          | Debug dump                                                                                   |
+| Alias override             | Alias override                      | Alias                              | Alias override       | Redirect (use redirect only for HTTP)                                                        |
+| Vessel documentation       | Vessel docs                         | Docs                               | Docs                 | Docs7                                                                                        |
 
 ## SEO and GEO rules
 

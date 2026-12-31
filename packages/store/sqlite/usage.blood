@@ -1,0 +1,28 @@
+namespace store
+
+pub fn sq_writable(cfg: SqliteConfig) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_writer(cfg)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    for sql in readiness_queries() { let _ = sq_query(mut db, sql, [])? }
+    sq_exec(mut db, "UPDATE tenant_settings SET updated_at = updated_at WHERE 1 = 0")?
+    sq_exec(mut db, "ROLLBACK")?
+    true
+}
+
+pub fn sq_usage(cfg: SqliteConfig, scope: core.TenantScope) -> Vec<UsageTotal> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rows = sq_query(mut db, USAGE_QUERY, [vt(scope.key())])?
+    [UsageTotal { name: cell_str(rows, i, 0), calls: cell_i64(rows, i, 1).to_u64(), credits: cell_i64(rows, i, 2).to_u64() } for i in 0..rows.len()]
+}
+
+pub fn sq_record_usage(cfg: SqliteConfig, scope: core.TenantScope, tool: str, credits: u64, at: u64) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    let params = scope_params(scope)
+    params.push(vt(tool))
+    params.push(vu(credits))
+    params.push(vu(at))
+    let _ = sq_run(mut db, USAGE_INSERT, params)?
+}

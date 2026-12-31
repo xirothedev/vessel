@@ -1,0 +1,269 @@
+namespace vessel_api
+
+pub fn jq(s: str) -> str {
+    let out = std.text.with_capacity(s.len() + 8)
+    out.push("\"")
+    for c in s.chars() {
+        if c == 34u32 { out.push("\\\"") }
+        else if c == 92u32 { out.push("\\\\") }
+        else if c == 10u32 { out.push("\\n") }
+        else if c == 13u32 { out.push("\\r") }
+        else if c == 9u32 { out.push("\\t") }
+        else if c < 32u32 {
+            out.push("\\u00")
+            let hex = "0123456789abcdef"
+            let hi: u64 = ((c.to_u64() >> 4u64) & 15u64)
+            let lo: u64 = c.to_u64() & 15u64
+            out.push(hex[hi..hi + 1u64].clone())
+            out.push(hex[lo..lo + 1u64].clone())
+        } else {
+            out.push_char(c)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+pub fn jq_opt(v: Option<str>) -> str {
+    match v {
+        .Some(s) => jq(s),
+        .None => "null",
+    }
+}
+
+pub fn jstr_array(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(jq(items[i].clone()))
+    }
+    out.push("]")
+    out
+}
+
+pub fn jopt_str_array(items: Option<Vec<str>>) -> str {
+    match items {
+        .Some(v) => jstr_array(v),
+        .None => "null",
+    }
+}
+
+pub fn jbool(b: bool) -> str { if b { "true" } else { "false" } }
+
+pub fn join_scopes(items: Vec<str>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(" ") }
+        out.push(items[i].clone())
+    }
+    out
+}
+
+pub fn split_scopes(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(" ") {
+        let p = part.trim()
+        if p.len() > 0u64 { out.push(p.clone()) }
+    }
+    out
+}
+
+pub fn now_sec() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns.to_u64() / 1_000_000_000u64
+}
+
+pub fn iso_from_sec(sec: u64) -> str {
+    let ns: i64 = (sec * 1_000_000_000u64).to_i64()
+    std.time.format_rfc3339(std.time.Timestamp { ns })
+}
+
+pub fn iso_opt(sec: Option<u64>) -> str {
+    match sec {
+        .Some(v) => jq(iso_from_sec(v)),
+        .None => "null",
+    }
+}
+
+pub fn jstr_opt(v: Option<str>) -> str { jq_opt(v) }
+
+pub fn json_response(status: u16, body: str) -> http.Response {
+    http.Response.text(status, body.clone()).with_content_type("application/json; charset=utf-8")
+}
+
+pub fn json_no_store(status: u16, body: str) -> http.Response {
+    json_response(status, body)
+        .with_header("Cache-Control", "no-store")
+        .with_header("Pragma", "no-cache")
+        .with_header("Referrer-Policy", "no-referrer")
+}
+
+pub fn json_ok(status: u16, body: str) -> http.Response {
+    json_response(status, body).with_header("Referrer-Policy", "no-referrer")
+}
+
+pub fn status_for_code(code: str) -> u16 {
+    if code == "unauthorized" || code == "invalid_token" { return 401u16 }
+    if code == "forbidden" || code == "workspace_path_denied" || code == "tool_disabled" || code == "insufficient_scope" || code == "registration_disabled" || code == "access_denied" { return 403u16 }
+    if code == "not_found" || code == "version_not_found" || code == "source_not_indexed" || code == "source_not_searchable" { return 404u16 }
+    if code == "conflict" || code == "ambiguous_library" { return 409u16 }
+    if code == "payload_too_large" { return 413u16 }
+    if code == "rate_limited" { return 429u16 }
+    if code == "preparing" || code == "code_search_unavailable" || code == "temporarily_unavailable" { return 503u16 }
+    if code == "internal" || code == "server_error" { return 500u16 }
+    400u16
+}
+
+pub fn actionable_for(code: str) -> str {
+    if code == "unauthorized" || code == "invalid_token" { return "Authenticate with a valid session or bearer credential." }
+    if code == "insufficient_scope" { return "Reauthorize with the required scope." }
+    if code == "forbidden" { return "Require an authorized admin/session principal." }
+    if code == "invalid_scope" { return "Request only supported scopes and include mcp:read for mcp:code." }
+    if code == "invalid_target" { return "Use the configured canonical /mcp resource." }
+    if code == "invalid_grant" { return "Restart authorization with a fresh code or refresh token." }
+    if code == "invalid_redirect_uri" { return "Use an exactly registered redirect URI." }
+    if code == "rate_limited" { return "Retry after the indicated delay." }
+    if code == "payload_too_large" { return "Send a smaller request body." }
+    if code == "not_found" || code == "version_not_found" || code == "source_not_indexed" { return "Check the identifier or index the source first." }
+    if code == "workspace_path_denied" { return "Omit workspace paths in hosted mode or use an allowed root." }
+    if code == "invalid_manifest" { return "Send bounded inline manifests/lockfiles with supported ecosystems." }
+    if code == "invalid_id" { return "Use a canonical library identifier." }
+    "Correct the request and retry."
+}
+
+pub fn api_error(status: u16, code: str, message: str, request_id: str) -> http.Response {
+    let actionable = actionable_for(code)
+    let body = "{\"requestId\":${jq(request_id)},\"error\":{\"code\":${jq(code)},\"message\":${jq(message)},\"actionable\":${jq(actionable)}}}"
+    json_response(status, body).with_header("Referrer-Policy", "no-referrer")
+}
+
+pub fn err_resp(status: u16, code: str, message: str, request_id: str) -> http.Response {
+    api_error(status, code, message, request_id)
+}
+
+pub fn err_code(code: str, message: str, request_id: str) -> http.Response {
+    api_error(status_for_code(code), code, message, request_id)
+}
+
+pub fn oauth_error(status: u16, code: str, desc: str) -> http.Response {
+    json_no_store(status, "{\"error\":${jq(code)},\"error_description\":${jq(desc)}}")
+}
+
+pub fn request_id_of(req: http.Request) -> str needs { CryptoSeam } {
+    match req.header("x-request-id") {
+        .Some(v) => {
+            let clean = v.trim()
+            if clean.len() > 0u64 && clean.len() <= 80u64 {
+                let ok = true
+                for c in clean.chars() {
+                    if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { ok = false }
+                }
+                if ok { return clean.clone() }
+            }
+            random_token("req_") ?? "req_local"
+        },
+        .None => random_token("req_") ?? "req_local",
+    }
+}
+
+pub fn request_id(req: http.Request) -> str needs { CryptoSeam } {
+    request_id_of(req)
+}
+
+pub fn is_json_content(req: http.Request) -> bool {
+    if req.body_bytes().len() == 0u64 { return true }
+    match req.header("content-type") {
+        .Some(v) => v.lower().split(";")[0].trim() == "application/json",
+        .None => false,
+    }
+}
+
+pub fn is_form_content(req: http.Request) -> bool {
+    match req.header("content-type") {
+        .Some(v) => v.lower().split(";")[0].trim() == "application/x-www-form-urlencoded",
+        .None => false,
+    }
+}
+
+pub fn body_text(req: http.Request) -> Option<str> {
+    let bytes = req.body_bytes()
+    if bytes.len() == 0u64 { return Option.Some("") }
+    let s = std.bytes.to_str(bytes) ?? return Option.None
+    Option.Some(s)
+}
+
+pub fn decode_doc(text: str) -> Option<std.json.Doc> {
+    let d = std.json.Doc.parse(text) ?? return Option.None
+    Option.Some(d)
+}
+
+pub fn root_field(body: str, key: str) -> Option<str> {
+    let d = decode_doc(body) ?? return .None
+    let node = d.root().get(key) ?? return .None
+    if node.is_null() { return .None }
+    node.as_str()
+}
+
+pub fn doc_str(body: str, key: str) -> Option<str> { root_field(body, key) }
+
+pub fn doc_bool(body: str, key: str) -> Option<bool> {
+    let d = decode_doc(body) ?? return .None
+    let node = d.root().get(key) ?? return .None
+    node.as_bool()
+}
+
+pub fn doc_u64(body: str, key: str) -> Option<u64> {
+    let d = decode_doc(body) ?? return .None
+    let node = d.root().get(key) ?? return .None
+    node.as_u64()
+}
+
+pub fn doc_i64(body: str, key: str) -> Option<i64> {
+    let d = decode_doc(body) ?? return .None
+    let node = d.root().get(key) ?? return .None
+    node.as_i64()
+}
+
+pub fn doc_strs(body: str, key: str) -> Option<Vec<str>> {
+    let d = decode_doc(body) ?? return .None
+    let node = d.root().get(key) ?? return .None
+    if node.is_null() { return Option.Some([]) }
+    if !node.is_array() { return .None }
+    let out: Vec<str> = []
+    for i in 0..node.len() {
+        let e = node.at(i) ?? return .None
+        if !e.is_str() { return .None }
+        out.push(e.as_str() ?? "")
+    }
+    Option.Some(out)
+}
+
+pub fn doc_raw(body: str, key: str) -> str {
+    let d = decode_doc(body) ?? return "null"
+    let node = d.root().get(key) ?? return "null"
+    node.encode()
+}
+
+pub fn query_pairs(req: http.Request) -> Vec<(str, str)> {
+    let q = req.query()
+    if q.len() == 0u64 { return [] }
+    let s = std.bytes.to_str(q) ?? return []
+    http.Form.parse(s)
+}
+
+pub fn query_get(pairs: Vec<(str, str)>, key: str) -> Option<str> {
+    http.Form.get_cloned(pairs, key)
+}
+
+pub fn query_has(pairs: Vec<(str, str)>, key: str) -> bool {
+    for (k, _) in pairs {
+        if k == key { return true }
+    }
+    false
+}
+
+pub fn decode_path_param(req: http.Request, idx: u64) -> Option<str> {
+    let raw = req.param(idx) ?? return .None
+    let out = ""
+    std.url.decode_component(raw, mut out) ?? return Option.None
+    Option.Some(out)
+}

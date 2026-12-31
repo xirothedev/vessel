@@ -1,0 +1,153 @@
+namespace vessel_api
+
+fn session_hash_req(req: http.Request) -> Option<str> needs { CryptoSeam } {
+    let raw = session_from_cookie(req) ?? return .None
+    let h = sha256_hex(raw) ?? return .None
+    Option.Some(h)
+}
+
+fn consent_denied_redirect(cfg: ApiConfig, row: store.ConsentRequestRow) -> str {
+    let params: Vec<(str, str)> = [("error", "access_denied"), ("error_description", "The resource owner denied the request"), ("iss", cfg.issuer.clone())]
+    match row.state.clone() { .Some(st) => params.push(("state", st.clone())), .None => () }
+    append_query(row.redirect_uri, params)
+}
+
+fn approved_redirect(cfg: ApiConfig, row: store.ConsentRequestRow, code: str) -> str {
+    let params: Vec<(str, str)> = [("code", code.clone()), ("iss", cfg.issuer.clone())]
+    match row.state.clone() { .Some(st) => params.push(("state", st.clone())), .None => () }
+    append_query(row.redirect_uri, params)
+}
+
+fn consent_inspect_json(cfg: ApiConfig, row: store.ConsentRequestRow, request_id: str) -> str needs { store.Store } {
+    let policy = load_policy(scope_from_key(row.scope_key) ?? core.TenantScope.LocalOwner, cfg.dcr_enabled)
+    let effective_tc = parse_tool_config_json(row.effective_tool_config_json)
+    let eff_tools = effective_tools(effective_tc, policy)
+    let requested = match row.requested_tool_config_json {
+        .Some(raw) => tool_config_to_json(parse_tool_config_json(raw)),
+        .None => "null",
+    }
+    let scopes = split_scopes(row.scopes)
+    let tenant_json = jq_opt(row.tenant_id)
+    let tenant_name = row.tenant_id.clone().unwrap_or("local")
+    "{\"request_id\":${jq(request_id)},\"client_id\":${jq(row.client_id)},\"client_name\":${jq(row.client_name)},\"redirect_uri\":${jq(row.redirect_uri)},\"redirect_origin\":${jq(redirect_origin(row.redirect_uri))},\"response_type\":${jq(row.response_type)},\"scopes\":${jstr_array(scopes)},\"requested_scopes\":${jstr_array(scopes)},\"mode\":${jq(row.mode)},\"requested_tool_config\":$requested,\"effective_tool_config\":${tool_config_to_json(effective_tc)},\"effective_tools\":${jstr_array(eff_tools)},\"tenant_id\":$tenant_json,\"tenant_name\":${jq(tenant_name)},\"read_only\":true,\"expires_at\":${jq(iso_from_sec(row.expires_at))}}"
+}
+
+fn consent_row_bound(cfg: ApiConfig, row: store.ConsentRequestRow, p: Principal, session_hash: str) -> bool needs { CryptoSeam } {
+    if row.visibility != "private" || row.scope_key != p.scope.key() { return false }
+    if row.tenant_id != p.tenant_id { return false }
+    if !ct_equal_str(row.principal_subject, p.subject) { return false }
+    if !ct_equal_str(row.session_hash, session_hash) { return false }
+    if row.resource != cfg.resource { return false }
+    true
+}
+
+pub fn handle_consent_inspect(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let p = principal_from_session(cfg, req) ?? return err_code("unauthorized", "authentication required", rid)
+    let pairs = query_pairs(req)
+    if pairs_duplicate(pairs) { return err_code("invalid_request", "duplicate query parameters are not accepted", rid) }
+    let request_id_raw = query_get(pairs, "request_id") ?? return err_code("invalid_request", "request_id is required", rid)
+    let hash = sha256_hex(request_id_raw) ?? return err_code("internal", "hashing unavailable", rid)
+    let row = match store.Store.get_consent_request(p.scope, hash) ?? return err_code("internal", "store unavailable", rid) {
+        .Some(r) => r,
+        .None => return err_code("not_found", "consent request not found", rid),
+    }
+    if !ct_equal_str(hash, row.request_hash) { return err_code("not_found", "consent request not found", rid) }
+    let sh = session_hash_req(req) ?? return err_code("unauthorized", "authentication required", rid)
+    if !consent_row_bound(cfg, row, p, sh) { return err_code("not_found", "consent request not found", rid) }
+    let now = now_sec()
+    if row.consumed_at.is_some() || row.decision != "pending" || row.expires_at <= now {
+        return err_code("invalid_request", "consent request is expired or already used", rid)
+    }
+    json_no_store(200u16, consent_inspect_json(cfg, row, request_id_raw))
+}
+
+pub fn handle_consent_decision(cfg: ApiConfig, req: http.Request, forced: str, rid: str) -> http.Response needs { store.Store, CryptoSeam, CimdFetcher, std.sys.Clock } {
+    let p = principal_from_session(cfg, req) ?? return err_code("unauthorized", "authentication required", rid)
+    if !is_json_content(req) { return err_code("invalid_request", "JSON content-type required", rid) }
+    let body = body_text(req) ?? return err_code("invalid_request", "invalid request body", rid)
+    let d = decode_doc(body.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
+    let root = d.root()
+    if !root.is_object() || node_duplicate_keys(root) { return err_code("invalid_request", "body must be a JSON object without duplicate keys", rid) }
+    let request_id_raw = doc_str(body, "request_id") ?? return err_code("invalid_request", "request_id is required", rid)
+    let action = if forced.is_empty() { doc_str(body, "action") ?? "" } else { forced.clone() }
+    if action != "approve" && action != "deny" { return err_code("invalid_request", "action must be approve or deny", rid) }
+    let body_token = doc_str(body, "csrf_token")
+    if !validate_csrf(req, p, body_token) { return err_code("forbidden", "invalid csrf token", rid) }
+    let hash = sha256_hex(request_id_raw) ?? return err_code("internal", "hashing unavailable", rid)
+    let row = match store.Store.get_consent_request(p.scope, hash) ?? return err_code("internal", "store unavailable", rid) {
+        .Some(r) => r,
+        .None => return err_code("not_found", "consent request not found", rid),
+    }
+    if !ct_equal_str(hash, row.request_hash) { return err_code("not_found", "consent request not found", rid) }
+    let sh = session_hash_req(req) ?? return err_code("unauthorized", "authentication required", rid)
+    if !consent_row_bound(cfg, row, p, sh) { return err_code("not_found", "consent request not found", rid) }
+    let now = now_sec()
+    if row.consumed_at.is_some() || row.decision != "pending" || row.expires_at <= now {
+        return err_code("invalid_request", "consent request is expired or already used", rid)
+    }
+    if action == "deny" {
+        let outcome = store.Store.decide_consent(p.scope, hash, sh, "deny", now, Option.None) ?? return err_code("internal", "store unavailable", rid)
+        match outcome {
+            store.ConsentOutcome.Denied => (),
+            store.ConsentOutcome.NotFound => return err_code("not_found", "consent request not found", rid),
+            store.ConsentOutcome.ExpiredOrConsumed => return err_code("invalid_request", "consent request is expired or already used", rid),
+            store.ConsentOutcome.Approved { .. } => return err_code("internal", "unexpected consent outcome", rid),
+        }
+        let loc = consent_denied_redirect(cfg, row)
+        let resp = "{\"decision\":\"denied\",\"redirect_url\":${jq(loc)},\"request_id\":${jq(request_id_raw)}}"
+        return json_no_store(200u16, resp)
+    }
+    let client = resolve_oauth_client(row.client_id, cfg) ?? return err_code("invalid_client", "client is no longer available", rid)
+    if !client.redirect_uris.contains(row.redirect_uri.clone()) { return err_code("invalid_redirect_uri", "redirect_uri is no longer registered", rid) }
+    if !client.grant_types.contains("authorization_code") || !client.response_types.contains("code") { return err_code("unauthorized_client", "client lacks authorization_code/code response", rid) }
+    let policy = load_policy(p.scope, cfg.dcr_enabled)
+    if !policy.oauth_enabled { return err_code("forbidden", "OAuth is disabled by tenant policy", rid) }
+    let req_scopes = split_scopes(row.scopes)
+    let new_scopes = if body_has_key(body, "scopes") {
+        match doc_strs(body, "scopes") { .Some(v) => v, .None => return err_code("invalid_scope", "scopes must be an array of strings", rid) }
+    } else { req_scopes.clone() }
+    if !scopes_valid(new_scopes) || !scopes_allowed(new_scopes, policy) { return err_code("invalid_scope", "requested scopes are not allowed", rid) }
+    if !new_scopes.contains("mcp:read") { return err_code("invalid_scope", "mcp:read is required", rid) }
+    for s in new_scopes.clone() { if !req_scopes.contains(s.clone()) { return err_code("insufficient_scope", "scopes cannot be widened beyond the consent request", rid) } }
+    let req_mode = row.mode.clone()
+    let new_mode = doc_str(body, "mode") ?? req_mode.clone()
+    if new_mode != "direct" && new_mode != "code" { return err_code("invalid_scope", "mode must be direct or code", rid) }
+    if new_mode != req_mode && !(new_mode == "direct" && req_mode == "code") { return err_code("insufficient_scope", "mode cannot be widened beyond the consent request", rid) }
+    if new_mode == "code" && (!new_scopes.contains("mcp:code") || !policy.code_mode_enabled) { return err_code("invalid_scope", "code mode is not allowed for this consent", rid) }
+    if !policy.allowed_modes.contains(new_mode.clone()) { return err_code("invalid_scope", "mode is disabled by tenant policy", rid) }
+    let granted_scopes = new_scopes.clone()
+    if new_mode != "code" { granted_scopes = without_scope(granted_scopes, "mcp:code") }
+    if !granted_scopes.contains("mcp:read") { return err_code("invalid_scope", "mcp:read is required", rid) }
+    let existing_tc = parse_tool_config_json(row.effective_tool_config_json)
+    let tc_provided = body_has_key(body, "tool_config") || body_has_key(body, "toolConfig")
+    let chosen_tc = if tc_provided {
+        let raw_a = doc_raw(body, "tool_config")
+        let raw = if raw_a != "null" { raw_a } else { doc_raw(body, "toolConfig") }
+        match parse_tool_config_body("{\"toolConfig\":${raw}}") {
+            .Some(v) => v,
+            .None => return err_code("invalid_request", "tool_config is malformed or exceeds known fields", rid),
+        }
+    } else { existing_tc.clone() }
+    if !validate_tool_config(chosen_tc, policy) { return err_code("invalid_request", "tool_config exceeds tenant policy", rid) }
+    if !tool_config_narrowed("mcp_oauth_grant", existing_tc, chosen_tc) { return err_code("insufficient_scope", "tool configuration cannot be widened beyond the consent request", rid) }
+    let eff_tc = tool_policy(chosen_tc, policy)
+    let raw_code = random_token("vsoc_") ?? return err_code("internal", "secure randomness unavailable", rid)
+    let code_hash = sha256_hex(raw_code) ?? return err_code("internal", "hashing unavailable", rid)
+    let code_input = store.AuthCodeInput {
+        code_hash, client_id: row.client_id.clone(), redirect_uri: row.redirect_uri.clone(), code_challenge: row.code_challenge.clone(),
+        code_challenge_method: row.code_challenge_method.clone(), resource: row.resource.clone(), scopes: join_scopes(granted_scopes), mode: new_mode,
+        tool_config_json: tool_config_to_json(eff_tc), principal_subject: row.principal_subject.clone(), grant_id: Option.None,
+        credential_id: Option.None, session_hash: row.session_hash.clone(), created_at: now, expires_at: now + 60u64,
+    }
+    let outcome = store.Store.decide_consent(p.scope.clone(), hash, sh, "approve", now, Option.Some(code_input)) ?? return err_code("internal", "store unavailable", rid)
+    match outcome {
+        store.ConsentOutcome.Approved { code: _code } => {
+            let loc = approved_redirect(cfg, row, raw_code)
+            let resp = "{\"decision\":\"approved\",\"redirect_url\":${jq(loc)},\"request_id\":${jq(request_id_raw)}}"
+            return json_no_store(200u16, resp)
+        },
+        store.ConsentOutcome.Denied => return err_code("internal", "unexpected consent outcome", rid),
+        store.ConsentOutcome.NotFound => return err_code("not_found", "consent request not found", rid),
+        store.ConsentOutcome.ExpiredOrConsumed => return err_code("invalid_request", "consent request is expired or already used", rid),
+    }
+}

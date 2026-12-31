@@ -1,0 +1,82 @@
+namespace vessel_api
+
+pub fn job_row_json(row: store.JobRow) -> str {
+    let status = if row.state == "succeeded" { "done" } else if row.state == "done" || row.state == "failed" || row.state == "cancelled" || row.state == "queued" || row.state == "running" { row.state.clone() } else { "running" }
+    let lib = match row.library_id { .Some(id) => jq("$id"), .None => "null" }
+    let err = if row.error.is_some() { jq("job failed; consult operator diagnostics") } else { "null" }
+    "{\"id\":\"${row.id}\",\"kind\":${jq(row.kind)},\"status\":${jq(status)},\"libraryId\":$lib,\"attempts\":${row.attempt},\"maxAttempts\":${row.attempt_budget},\"error\":$err}"
+}
+
+pub fn handle_jobs_list(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth_opt = resolve_rest_auth(req, cfg)
+    let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
+    let jobs = store.Store.list_jobs(auth.scope) ?? return err_code("internal", "store unavailable", rid)
+    let pairs = query_pairs(req)
+    let status_filter = query_get(pairs, "status")
+    let out = "["
+    let first = true
+    for i in 0..jobs.len() {
+        let j = jobs[i].clone()
+        let text = job_row_json(j)
+        if status_filter is .Some(sf) {
+            let mapped = if j.state == "succeeded" { "done" } else { j.state.clone() }
+            if mapped != sf { continue }
+        }
+        if !first { out.push(",") } else { first = false }
+        out.push(text)
+    }
+    out.push("]")
+    let body = "{\"requestId\":${jq(rid)},\"jobs\":$out}"
+    json_ok(200u16, body)
+}
+
+pub fn handle_jobs_create(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth_opt = resolve_rest_auth(req, cfg)
+    let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(auth, "api:write") { return err_code("insufficient_scope", "api:write scope required", rid) }
+    if !is_json_content(req) { return err_code("invalid_request", "application/json content-type required", rid) }
+    let text = body_text(req) ?? return err_code("invalid_request", "invalid body", rid)
+    if !validate_csrf(req, auth, Option.None) { return err_code("forbidden", "csrf token required", rid) }
+    let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
+    if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
+    let kind = doc_str(text, "kind") ?? return err_code("invalid_request", "kind is required", rid)
+    if kind.trim().len() == 0u64 || kind.len() > 64u64 { return err_code("invalid_request", "kind must be 1..64 chars", rid) }
+    let source_kind = doc_str(text, "sourceKind") ?? ""
+    let locator = doc_str(text, "locator") ?? ""
+    let profile = doc_str(text, "crawlProfile") ?? "default"
+    let library_id_field = doc_str(text, "libraryId")
+    let library_id: Option<i64> = Option.None
+    match library_id_field.clone() {
+        .Some(cid) => {
+            let lib_opt: Option<store.LibraryRow> = store.Store.find_library(auth.scope, cid) ?? Option.None
+            match lib_opt { .Some(l) => { library_id = Option.Some(l.id) }, .None => return err_code("not_found", "libraryId not found", rid) }
+        },
+        .None => (),
+    }
+    let meta_raw = doc_raw(text, "metadata")
+    let payload_json = if meta_raw == "null" { "{}" } else { meta_raw }
+    let coalescing = "api:${kind}:${source_kind}:${locator}:${profile}".clone()
+    let input = store.JobInput {
+        coalescing_key: coalescing, kind: kind.clone(), priority: 0i64, attempt_budget: 3u64,
+        library_id, requested_by: auth.subject.clone(), source_kind, source_locator: locator,
+        profile, version: doc_str(text, "version") ?? "", payload_json, retry_of: Option.None,
+    }
+    let enq: store.Enqueued = store.Store.enqueue_job(auth.scope, input) ?? return err_code("conflict", "job could not be enqueued", rid)
+    let job_id = match enq { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id }
+    let row_opt: Option<store.JobRow> = store.Store.get_job(auth.scope, job_id) ?? Option.None
+    let row = match row_opt { .Some(r) => r, .None => return err_code("internal", "job not found after enqueue", rid) }
+    json_ok(201u16, job_row_json(row))
+}
+
+pub fn handle_job_get(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth_opt = resolve_rest_auth(req, cfg)
+    let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
+    let raw = decode_path_param(req, 0u64) ?? return err_code("invalid_request", "invalid job id", rid)
+    let id = parse_u64_text(raw.trim()) ?? return err_code("invalid_request", "invalid job id", rid)
+    if id == 0u64 || id > 9223372036854775807u64 { return err_code("invalid_request", "invalid job id", rid) }
+    let row_opt: Option<store.JobRow> = store.Store.get_job(auth.scope, id.to_i64()) ?? return err_code("internal", "store unavailable", rid)
+    let row = match row_opt { .Some(v) => v, .None => return err_code("not_found", "job not found", rid) }
+    json_ok(200u16, job_row_json(row))
+}

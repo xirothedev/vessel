@@ -12,8 +12,8 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Protected resource metadata**: RFC 9728 discovery document for the `/mcp` resource naming its authorization server, scopes, and bearer method.
 - **Authorization server metadata**: RFC 8414 discovery document for the built-in MCP OAuth authorization server naming its endpoints, PKCE/grant support, and client registration capabilities.
 - **Consent request**: Short-lived single-use OAuth authorization request bound to a signed-in session, client, redirect URI, PKCE challenge, resource, and scopes until approved or denied.
-- **Token family**: Access and rotating refresh tokens tied to one grant; refresh-token reuse revokes the whole family.
+- **Token family**: Access and rotating refresh tokens tied to one grant; refresh-token reuse revokes the whole family. A grant stays connected until separately revoked.
 - **Tool exposure endpoint**: Account/API/CLI contract for reading and changing per-credential tool allowlist and experimental tool settings within tenant policy caps.
 
-- **Handler contract**: Pure request-to-response mapping in `handlers.blood` that enforces auth/scope/path boundaries and returns versioned `VesselAnswer` or error envelopes.
+- **Handler contract**: Request-to-response mapping that enforces auth/scope/path boundaries and returns versioned `VesselAnswer` or error envelopes.
 - **Workspace path denial**: Hosted composition/preview rejects local workspace paths with `workspace_path_denied`; inline manifests/lockfiles are accepted.

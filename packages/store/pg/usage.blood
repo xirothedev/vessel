@@ -1,0 +1,28 @@
+namespace store
+
+pub fn pg_writable(cfg: PgConfig) -> bool needs { PgHost } fails { StoreError } {
+    let db = pg_begin(cfg, core.TenantScope.LocalOwner, false)?
+    defer pg_close(move db)
+    for sql in readiness_queries() { let _ = pg_query(mut db, sql, [])? }
+    pg_exec(mut db, "UPDATE tenant_settings SET updated_at = updated_at WHERE 1 = 0")?
+    pg_exec(mut db, "ROLLBACK")?
+    true
+}
+
+pub fn pg_usage(cfg: PgConfig, scope: core.TenantScope) -> Vec<UsageTotal> needs { PgHost } fails { StoreError } {
+    let db = pg_open_read(cfg, scope)?
+    defer pg_close(move db)
+    let rows = pg_query(mut db, USAGE_QUERY, [pt(scope.key())])?
+    [UsageTotal { name: pcell_str(rows, i, 0), calls: pcell_i64(rows, i, 1).to_u64(), credits: pcell_i64(rows, i, 2).to_u64() } for i in 0..rows.len()]
+}
+
+pub fn pg_record_usage(cfg: PgConfig, scope: core.TenantScope, tool: str, credits: u64, at: u64) needs { PgHost } fails { StoreError } {
+    let db = pg_open_write(cfg, scope)?
+    defer pg_close(move db)
+    let params = pg_scope_params(scope)
+    params.push(pt(tool))
+    params.push(pu(credits))
+    params.push(pu(at))
+    let _ = pg_run(mut db, USAGE_INSERT, params)?
+    pg_commit(mut db)?
+}

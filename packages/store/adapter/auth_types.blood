@@ -1,0 +1,277 @@
+namespace store
+
+/// A Vessel credential row. The raw secret never exists here: only prefix and SHA-256 hash.
+@derive(Eq)
+pub struct CredentialInput {
+    pub kind: str
+    pub label: str
+    pub prefix: str
+    pub secret_hash: str
+    pub scopes: str
+    pub mode: str
+    pub tool_config_json: str
+    pub created_by: str
+    pub expires_at: Option<str>
+}
+
+@derive(Eq)
+pub struct CredentialRow {
+    pub id: i64
+    pub scope_key: str
+    pub tenant_id: Option<str>
+    pub visibility: str
+    pub kind: str
+    pub label: Option<str>
+    pub prefix: str
+    pub secret_hash: str
+    pub scopes: Option<str>
+    pub mode: Option<str>
+    pub tool_config_json: Option<str>
+    pub created_by: Option<str>
+    pub created_at: str
+    pub last_used_at: Option<str>
+    pub revoked_at: Option<str>
+    pub expires_at: Option<str>
+}
+
+@derive(Eq)
+pub struct SessionInput {
+    pub session_hash: str
+    pub csrf_hash: str
+    pub principal_subject: str
+    pub role: str
+    pub scopes: str
+    pub auth_kind: str
+    pub created_at: u64
+    pub expires_at: u64
+    pub last_seen_at: u64
+}
+
+@derive(Eq)
+pub struct SessionRow {
+    pub id: i64
+    pub scope_key: str
+    pub tenant_id: Option<str>
+    pub visibility: str
+    pub session_hash: str
+    pub csrf_hash: str
+    pub principal_subject: str
+    pub role: str
+    pub scopes: str
+    pub auth_kind: str
+    pub created_at: u64
+    pub expires_at: u64
+    pub last_seen_at: u64
+    pub revoked_at: Option<u64>
+}
+
+@derive(Eq)
+pub struct OAuthClientInput {
+    pub client_id: str
+    pub client_name: str
+    pub redirect_uris_json: str
+    pub grant_types: str
+    pub response_types: str
+    pub token_endpoint_auth_method: str
+    pub registration_kind: str
+    pub created_at: u64
+    pub expires_at: Option<u64>
+}
+
+@derive(Eq)
+pub struct OAuthClientRow {
+    pub id: i64
+    pub client_id: str
+    pub client_name: str
+    pub redirect_uris_json: str
+    pub grant_types: str
+    pub response_types: str
+    pub token_endpoint_auth_method: str
+    pub registration_kind: str
+    pub created_at: u64
+    pub expires_at: Option<u64>
+}
+
+@derive(Eq)
+pub struct CimdCacheRow {
+    pub client_id: str
+    pub document_json: str
+    pub fetched_at: u64
+    pub expires_at: u64
+    pub etag: Option<str>
+    pub last_modified: Option<str>
+}
+
+@derive(Eq)
+pub struct OAuthGrantInput {
+    pub client_id: str
+    pub principal_subject: str
+    pub resource: str
+    pub scopes: str
+    pub mode: str
+    pub tool_config_json: str
+    pub credential_id: Option<i64>
+    pub created_at: u64
+}
+
+@derive(Eq)
+pub struct OAuthGrantRow {
+    pub id: i64
+    pub scope_key: str
+    pub tenant_id: Option<str>
+    pub visibility: str
+    pub client_id: str
+    pub principal_subject: str
+    pub resource: str
+    pub scopes: str
+    pub mode: str
+    pub tool_config_json: str
+    pub credential_id: Option<i64>
+    pub created_at: u64
+    pub revoked_at: Option<u64>
+}
+
+@derive(Eq)
+pub struct ConsentRequestInput {
+    pub request_hash: str
+    pub client_id: str
+    pub client_name: str
+    pub redirect_uri: str
+    pub response_type: str
+    pub state: Option<str>
+    pub code_challenge: str
+    pub code_challenge_method: str
+    pub resource: str
+    pub scopes: str
+    pub mode: str
+    pub requested_tool_config_json: Option<str>
+    pub effective_tool_config_json: str
+    pub session_hash: str
+    pub principal_subject: str
+    pub created_at: u64
+    pub expires_at: u64
+}
+
+@derive(Eq)
+pub struct ConsentRequestRow {
+    pub id: i64
+    pub scope_key: str
+    pub tenant_id: Option<str>
+    pub visibility: str
+    pub request_hash: str
+    pub client_id: str
+    pub client_name: str
+    pub redirect_uri: str
+    pub response_type: str
+    pub state: Option<str>
+    pub code_challenge: str
+    pub code_challenge_method: str
+    pub resource: str
+    pub scopes: str
+    pub mode: str
+    pub requested_tool_config_json: Option<str>
+    pub effective_tool_config_json: str
+    pub session_hash: str
+    pub principal_subject: str
+    pub created_at: u64
+    pub expires_at: u64
+    pub consumed_at: Option<u64>
+    pub decision: str
+}
+
+@derive(Eq)
+pub struct AuthCodeInput {
+    pub code_hash: str
+    pub client_id: str
+    pub redirect_uri: str
+    pub code_challenge: str
+    pub code_challenge_method: str
+    pub resource: str
+    pub scopes: str
+    pub mode: str
+    pub tool_config_json: str
+    pub principal_subject: str
+    pub grant_id: Option<i64>
+    pub credential_id: Option<i64>
+    pub session_hash: str
+    pub created_at: u64
+    pub expires_at: u64
+}
+
+@derive(Eq)
+pub struct AuthCodeRow {
+    pub id: i64
+    pub scope_key: str
+    pub tenant_id: Option<str>
+    pub visibility: str
+    pub code_hash: str
+    pub client_id: str
+    pub redirect_uri: str
+    pub code_challenge: str
+    pub code_challenge_method: str
+    pub resource: str
+    pub scopes: str
+    pub mode: str
+    pub tool_config_json: str
+    pub principal_subject: str
+    pub grant_id: Option<i64>
+    pub credential_id: Option<i64>
+    pub session_hash: str
+    pub created_at: u64
+    pub expires_at: u64
+    pub consumed_at: Option<u64>
+}
+
+@derive(Eq)
+pub struct TokenFamilyInput {
+    pub family_hash: str
+    pub grant_id: i64
+    pub created_at: u64
+}
+
+@derive(Eq)
+pub struct OAuthTokenRecord {
+    pub token_hash: str
+    pub kind: str
+    pub family_hash: str
+    pub grant_id: i64
+    pub credential_id: Option<i64>
+    pub client_id: str
+    pub principal_subject: str
+    pub resource: str
+    pub scopes: str
+    pub mode: str
+    pub tool_config_json: str
+    pub created_at: u64
+    pub expires_at: u64
+}
+
+@derive(Eq)
+pub struct OAuthTokenRow {
+    pub id: i64
+    pub scope_key: str
+    pub tenant_id: Option<str>
+    pub visibility: str
+    pub token_hash: str
+    pub kind: str
+    pub family_hash: str
+    pub grant_id: i64
+    pub credential_id: Option<i64>
+    pub client_id: str
+    pub principal_subject: str
+    pub resource: str
+    pub scopes: str
+    pub mode: str
+    pub tool_config_json: str
+    pub created_at: u64
+    pub expires_at: u64
+    pub used_at: Option<u64>
+    pub revoked_at: Option<u64>
+}
+
+@derive(Eq)
+pub enum RefreshOutcome {
+    Rotated { access: OAuthTokenRow, refresh: OAuthTokenRow }
+    Reused
+    Invalid
+}

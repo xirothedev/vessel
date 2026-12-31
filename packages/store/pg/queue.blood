@@ -1,7 +1,7 @@
 namespace store
 
 priv fn pg_job_columns() -> str {
-    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state, source_kind, source_locator, profile, version, payload_json, retry_of"
+    "id, coalescing_key, kind, state, priority, attempt, attempt_budget, lease_owner, lease_expires_at, error, control_state, source_kind, source_locator, profile, version, payload_json, retry_of, library_id"
 }
 
 priv fn pg_job_at(rs: PgRows, k: u64) -> JobRow {
@@ -10,6 +10,7 @@ priv fn pg_job_at(rs: PgRows, k: u64) -> JobRow {
         .None => 0
     }
     JobRow {
+        library_id: pcell_opt_i64(rs, k, 17),
         id: pcell_i64(rs, k, 0), coalescing_key: pcell_str(rs, k, 1), kind: pcell_str(rs, k, 2), state: pcell_str(rs, k, 3),
         priority: pcell_i64(rs, k, 4), attempt: pcell_i64(rs, k, 5).to_u64(), attempt_budget: pcell_i64(rs, k, 6).to_u64(),
         lease_owner: pcell_opt_str(rs, k, 7), lease_expires_at: if pcell_opt_str(rs, k, 8).is_some() { .Some(lease) } else { .None },
@@ -209,6 +210,26 @@ pub fn pg_record_audit_event(cfg: PgConfig, scope: core.TenantScope, input: Audi
 pub fn pg_list_audit_events(cfg: PgConfig, scope: core.TenantScope, target_kind: str, target_id: str) -> Vec<AuditEventRow> needs { PgHost } fails { StoreError } {
     let c = pg_open_read(cfg, scope)?
     defer pg_close(move c)
-    let rs = pg_query(mut c, "SELECT id, actor, action, target_kind, target_id, reason FROM audit_events WHERE scope_key = ?1 AND target_kind = ?2 AND target_id = ?3 ORDER BY id", [pt(scope.key()), pt(target_kind), pt(target_id)])?
-    [AuditEventRow { id: pcell_i64(rs, k, 0), actor: pcell_str(rs, k, 1), action: pcell_str(rs, k, 2), target_kind: pcell_str(rs, k, 3), target_id: pcell_str(rs, k, 4), reason: pcell_str(rs, k, 5) } for k in 0..rs.len()]
+    let rs = pg_query(mut c, "SELECT id, actor, action, target_kind, target_id, reason, metadata_json, created_at FROM audit_events WHERE scope_key = ?1 AND target_kind = ?2 AND target_id = ?3 ORDER BY id", [pt(scope.key()), pt(target_kind), pt(target_id)])?
+    [AuditEventRow { id: pcell_i64(rs, k, 0), actor: pcell_str(rs, k, 1), action: pcell_str(rs, k, 2), target_kind: pcell_str(rs, k, 3), target_id: pcell_str(rs, k, 4), reason: pcell_str(rs, k, 5), metadata_json: pcell_opt_str(rs, k, 6), created_at: pcell_str(rs, k, 7) } for k in 0..rs.len()]
+}
+
+pub fn pg_list_jobs(cfg: PgConfig, scope: core.TenantScope) -> Vec<JobRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_job_columns()} FROM ingestion_jobs WHERE scope_key = ?1 ORDER BY id DESC", [pt(scope.key())])?
+    [pg_job_at(rs, k) for k in 0..rs.len()]
+}
+
+pub fn pg_list_audit(cfg: PgConfig, scope: core.TenantScope, target_kind: str) -> Vec<AuditEventRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let sql = if target_kind.is_empty() {
+        "SELECT id, actor, action, target_kind, target_id, reason, metadata_json, created_at FROM audit_events WHERE scope_key = ?1 ORDER BY id DESC"
+    } else {
+        "SELECT id, actor, action, target_kind, target_id, reason, metadata_json, created_at FROM audit_events WHERE scope_key = ?1 AND target_kind = ?2 ORDER BY id DESC"
+    }
+    let p: Vec<pg.Param> = if target_kind.is_empty() { [pt(scope.key())] } else { [pt(scope.key()), pt(target_kind)] }
+    let rs = pg_query(mut c, sql, p)?
+    [AuditEventRow { id: pcell_i64(rs, k, 0), actor: pcell_str(rs, k, 1), action: pcell_str(rs, k, 2), target_kind: pcell_str(rs, k, 3), target_id: pcell_str(rs, k, 4), reason: pcell_str(rs, k, 5), metadata_json: pcell_opt_str(rs, k, 6), created_at: pcell_str(rs, k, 7) } for k in 0..rs.len()]
 }

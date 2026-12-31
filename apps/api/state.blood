@@ -1,0 +1,126 @@
+namespace vessel_api
+
+pub enum SearchOutcome {
+    Found { page: search.Page }
+    InvalidCursor
+    StoreError
+}
+
+/// Process-wide runtime state: real metrics registry, package keyed token-bucket rate limiter,
+/// shared search cache, and a server-side cursor signing key. Backed by a shared mutex so
+/// multi-request handlers and worker threads observe one consistent state.
+pub service ApiState {
+    fn config() -> ApiConfig;
+    fn metrics_text() -> str;
+    fn observe_http(method: str, path: str, status: u16, ms: u64);
+    fn cursor_key() -> str;
+    fn allow_request(identity: str, now_ns: u64) -> bool;
+    fn search_retrieve(req: search.RetrieveRequest, now: u64) -> SearchOutcome;
+}
+
+priv struct RuntimeState {
+    limiter: Option<ratelimit.KeyedLimiter<str>>
+    registry: metrics.Registry
+    requests: Option<metrics.CounterVec>
+    duration_ms: Option<metrics.Counter>
+    rejected: Option<metrics.Counter>
+    cache: search.LruCache
+    cursor_secret: str
+}
+
+fn new_keyed_limiter() -> Option<ratelimit.KeyedLimiter<str>> {
+    let lim: Option<ratelimit.KeyedLimiter<str>> = (try ratelimit.KeyedLimiter.new<str>(ratelimit.KeyedConfig {
+            rate: ratelimit.Rate.per_second(60u64),
+            burst: 180u64,
+            max_keys: 4096u64,
+            shards: 0u64,
+        })).ok()
+    lim
+}
+
+priv fn new_runtime_state(cursor_secret: str) -> RuntimeState {
+    let registry: metrics.Registry = metrics.Registry.new()
+    let requests: Option<metrics.CounterVec> = (try registry.counter_vec("vessel_http_requests_total", "Total HTTP requests handled", ["method", "status"])).ok()
+    let duration_ms: Option<metrics.Counter> = (try registry.counter("vessel_http_duration_ms_total", "Total HTTP request handling time in milliseconds")).ok()
+    let rejected: Option<metrics.Counter> = (try registry.counter("vessel_ratelimit_rejected_total", "Total requests rejected by rate limiting")).ok()
+    RuntimeState {
+        limiter: new_keyed_limiter(),
+        registry, requests, duration_ms, rejected,
+        cache: search.LruCache.new(512u64, 4_194_304u64),
+        cursor_secret: cursor_secret.clone(),
+    }
+}
+
+fn new_runtime_shared(secret: str) -> std.sync.Shared<std.sync.Mutex<RuntimeState>> {
+    let initial: RuntimeState = new_runtime_state(secret)
+    std.sync.Shared.new_mutex<RuntimeState>(move initial)
+}
+
+fn release_runtime_state(move st: std.sync.Shared<std.sync.Mutex<RuntimeState>>) {
+    std.sync.Shared.release_mutex_with<RuntimeState>(move st, |move s: RuntimeState| {
+        let RuntimeState { requests, duration_ms, rejected, registry, .. } = move s
+        match move requests { .Some(v) => v.close(), .None => () }
+        match move duration_ms { .Some(v) => v.close(), .None => () }
+        match move rejected { .Some(v) => v.close(), .None => () }
+        registry.close()
+    })
+}
+
+fn runtime_secret_or_empty() -> str needs { CryptoSeam } {
+    random_token("vsk_") ?? ""
+}
+
+pub layer ApiState.Runtime(move cfg: ApiConfig): ApiState needs { CryptoSeam, store.Store, std.sys.Clock, std.Log } {
+    let secret: str = runtime_secret_or_empty()
+    let st: std.sync.Shared<std.sync.Mutex<RuntimeState>> = new_runtime_shared(secret)
+    defer release_runtime_state(move st)
+
+    fn config() -> ApiConfig { cfg.clone() }
+    fn metrics_text() -> str {
+        std.sync.Shared.with_mutex<RuntimeState, str>(st, |mut m: RuntimeState| -> str {
+            m.registry.export_prometheus()
+        })
+    }
+    fn observe_http(method: str, _path: str, status: u16, ms: u64) {
+        std.sync.Shared.with_mutex<RuntimeState, ()>(st, |mut m: RuntimeState| {
+            let label: str = "$status"
+            if m.requests is .Some(v) { v.inc([method.clone(), label]) ?? return }
+            if m.duration_ms is .Some(v) { v.add(ms) }
+        })
+    }
+    fn cursor_key() -> str {
+        std.sync.Shared.with_mutex<RuntimeState, str>(st, |mut m: RuntimeState| -> str {
+            m.cursor_secret.clone()
+        })
+    }
+    fn allow_request(identity: str, now_ns: u64) -> bool {
+        std.sync.Shared.with_mutex<RuntimeState, bool>(st, |mut m: RuntimeState| -> bool {
+            let taken: Option<ratelimit.KeyedLimiter<str>> = std.mem.replace<Option<ratelimit.KeyedLimiter<str>>>(mut m.limiter, Option.None)
+            let allowed = match move taken {
+                .Some(lim) => {
+                    let mut_lim: ratelimit.KeyedLimiter<str> = lim
+                    let ok = mut_lim.allow(identity.clone(), now_ns) ?? false
+                    m.limiter = Option.Some(mut_lim)
+                    ok
+                },
+                .None => false,
+            }
+            if !allowed {
+                if m.rejected is .Some(v) { v.inc() }
+            }
+            allowed
+        })
+    }
+    fn search_retrieve(req: search.RetrieveRequest, now: u64) -> SearchOutcome {
+        std.sync.Shared.with_mutex<RuntimeState, SearchOutcome>(st, |mut m: RuntimeState| -> SearchOutcome {
+            if m.cursor_secret.is_empty() { return SearchOutcome.StoreError }
+            try {
+                let page = search.retrieve(mut m.cache, req, now)?
+                SearchOutcome.Found { page }
+            } catch {
+                core.CoreError.InvalidCursor { .. } => SearchOutcome.InvalidCursor,
+                err => { std.Log.warn("search retrieval failed", []); SearchOutcome.StoreError },
+            }
+        })
+    }
+}

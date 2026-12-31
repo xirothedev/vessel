@@ -1,0 +1,227 @@
+namespace store
+
+priv fn sq_auth_hash(tag: str) -> str {
+    "${tag}-0123456789abcdef0123456789abcdef"
+}
+
+priv fn sq_auth_cred_input(prefix: str, hash: str) -> CredentialInput {
+    CredentialInput {
+        kind: "api_key", label: "Primary key", prefix: prefix.clone(), secret_hash: hash.clone(),
+        scopes: "docs:read", mode: "code", tool_config_json: "{\"tools\":[\"search\"]}",
+        created_by: "alice", expires_at: .Some("2030-01-01 00:00:00"),
+    }
+}
+
+priv fn sq_auth_session_input(hash: str, csrf: str, expires_at: u64) -> SessionInput {
+    SessionInput {
+        session_hash: hash.clone(), csrf_hash: csrf.clone(), principal_subject: "alice", role: "owner",
+        scopes: "admin:read", auth_kind: "password", created_at: 100u64, expires_at,
+        last_seen_at: 100u64,
+    }
+}
+
+priv fn sq_auth_client_input(id: str, kind: str, expires_at: Option<u64>) -> OAuthClientInput {
+    OAuthClientInput {
+        client_id: id.clone(), client_name: "Test Client",
+        redirect_uris_json: "[\"https://app.example/cb\"]", grant_types: "authorization_code refresh_token",
+        response_types: "code", token_endpoint_auth_method: "none", registration_kind: kind.clone(),
+        created_at: 100u64, expires_at,
+    }
+}
+
+test "sqlite credentials store only hashes and resolve across tenant scopes at auth boundary" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-auth-cred")?
+        defer dir.close()?
+        let path = std.path.join(dir.path(), "vessel.db")
+        let cfg = SqliteConfig { path: path.clone(), read_only: false }
+        provide { Store.Sqlite(move cfg) } {
+            let _ = Store.migrate(Store.migrations())?
+            let ps = core.TenantScope.Public
+            let a = core.TenantScope.Tenant { id: "a" }
+            let b = core.TenantScope.Tenant { id: "b" }
+            Store.put_tenant(ps, "a", "A")?
+            Store.put_tenant(ps, "b", "B")?
+
+            let raw_secret = "raw-secret-material-0123456789"
+            let hash_a = sq_auth_hash("cred-a")
+            let id_a = Store.put_credential(a, sq_auth_cred_input("vk_live_a", hash_a))?
+            let id_b = Store.put_credential(b, sq_auth_cred_input("vk_live_b", sq_auth_hash("cred-b")))?
+            assert id_a > 0 && id_b > 0 && id_a != id_b
+
+            let .Some(row_a) = Store.get_credential(a, id_a)? else { fail StoreError.NotFound { what: "credential a" } }
+            assert row_a.scope_key == "t:a" && row_a.tenant_id == .Some("a") && row_a.visibility == "private"
+            assert row_a.prefix == "vk_live_a" && row_a.secret_hash == hash_a
+            assert row_a.secret_hash != raw_secret && row_a.secret_hash.len() >= 32u64
+            assert row_a.label == .Some("Primary key") && row_a.scopes == .Some("docs:read")
+            assert Store.get_credential(b, id_a)?.is_none()
+            assert Store.get_credential(ps, id_a)?.is_none()
+            assert Store.get_credential(a, id_b)?.is_none()
+
+            let list_a = Store.list_credentials(a, "")?
+            assert list_a.len() == 1u64 && list_a[0].id == id_a
+            let list_a_kind = Store.list_credentials(a, "api_key")?
+            assert list_a_kind.len() == 1u64 && list_a_kind[0].id == id_a
+            assert Store.list_credentials(a, "oauth")?.len() == 0u64
+            let list_b = Store.list_credentials(b, "")?
+            assert list_b.len() == 1u64 && list_b[0].id == id_b
+
+            let .Some(found_a) = Store.find_credential_auth("vk_live_a")? else { fail StoreError.NotFound { what: "auth credential a" } }
+            let .Some(found_b) = Store.find_credential_auth("vk_live_b")? else { fail StoreError.NotFound { what: "auth credential b" } }
+            assert found_a.id == id_a && found_a.scope_key == "t:a"
+            assert found_b.id == id_b && found_b.scope_key == "t:b"
+            assert Store.find_credential_auth("missing")?.is_none()
+            assert Store.find_credential_auth("")?.is_none()
+
+            assert Store.update_credential_config(a, id_a, "docs:read docs:write", "mcp", "{\"tools\":[\"get\"]}")?
+            let .Some(updated) = Store.get_credential(a, id_a)? else { fail StoreError.NotFound { what: "updated credential" } }
+            assert updated.scopes == .Some("docs:read docs:write") && updated.mode == .Some("mcp")
+            assert updated.tool_config_json == .Some("{\"tools\":[\"get\"]}")
+            assert !(Store.update_credential_config(b, id_a, "x", "x", "{}")?)
+            let .Some(after_b) = Store.get_credential(a, id_a)? else { fail StoreError.NotFound { what: "credential a" } }
+            assert after_b.scopes == .Some("docs:read docs:write")
+
+            assert Store.touch_credential(a, id_a, 1_700_000_000u64)?
+            let .Some(touched) = Store.get_credential(a, id_a)? else { fail StoreError.NotFound { what: "touched credential" } }
+            assert touched.last_used_at == .Some(pad_time(1_700_000_000u64))
+            assert !(Store.touch_credential(b, id_a, 1_700_000_001u64)?)
+
+            assert !(Store.revoke_credential(b, id_a, 1_700_000_010u64)?)
+            assert Store.revoke_credential(a, id_a, 1_700_000_010u64)?
+            let .Some(revoked) = Store.get_credential(a, id_a)? else { fail StoreError.NotFound { what: "revoked credential" } }
+            assert revoked.revoked_at == .Some(pad_time(1_700_000_010u64))
+            assert !(Store.touch_credential(a, id_a, 1_700_000_011u64)?)
+            assert !(Store.update_credential_config(a, id_a, "x", "x", "{}")?)
+            assert !(Store.revoke_credential(a, 999_999i64, 1u64)?)
+
+            let disk = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move disk)
+            let rs = sq_query(mut disk, "SELECT count(*) FROM credentials WHERE instr(label, ?1) > 0 OR instr(prefix, ?1) > 0 OR instr(secret_hash, ?1) > 0 OR instr(tool_config_json, ?1) > 0 OR instr(created_by, ?1) > 0", [vt(raw_secret)])?
+            assert cell_i64(rs, 0, 0) == 0i64
+        }
+    }
+}
+
+test "sqlite sessions store hashes and expose expiry, rotation and revocation" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-auth-sess")?
+        defer dir.close()?
+        let path = std.path.join(dir.path(), "vessel.db")
+        let cfg = SqliteConfig { path: path.clone(), read_only: false }
+        provide { Store.Sqlite(move cfg) } {
+            let _ = Store.migrate(Store.migrations())?
+            let ps = core.TenantScope.Public
+            let a = core.TenantScope.Tenant { id: "a" }
+            let b = core.TenantScope.Tenant { id: "b" }
+            Store.put_tenant(ps, "a", "A")?
+            Store.put_tenant(ps, "b", "B")?
+
+            let raw_session = "raw-session-secret-0123456789"
+            let raw_csrf = "raw-csrf-secret-0123456789"
+            let session_a = sq_auth_hash("sess-a")
+            let csrf_a = sq_auth_hash("csrf-a")
+            let session_b = sq_auth_hash("sess-b")
+            let id_a = Store.create_session(a, sq_auth_session_input(session_a, csrf_a, 200u64))?
+            let id_b = Store.create_session(b, sq_auth_session_input(session_b, sq_auth_hash("csrf-b"), 300u64))?
+            assert id_a > 0 && id_b > 0 && id_a != id_b
+
+            let .Some(row_a) = Store.find_session_auth(session_a)? else { fail StoreError.NotFound { what: "session a" } }
+            let .Some(row_b) = Store.find_session_auth(session_b)? else { fail StoreError.NotFound { what: "session b" } }
+            assert row_a.scope_key == "t:a" && row_a.tenant_id == .Some("a") && row_a.visibility == "private"
+            assert row_a.session_hash == session_a && row_a.csrf_hash == csrf_a
+            assert row_a.session_hash != raw_session && row_a.csrf_hash != raw_csrf
+            assert row_a.principal_subject == "alice" && row_a.role == "owner" && row_a.auth_kind == "password"
+            assert row_a.created_at == 100u64 && row_a.expires_at == 200u64 && row_a.last_seen_at == 100u64 && row_a.revoked_at.is_none()
+            assert row_b.scope_key == "t:b" && row_b.expires_at == 300u64 && row_b.revoked_at.is_none()
+            assert Store.find_session_auth("")?.is_none()
+            assert Store.find_session_auth(sq_auth_hash("missing"))?.is_none()
+
+            let short_session = SessionInput {
+                session_hash: "short", csrf_hash: csrf_a.clone(), principal_subject: "alice", role: "owner",
+                scopes: "admin:read", auth_kind: "password", created_at: 1u64, expires_at: 2u64, last_seen_at: 1u64,
+            }
+            assert (try Store.create_session(a, short_session)) is .Err(StoreError.Conflict { .. })
+            let short_csrf = SessionInput {
+                session_hash: sq_auth_hash("sess-bad"), csrf_hash: "short", principal_subject: "alice", role: "owner",
+                scopes: "admin:read", auth_kind: "password", created_at: 1u64, expires_at: 2u64, last_seen_at: 1u64,
+            }
+            assert (try Store.create_session(a, short_csrf)) is .Err(StoreError.Conflict { .. })
+
+            assert Store.touch_session(a, id_a, 150u64)?
+            let .Some(touched) = Store.find_session_auth(session_a)? else { fail StoreError.NotFound { what: "touched session" } }
+            assert touched.last_seen_at == 150u64 && touched.expires_at == 200u64
+            assert !(Store.touch_session(b, id_a, 151u64)?)
+
+            let csrf_a2 = sq_auth_hash("csrf-a2")
+            assert Store.rotate_session_csrf(a, id_a, csrf_a2, 160u64)?
+            let .Some(rotated) = Store.find_session_auth(session_a)? else { fail StoreError.NotFound { what: "rotated session" } }
+            assert rotated.csrf_hash == csrf_a2 && rotated.csrf_hash != csrf_a && rotated.last_seen_at == 160u64
+            assert !(Store.rotate_session_csrf(b, id_a, sq_auth_hash("csrf-b2"), 161u64)?)
+            assert (try Store.rotate_session_csrf(a, id_a, "short", 162u64)) is .Err(StoreError.Conflict { .. })
+            assert Store.rotate_session_csrf(a, id_b, sq_auth_hash("csrf-b3"), 163u64)? == false
+
+            assert Store.revoke_session(a, id_a, 170u64)?
+            let .Some(revoked) = Store.find_session_auth(session_a)? else { fail StoreError.NotFound { what: "revoked session" } }
+            assert revoked.revoked_at == .Some(170u64) && revoked.expires_at == 200u64
+            assert !(Store.touch_session(a, id_a, 171u64)?)
+            assert !(Store.rotate_session_csrf(a, id_a, sq_auth_hash("csrf-a3"), 172u64)?)
+            assert !(Store.revoke_session(b, id_a, 173u64)?)
+
+            let disk = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move disk)
+            let rs = sq_query(mut disk, "SELECT count(*) FROM sessions WHERE instr(session_hash, ?1) > 0 OR instr(session_hash, ?2) > 0 OR instr(csrf_hash, ?1) > 0 OR instr(csrf_hash, ?2) > 0 OR instr(principal_subject, ?1) > 0 OR instr(role, ?1) > 0 OR instr(scopes, ?1) > 0 OR instr(auth_kind, ?1) > 0", [vt(raw_session), vt(raw_csrf)])?
+            assert cell_i64(rs, 0, 0) == 0i64
+        }
+    }
+}
+
+test "sqlite oauth clients and cimd cache upsert, find and prune" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-auth-client")?
+        defer dir.close()?
+        let cfg = SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { Store.Sqlite(move cfg) } {
+            let _ = Store.migrate(Store.migrations())?
+            let expired = Store.put_oauth_client(sq_auth_client_input("dcr-expired", "dcr", .Some(150u64)))?
+            let active = Store.put_oauth_client(sq_auth_client_input("dcr-active", "dcr", .Some(250u64)))?
+            let fixed = Store.put_oauth_client(sq_auth_client_input("static-expired", "static", .Some(120u64)))?
+            assert expired.id > 0 && active.id > 0 && fixed.id > 0
+            let .Some(found) = Store.find_oauth_client("dcr-expired")? else { fail StoreError.NotFound { what: "oauth client" } }
+            assert found.id == expired.id && found.client_id == "dcr-expired" && found.registration_kind == "dcr"
+            assert found.redirect_uris_json == "[\"https://app.example/cb\"]" && found.expires_at == .Some(150u64)
+            assert Store.find_oauth_client("missing")?.is_none()
+            assert Store.find_oauth_client("")?.is_none()
+
+            assert Store.prune_oauth_clients(200u64)? == 1u64
+            assert Store.find_oauth_client("dcr-expired")?.is_none()
+            assert Store.find_oauth_client("dcr-active")?.is_some()
+            assert Store.find_oauth_client("static-expired")?.is_some()
+            assert Store.prune_oauth_clients(300u64)? == 1u64
+            assert Store.find_oauth_client("dcr-active")?.is_none()
+            assert Store.find_oauth_client("static-expired")?.is_some()
+            assert Store.prune_oauth_clients(1000u64)? == 0u64
+
+            let cimd = CimdCacheRow {
+                client_id: "cimd-client", document_json: "{\"client_id\":\"cimd-client\",\"version\":1}",
+                fetched_at: 100u64, expires_at: 200u64, etag: .Some("\"v1\""),
+                last_modified: .Some("Mon, 01 Jan 2024 00:00:00 GMT"),
+            }
+            assert Store.put_cimd_cache(cimd)?
+            let .Some(first) = Store.find_cimd_cache("cimd-client")? else { fail StoreError.NotFound { what: "cimd cache" } }
+            assert first.document_json.contains("version\":1") && first.fetched_at == 100u64 && first.expires_at == 200u64
+            assert first.etag == .Some("\"v1\"") && first.last_modified == .Some("Mon, 01 Jan 2024 00:00:00 GMT")
+
+            let updated = CimdCacheRow {
+                client_id: "cimd-client", document_json: "{\"client_id\":\"cimd-client\",\"version\":2}",
+                fetched_at: 150u64, expires_at: 300u64, etag: .None,
+                last_modified: .Some("Tue, 02 Jan 2024 00:00:00 GMT"),
+            }
+            assert Store.put_cimd_cache(updated)?
+            let .Some(second) = Store.find_cimd_cache("cimd-client")? else { fail StoreError.NotFound { what: "updated cimd cache" } }
+            assert second.document_json.contains("version\":2") && second.fetched_at == 150u64 && second.expires_at == 300u64
+            assert second.etag.is_none() && second.last_modified == .Some("Tue, 02 Jan 2024 00:00:00 GMT")
+            assert Store.find_cimd_cache("missing")?.is_none()
+            assert Store.count_rows("oauth_cimd_cache")? == 1u64
+        }
+    }
+}

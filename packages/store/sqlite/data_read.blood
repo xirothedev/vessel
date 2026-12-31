@@ -1,0 +1,77 @@
+namespace store
+
+pub fn sq_version_cols() -> str {
+    "id, library_id, raw_version, normalized_version, is_prerelease, release_date, resolved_commit, created_at"
+}
+
+pub fn sq_version_at(rs: bsqlite.RowSet, k: u64) -> VersionRow {
+    VersionRow {
+        id: cell_i64(rs, k, 0), library_id: cell_i64(rs, k, 1), raw_version: cell_str(rs, k, 2),
+        normalized_version: cell_str(rs, k, 3), is_prerelease: cell_i64(rs, k, 4) != 0,
+        release_date: cell_opt_str(rs, k, 5), resolved_commit: cell_opt_str(rs, k, 6), created_at: cell_str(rs, k, 7),
+    }
+}
+
+pub fn sq_list_library_versions(cfg: SqliteConfig, scope: core.TenantScope, library_id: i64) -> Vec<VersionRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let keys = readable_params(scope)
+    let p: Vec<bsqlite.OwnedVal> = [vi(library_id)]
+    for k in keys { p.push(k.clone()) }
+    let rs = sq_query(mut db, "SELECT ${sq_version_cols()} FROM library_versions WHERE library_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY id DESC", p)?
+    [sq_version_at(rs, k) for k in 0..rs.len()]
+}
+
+pub fn sq_find_library_version(cfg: SqliteConfig, scope: core.TenantScope, library_id: i64, normalized_version: str) -> Option<VersionRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let keys = readable_params(scope)
+    let p: Vec<bsqlite.OwnedVal> = [vi(library_id), vt(normalized_version)]
+    for k in keys { p.push(k.clone()) }
+    let rs = sq_query(mut db, "SELECT ${sq_version_cols()} FROM library_versions WHERE library_id = ?1 AND normalized_version = ?2 AND scope_key IN (${placeholders(3, keys.len())}) ORDER BY scope_key = 'public', id LIMIT 1", p)?
+    if rs.len() == 0 { .None } else { .Some(sq_version_at(rs, 0)) }
+}
+
+pub fn sq_find_snapshot(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> Option<SnapshotRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let keys = readable_params(scope)
+    let p: Vec<bsqlite.OwnedVal> = [vi(id)]
+    for k in keys { p.push(k.clone()) }
+    let rs = sq_query(mut db, "SELECT id, library_id, version_id, completeness, reason, document_count, chunk_count, committed_at FROM snapshots WHERE id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY scope_key = 'public', id LIMIT 1", p)?
+    if rs.len() == 0 { .None } else {
+        .Some(SnapshotRow { id: cell_i64(rs, 0, 0), library_id: cell_i64(rs, 0, 1), version_id: cell_i64(rs, 0, 2), completeness: cell_str(rs, 0, 3), reason: cell_opt_str(rs, 0, 4), document_count: cell_i64(rs, 0, 5), chunk_count: cell_i64(rs, 0, 6), committed_at: cell_str(rs, 0, 7) })
+    }
+}
+
+pub fn sq_snapshot_documents(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<DocumentRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let keys = readable_params(scope)
+    let p: Vec<bsqlite.OwnedVal> = [vi(snapshot_id)]
+    for k in keys.clone() { p.push(k.clone()) }
+    for k in keys.clone() { p.push(k.clone()) }
+    let sql = "SELECT d.id, d.url_or_path, d.title, d.language, d.page_kind, d.content FROM snapshot_documents sd JOIN documents d ON d.id = sd.document_id WHERE sd.snapshot_id = ?1 AND sd.scope_key IN (${placeholders(2, keys.len())}) AND d.scope_key IN (${placeholders(2 + keys.len(), keys.len())}) ORDER BY sd.ordinal, d.id"
+    let rs = sq_query(mut db, sql, p)?
+    [DocumentRow { id: cell_i64(rs, k, 0), url_or_path: cell_str(rs, k, 1), title: cell_opt_str(rs, k, 2), language: cell_opt_str(rs, k, 3), page_kind: cell_opt_str(rs, k, 4), content: cell_str(rs, k, 5) } for k in 0..rs.len()]
+}
+
+pub fn sq_change_event_at(rs: bsqlite.RowSet, k: u64) -> ChangeEventRow {
+    ChangeEventRow {
+        id: cell_i64(rs, k, 0), library_id: cell_i64(rs, k, 1), from_version: cell_opt_str(rs, k, 2),
+        to_version: cell_opt_str(rs, k, 3), change_kind: cell_str(rs, k, 4), breaking: cell_i64(rs, k, 5) != 0,
+        summary: cell_opt_str(rs, k, 6), evidence: cell_opt_str(rs, k, 7), citation: cell_opt_str(rs, k, 8),
+        created_at: cell_str(rs, k, 9),
+    }
+}
+
+pub fn sq_list_change_events(cfg: SqliteConfig, scope: core.TenantScope, library_id: i64) -> Vec<ChangeEventRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let keys = readable_params(scope)
+    let p: Vec<bsqlite.OwnedVal> = [vi(library_id)]
+    for k in keys { p.push(k.clone()) }
+    let sql = "SELECT id, library_id, from_version, to_version, change_kind, breaking, summary, evidence, citation, created_at FROM change_events WHERE library_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY id"
+    let rs = sq_query(mut db, sql, p)?
+    [sq_change_event_at(rs, k) for k in 0..rs.len()]
+}

@@ -1,0 +1,203 @@
+namespace vessel_api
+
+/// Narrow CIMD document fetch seam. Production supplies an HTTPS-only fetcher with SSRF checks;
+/// tests provide deterministic fixtures. The cache in Store is authoritative when fresh.
+pub service CimdFetcher {
+    fn fetch(client_id: str) -> Option<(str, u64)>;
+    fn supported() -> bool;
+}
+
+pub extern service CimdTransport {
+    fn get(url: [u8], mut out: [u8]) -> i64 = "vessel_cimd"
+}
+
+pub layer CimdFetcher.Https: CimdFetcher needs { CimdTransport } {
+    fn fetch(client_id: str) -> Option<(str, u64)> {
+        if !cimd_client_id_valid(client_id) { return .None }
+        let out: Vec<u8> = Vec.filled(65536, 0)
+        let result = CimdTransport.get(std.bytes.of_str(client_id), mut out)
+        if result <= 0 { return .None }
+        let length = result.to_u64() % 4294967296u64
+        let text = std.text.from_utf8(out.slice(0, length)) ?? return .None
+        .Some((text, result.to_u64() / 4294967296u64))
+    }
+    fn supported() -> bool { true }
+}
+
+@derive(Eq)
+pub struct OAuthClient {
+    pub client_id: str,
+    pub client_name: str,
+    pub redirect_uris: Vec<str>,
+    pub grant_types: Vec<str>,
+    pub response_types: Vec<str>,
+    pub registration_kind: str,
+    pub token_endpoint_auth_method: str,
+}
+
+pub fn parse_json_str_array(raw: str) -> Vec<str> {
+    let wrapped = "{\"a\":${raw}}"
+    doc_strs(wrapped, "a") ?? []
+}
+
+pub fn default_grants() -> Vec<str> {
+    ["authorization_code", "refresh_token"]
+}
+
+pub fn default_responses() -> Vec<str> {
+    ["code"]
+}
+
+fn valid_redirect_uris(raw: Vec<str>) -> Option<Vec<str>> {
+    if raw.len() == 0u64 || raw.len() > 16u64 { return .None }
+    let out: Vec<str> = []
+    for u in raw {
+        if u.len() == 0u64 || has_control_chars(u) || !redirect_uri_valid(u) || out.contains(u.clone()) { return .None }
+        out.push(u.clone())
+    }
+    Option.Some(out)
+}
+
+fn valid_grants(raw: Vec<str>) -> Option<Vec<str>> {
+    if raw.len() == 0u64 { return .None }
+    let out: Vec<str> = []
+    for g in raw {
+        if g != "authorization_code" && g != "refresh_token" { return .None }
+        if out.contains(g.clone()) { return .None }
+        out.push(g.clone())
+    }
+    if !out.contains("authorization_code") { return .None }
+    Option.Some(out)
+}
+
+fn valid_responses(raw: Vec<str>, grants: Vec<str>) -> Option<Vec<str>> {
+    if raw.len() != 1u64 || raw[0] != "code" || !grants.contains("authorization_code") { return .None }
+    Option.Some(raw.clone())
+}
+
+fn strict_pre_client(e: std.json.DocNode) -> Option<OAuthClient> {
+    if !e.is_object() || node_duplicate_keys(e) { return .None }
+    let cid = match e.get("client_id") { .Some(v) => v.as_str() ?? return .None, .None => return .None }
+    if cid.trim().len() == 0u64 || cid.len() > 128u64 || has_control_chars(cid) { return .None }
+    let name = match e.get("client_name") { .Some(v) => v.as_str() ?? return .None, .None => "Pre-registered client" }
+    if name.trim().len() == 0u64 || name.len() > 128u64 || has_control_chars(name) { return .None }
+    let uris_node = match e.get("redirect_uris") { .Some(v) => v, .None => return .None }
+    if !uris_node.is_array() { return .None }
+    let raw_uris: Vec<str> = []
+    for j in 0..uris_node.len() {
+        let ue = uris_node.at(j) ?? return .None
+        if !ue.is_str() { return .None }
+        raw_uris.push(ue.as_str() ?? "")
+    }
+    let uris = valid_redirect_uris(raw_uris) ?? return .None
+    let grants = match e.get("grant_types") {
+        .Some(v) => {
+            if !v.is_array() { return .None }
+            let raw: Vec<str> = []
+            for j in 0..v.len() { let x = v.at(j) ?? return .None; if !x.is_str() { return .None }; raw.push(x.as_str() ?? "") }
+            valid_grants(raw) ?? return .None
+        },
+        .None => default_grants(),
+    }
+    let responses = match e.get("response_types") {
+        .Some(v) => {
+            if !v.is_array() { return .None }
+            let raw: Vec<str> = []
+            for j in 0..v.len() { let x = v.at(j) ?? return .None; if !x.is_str() { return .None }; raw.push(x.as_str() ?? "") }
+            valid_responses(raw, grants) ?? return .None
+        },
+        .None => default_responses(),
+    }
+    match e.get("token_endpoint_auth_method") {
+        .Some(v) => { let m = v.as_str() ?? return .None; if m != "none" { return .None } },
+        .None => (),
+    }
+    Option.Some(OAuthClient {
+        client_id: cid.clone(), client_name: name.clone(), redirect_uris: uris,
+        grant_types: grants, response_types: responses, registration_kind: "pre_registered",
+        token_endpoint_auth_method: "none",
+    })
+}
+
+pub fn pre_registered_client(cfg: ApiConfig, client_id: str) -> Option<OAuthClient> {
+    let raw = cfg.pre_registered_clients_json.clone()
+    if raw.trim().is_empty() || raw.trim() == "[]" { return .None }
+    let d = decode_doc(raw) ?? return .None
+    let root = d.root()
+    if !root.is_array() { return .None }
+    for i in 0..root.len() {
+        let e = root.at(i) ?? return .None
+        if !e.is_object() { continue }
+        let cid = match e.get("client_id") { .Some(v) => v.as_str() ?? continue, .None => continue }
+        if cid != client_id { continue }
+        return strict_pre_client(e)
+    }
+    Option.None
+}
+
+fn dcr_row_client(row: store.OAuthClientRow) -> Option<OAuthClient> {
+    if row.token_endpoint_auth_method != "none" || row.client_name.trim().len() == 0u64 || row.client_name.len() > 128u64 || has_control_chars(row.client_name) {
+        return .None
+    }
+    let uris = valid_redirect_uris(parse_json_str_array(row.redirect_uris_json)) ?? return .None
+    let grants = valid_grants(split_scopes(row.grant_types)) ?? return .None
+    let responses = valid_responses(split_scopes(row.response_types), grants) ?? return .None
+    Option.Some(OAuthClient {
+        client_id: row.client_id.clone(), client_name: row.client_name.clone(), redirect_uris: uris,
+        grant_types: grants, response_types: responses, registration_kind: row.registration_kind.clone(),
+        token_endpoint_auth_method: "none",
+    })
+}
+
+/// Issued grants survive CIMD expiry; authorization and exchange require current metadata.
+pub fn oauth_client_registered(client_id: str, cfg: ApiConfig) -> bool needs { store.Store, std.sys.Clock } {
+    if pre_registered_client(cfg, client_id).is_some() { return true }
+    match store.Store.find_oauth_client(client_id) ?? Option<store.OAuthClientRow>.None {
+        .Some(row) => {
+            let now_row = now_sec()
+            match row.expires_at { .Some(exp) => if exp <= now_row { return false }, .None => () }
+            return dcr_row_client(row).is_some()
+        },
+        .None => (),
+    }
+    // Access tokens remain bound to their approved grant even for no-store CIMD.
+    cimd_client_id_valid(client_id)
+}
+
+pub fn resolve_oauth_client(client_id: str, cfg: ApiConfig) -> Option<OAuthClient> needs { store.Store, CimdFetcher, std.sys.Clock } {
+    if client_id.is_empty() { return .None }
+    match pre_registered_client(cfg, client_id) {
+        .Some(c) => return .Some(c),
+        .None => (),
+    }
+    match store.Store.find_oauth_client(client_id) ?? Option<store.OAuthClientRow>.None {
+        .Some(row) => {
+            let now_row = now_sec()
+            match row.expires_at { .Some(exp) => if exp <= now_row { return .None }, .None => () }
+            if row.registration_kind != "dcr" { return .None }
+            return dcr_row_client(row)
+        },
+        .None => (),
+    }
+    if !cimd_client_id_valid(client_id) { return .None }
+
+    let now = now_sec()
+    let cached = store.Store.find_cimd_cache(client_id) ?? return .None
+    if cached is .Some(c) {
+        if c.expires_at > now {
+            return parse_client_doc(c.document_json, client_id, "cimd")
+        }
+    }
+    if !CimdFetcher.supported() { return .None }
+    let (fetched, ttl) = match CimdFetcher.fetch(client_id) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let client = parse_client_doc(fetched, client_id, "cimd") ?? return .None
+    if ttl == 0 { return .Some(client) }
+    let _ = store.Store.put_cimd_cache(store.CimdCacheRow {
+        client_id: client_id.clone(), document_json: fetched, fetched_at: now, expires_at: now + ttl,
+        etag: Option.None, last_modified: Option.None,
+    }) ?? false
+    Option.Some(client)
+}

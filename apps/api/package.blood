@@ -10,5 +10,18 @@ Package {
         Dep { name: "resolver" }
         Dep { name: "search", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
         Dep { name: "codemod" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "metrics", source: .Blood }
+        Dep { name: "ratelimit", source: .Blood }
     ]
+    ffi: Ffi {
+        symbols: [
+            "vessel_manifest", "vessel_cimd", "vessel_crypto_random", "vessel_crypto_sha256", "vessel_crypto_ct_equal",
+            "vessel_crypto_b64url_encode", "vessel_crypto_b64url_decode",
+        ]
+        linux: Link { c_sources: ["ffi/vessel_crypto.c", "ffi/vessel_cimd.c", "ffi/workspace.c"], libs: ["crypto", "curl"] }
+        macos: Link { c_sources: ["ffi/vessel_crypto.c", "ffi/vessel_cimd.c", "ffi/workspace.c"], libs: ["crypto", "curl"] }
+    }
 }

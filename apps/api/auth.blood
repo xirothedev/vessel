@@ -1,0 +1,246 @@
+namespace vessel_api
+
+@derive(Eq)
+pub struct Principal {
+    pub kind: str,
+    pub scope_key: str,
+    pub tenant_id: Option<str>,
+    pub subject: str,
+    pub role: str,
+    pub scopes: Vec<str>,
+    pub session_id: Option<i64>,
+    pub session_expires_at: Option<u64>,
+    pub csrf_hash: Option<str>,
+    pub credential_id: Option<i64>,
+    pub credential_kind: str,
+    pub mode: str,
+    pub tool_config: ToolConfig,
+    pub scope: core.TenantScope,
+}
+
+fn touch_session_quiet(scope: core.TenantScope, id: i64, at: u64) needs { store.Store } {
+    let r = try { store.Store.touch_session(scope, id, at)? }
+    match r { .Ok(_) => (), .Err(_) => () }
+}
+
+fn touch_credential_quiet(scope: core.TenantScope, id: i64, at: u64) needs { store.Store } {
+    let r = try { store.Store.touch_credential(scope, id, at)? }
+    match r { .Ok(_) => (), .Err(_) => () }
+}
+
+pub fn principal_from_session(cfg: ApiConfig, req: http.Request) -> Option<Principal> needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let raw = session_from_cookie(req) ?? return .None
+    if raw.len() < 16u64 || raw.len() > 512u64 { return .None }
+    let hash = match try { sha256_hex(raw)? } { .Ok(h) => h, .Err(_) => return .None }
+    let row = match try { store.Store.find_session_auth(hash)? } {
+        .Ok(.Some(r)) => r,
+        .Ok(.None) => return .None,
+        .Err(_) => return .None,
+    }
+    if !ct_equal_str(hash, row.session_hash) { return .None }
+    let now = now_sec()
+    if row.revoked_at.is_some() || row.expires_at <= now { return .None }
+    if row.visibility == "public" || row.scope_key == "public" { return .None }
+    let scope = scope_from_key(row.scope_key.clone()) ?? return .None
+    if scope == core.TenantScope.Public || (cfg.profile == DeploymentProfile.Hosted && scope == core.TenantScope.LocalOwner) { return .None }
+    if !stored_row_matches_scope(scope, row.scope_key.clone(), row.visibility.clone(), row.tenant_id.clone()) { return .None }
+    // Hosted sign-in provisions the private session through Store; the request cannot supply its identity.
+    if is_local_loopback(cfg) {
+        if scope != core.TenantScope.LocalOwner || row.auth_kind != "implicit" { return .None }
+    } else if row.auth_kind != "provisioned" || scope == core.TenantScope.LocalOwner { return .None }
+    touch_session_quiet(scope, row.id, now)
+    let scopes = split_scopes(row.scopes.clone())
+    if scopes.len() == 0u64 || !scopes_valid(scopes) { return .None }
+    let tenant = store.scope_row(scope).tenant_id
+    Option.Some(Principal {
+        kind: "session", scope_key: row.scope_key.clone(), tenant_id: tenant,
+        subject: row.principal_subject.clone(), role: row.role.clone(), scopes: scopes.clone(),
+        session_id: Option.Some(row.id), session_expires_at: Option.Some(row.expires_at), csrf_hash: Option.Some(row.csrf_hash.clone()),
+        credential_id: Option.None, credential_kind: "session",
+        mode: "direct", tool_config: default_tool_config(), scope,
+    })
+}
+
+pub fn principal_from_credential(token: str, cfg: ApiConfig, for_mcp: bool) -> Option<Principal> needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let prefix = credential_prefix(token) ?? return .None
+    let row = match try { store.Store.find_credential_auth(prefix)? } {
+        .Ok(.Some(r)) => r,
+        .Ok(.None) => return .None,
+        .Err(_) => return .None,
+    }
+    let hash = match try { sha256_hex(token)? } { .Ok(h) => h, .Err(_) => return .None }
+    if !ct_equal_str(hash, row.secret_hash) { return .None }
+    if row.revoked_at.is_some() || expired_text(row.expires_at.clone()) { return .None }
+    if row.visibility == "public" || row.scope_key == "public" { return .None }
+    if for_mcp {
+        if row.kind != "mcp_credential" { return .None }
+    } else {
+        if row.kind != "api_token" { return .None }
+    }
+    let scope = scope_from_key(row.scope_key.clone()) ?? return .None
+    if scope == core.TenantScope.Public || (cfg.profile == DeploymentProfile.Hosted && scope == core.TenantScope.LocalOwner) { return .None }
+    if !stored_row_matches_scope(scope, row.scope_key.clone(), row.visibility.clone(), row.tenant_id.clone()) { return .None }
+    let policy = load_policy(scope, cfg.dcr_enabled)
+    if !policy.api_keys_enabled { return .None }
+    let raw_scopes = split_scopes(row.scopes.clone().unwrap_or(""))
+    if raw_scopes.len() == 0u64 || !scopes_valid(raw_scopes) { return .None }
+    let raw_mode = row.mode.clone().unwrap_or("direct")
+    if raw_mode != "direct" && raw_mode != "code" { return .None }
+    let scopes = scopes_intersect(raw_scopes, policy.allowed_scopes)
+    if for_mcp {
+        if !mcp_scopes_only(scopes) { return .None }
+    } else {
+        if !rest_scopes_only(scopes) { return .None }
+        if scopes.len() == 0u64 { return .None }
+    }
+    let mode = if for_mcp && raw_mode == "code" && policy.code_mode_enabled && policy.allowed_modes.contains("code") && scopes.contains("mcp:code") { "code" } else { "direct" }
+    if for_mcp {
+        if !policy.allowed_modes.contains(mode.clone()) { return .None }
+        if mode != "code" { scopes = without_scope(scopes, "mcp:code") }
+    } else {
+        if !policy.allowed_modes.contains("direct") { return .None }
+    }
+    let raw_tc = match row.tool_config_json.clone() {
+        .Some(raw) => parse_tool_config_strict(raw) ?? return .None,
+        .None => default_tool_config(),
+    }
+    let tool_config = if for_mcp { tool_policy(raw_tc, policy) } else { default_tool_config() }
+    let now = now_sec()
+    touch_credential_quiet(scope, row.id, now)
+    let subject = row.created_by.clone().unwrap_or("credential:${row.id}")
+    let role = if scopes.contains("admin") { "admin" } else { "user" }
+    Option.Some(Principal {
+        kind: "bearer", scope_key: row.scope_key.clone(), tenant_id: store.scope_row(scope).tenant_id,
+        subject, role, scopes: scopes.clone(), session_id: Option.None, session_expires_at: Option.None, csrf_hash: Option.None,
+        credential_id: Option.Some(row.id), credential_kind: row.kind.clone(), mode, tool_config, scope,
+    })
+}
+
+pub fn principal_from_oauth(token: str, cfg: ApiConfig) -> Option<Principal> needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let hash = match try { sha256_hex(token)? } { .Ok(h) => h, .Err(_) => return .None }
+    let row = match try { store.Store.find_oauth_token_auth(hash)? } {
+        .Ok(.Some(r)) => r,
+        .Ok(.None) => return .None,
+        .Err(_) => return .None,
+    }
+    if !ct_equal_str(hash, row.token_hash) { return .None }
+    let now = now_sec()
+    if row.kind != "access" || row.revoked_at.is_some() || row.expires_at <= now { return .None }
+    if row.resource != cfg.resource { return .None }
+    if row.visibility == "public" || row.scope_key == "public" { return .None }
+    let scope = scope_from_key(row.scope_key.clone()) ?? return .None
+    if scope == core.TenantScope.Public || (cfg.profile == DeploymentProfile.Hosted && scope == core.TenantScope.LocalOwner) { return .None }
+    if !stored_row_matches_scope(scope, row.scope_key.clone(), row.visibility.clone(), row.tenant_id.clone()) { return .None }
+    let policy = load_policy(scope, cfg.dcr_enabled)
+    if !policy.oauth_enabled { return .None }
+    let grant = match try { store.Store.get_oauth_grant(scope, row.grant_id)? } {
+        .Ok(.Some(g)) => g,
+        .Ok(.None) => return .None,
+        .Err(_) => return .None,
+    }
+    if grant.revoked_at.is_some() || grant.client_id != row.client_id || grant.principal_subject != row.principal_subject || grant.resource != row.resource { return .None }
+    if grant.tenant_id != row.tenant_id || grant.scope_key != row.scope_key || grant.visibility != row.visibility { return .None }
+    if grant.mode != "direct" && grant.mode != "code" { return .None }
+    let cid = match row.credential_id { .Some(v) => v, .None => return .None }
+    if grant.credential_id != Option.Some(cid) { return .None }
+    let cred = match try { store.Store.get_credential(scope, cid)? } {
+        .Ok(.Some(c)) => c,
+        .Ok(.None) => return .None,
+        .Err(_) => return .None,
+    }
+    if cred.kind != "mcp_oauth_grant" || cred.revoked_at.is_some() || expired_text(cred.expires_at.clone()) { return .None }
+    if cred.scope_key != row.scope_key || cred.tenant_id != row.tenant_id || cred.visibility != row.visibility { return .None }
+    let cred_mode = cred.mode.clone().unwrap_or("direct")
+    if cred_mode != "direct" && cred_mode != "code" { return .None }
+    let row_scopes = split_scopes(row.scopes.clone())
+    if !mcp_scopes_only(row_scopes) || !scopes_valid(row_scopes) { return .None }
+    let grant_scopes = split_scopes(grant.scopes.clone())
+    let cred_scopes = split_scopes(cred.scopes.clone().unwrap_or(""))
+    if !scopes_valid(grant_scopes) || !scopes_valid(cred_scopes) { return .None }
+    let scopes = scopes_intersect(row_scopes, grant_scopes)
+    scopes = scopes_intersect(scopes, cred_scopes)
+    scopes = scopes_intersect(scopes, policy.allowed_scopes)
+    let client_ok = oauth_client_registered(row.client_id.clone(), cfg)
+    if !client_ok { return .None }
+    let row_mode = row.mode.clone()
+    if row_mode != "direct" && row_mode != "code" { return .None }
+    let mode = row_mode
+    if grant.mode == "direct" || cred_mode == "direct" { mode = "direct" }
+    if mode == "code" && (!policy.code_mode_enabled || !policy.allowed_modes.contains("code") || !scopes.contains("mcp:code")) { mode = "direct" }
+    if !policy.allowed_modes.contains(mode.clone()) { return .None }
+    if mode != "code" { scopes = without_scope(scopes, "mcp:code") }
+    let row_tc = parse_tool_config_strict(row.tool_config_json.clone()) ?? return .None
+    let grant_tc = parse_tool_config_strict(grant.tool_config_json.clone()) ?? return .None
+    let cred_tc = match cred.tool_config_json.clone() {
+        .Some(raw) => parse_tool_config_strict(raw) ?? return .None,
+        .None => default_tool_config(),
+    }
+    let narrowed = narrow_tool_config(narrow_tool_config(row_tc, grant_tc), cred_tc)
+    let tool_config = tool_policy(narrowed, policy)
+    touch_credential_quiet(scope, cid, now)
+    Option.Some(Principal {
+        kind: "oauth", scope_key: row.scope_key.clone(), tenant_id: store.scope_row(scope).tenant_id,
+        subject: row.principal_subject.clone(), role: "user", scopes: scopes.clone(),
+        session_id: Option.None, session_expires_at: Option.None, csrf_hash: Option.None,
+        credential_id: Option.Some(cid), credential_kind: "mcp_oauth_grant", mode, tool_config, scope,
+    })
+}
+
+pub fn principal_from_bearer(req: http.Request, cfg: ApiConfig, for_mcp: bool) -> Option<Principal> needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let token = bearer_token(req) ?? return .None
+    if token.starts_with("vsoa_") {
+        if !for_mcp { return .None }
+        return principal_from_oauth(token, cfg)
+    }
+    if token.starts_with("vsl_") {
+        if for_mcp { return .None }
+        return principal_from_credential(token, cfg, false)
+    }
+    if token.starts_with("vsm_") {
+        if !for_mcp { return .None }
+        return principal_from_credential(token, cfg, true)
+    }
+    Option.None
+}
+
+pub fn resolve_rest_auth(req: http.Request, cfg: ApiConfig) -> Option<Principal> needs { store.Store, CryptoSeam, std.sys.Clock } {
+    if req.header("authorization").is_some() { return principal_from_bearer(req, cfg, false) }
+    principal_from_session(cfg, req)
+}
+
+pub fn allows_scope(p: Principal, required: str) -> bool {
+    if p.scopes.contains(required.clone()) { return true }
+    if required.starts_with("api:") && p.scopes.contains("admin") { return true }
+    false
+}
+
+pub fn validate_csrf(req: http.Request, p: Principal, body_token: Option<str>) -> bool needs { CryptoSeam, std.sys.Clock } {
+    if p.kind != "session" { return true }
+    let stored = match p.csrf_hash.clone() { .Some(h) => h, .None => return false }
+    let raw = match req.header("x-csrf-token") {
+        .Some(v) => v.clone(),
+        .None => match body_token { .Some(v) => v.clone(), .None => return false },
+    }
+    csrf_matches(stored, raw, p.session_expires_at, now_sec())
+}
+
+pub fn challenge_header(cfg: ApiConfig, scope: str, err: str) -> str {
+    if err.is_empty() {
+        "Bearer resource_metadata=\"${cfg.public_origin}/.well-known/oauth-protected-resource/mcp\", scope=\"$scope\""
+    } else {
+        "Bearer error=\"$err\", resource_metadata=\"${cfg.public_origin}/.well-known/oauth-protected-resource/mcp\", scope=\"$scope\""
+    }
+}
+
+pub fn has_query_token(req: http.Request) -> bool {
+    let pairs = query_pairs(req)
+    query_has(pairs, "access_token") || query_has(pairs, "refresh_token") || query_has(pairs, "id_token") || query_has(pairs, "token")
+}
+
+pub fn without_scope(scopes: Vec<str>, drop: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in scopes {
+        if s != drop { out.push(s.clone()) }
+    }
+    out
+}

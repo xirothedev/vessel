@@ -1,0 +1,12 @@
+namespace store
+
+/// Migration 0011: per-scope tenant policy and runtime settings (including OAuth/API-key/code-mode
+/// caps). Policy is non-secret JSON managed through the admin API and audited.
+pub fn settings_tables() -> Vec<Table> {
+    [
+        table("tenant_settings", 11, true, [
+            txt("settings_key"), txt("settings_json"), int("updated_at"), txt("updated_by"),
+        ]).with_unique(["settings_key"]),
+        table("usage_ledger", 11, true, [txt("tool"), int("credits"), int("recorded_at")]).with_index(["tool"]).frozen(),
+    ]
+}

@@ -1,0 +1,149 @@
+namespace store
+
+pub fn pg_put_oauth_client(cfg: PgConfig, input: OAuthClientInput) -> OAuthClientRow needs { PgHost } fails { StoreError } {
+    if input.client_id.is_empty() || input.client_name.is_empty() || input.redirect_uris_json.len() < 2 { fail StoreError.Conflict { detail: "invalid oauth client" } }
+    let c = pg_open_write(cfg, core.TenantScope.Public)?
+    defer pg_close(move c)
+    let id = pg_insert(mut c, "INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, grant_types, response_types, token_endpoint_auth_method, registration_kind, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", [pt(input.client_id), pt(input.client_name), pt(input.redirect_uris_json), pt(input.grant_types), pt(input.response_types), pt(input.token_endpoint_auth_method), pt(input.registration_kind), pu(input.created_at), pg_pot_u64(input.expires_at)])?
+    pg_commit(mut c)?
+    OAuthClientRow { id, client_id: input.client_id.clone(), client_name: input.client_name.clone(), redirect_uris_json: input.redirect_uris_json.clone(), grant_types: input.grant_types.clone(), response_types: input.response_types.clone(), token_endpoint_auth_method: input.token_endpoint_auth_method.clone(), registration_kind: input.registration_kind.clone(), created_at: input.created_at, expires_at: input.expires_at }
+}
+
+pub fn pg_find_oauth_client(cfg: PgConfig, client_id: str) -> Option<OAuthClientRow> needs { PgHost } fails { StoreError } {
+    if client_id.is_empty() { return .None }
+    let c = pg_open_read(cfg, core.TenantScope.Public)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_client_cols()} FROM oauth_clients WHERE client_id = ?1 LIMIT 1", [pt(client_id)])?
+    if rs.len() == 0 { .None } else { .Some(pg_client_at(rs, 0)) }
+}
+
+pub fn pg_prune_oauth_clients(cfg: PgConfig, now: u64) -> u64 needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, core.TenantScope.Public)?
+    defer pg_close(move c)
+    let changed = pg_run(mut c, "DELETE FROM oauth_clients WHERE registration_kind = 'dcr' AND expires_at IS NOT NULL AND expires_at <= ?1", [pu(now)])?
+    pg_commit(mut c)?
+    changed.to_u64()
+}
+
+pub fn pg_put_cimd_cache(cfg: PgConfig, input: CimdCacheRow) -> bool needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, core.TenantScope.Public)?
+    defer pg_close(move c)
+    let found = pg_query(mut c, "SELECT id FROM oauth_cimd_cache WHERE client_id = ?1 LIMIT 1", [pt(input.client_id)])?
+    if found.len() == 0 {
+        let _ = pg_run(mut c, "INSERT INTO oauth_cimd_cache (client_id, document_json, fetched_at, expires_at, etag, last_modified) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [pt(input.client_id), pt(input.document_json), pu(input.fetched_at), pu(input.expires_at), pot(input.etag), pot(input.last_modified)])?
+    } else {
+        let id = pcell_i64(found, 0, 0)
+        let _ = pg_run(mut c, "UPDATE oauth_cimd_cache SET document_json = ?2, fetched_at = ?3, expires_at = ?4, etag = ?5, last_modified = ?6 WHERE id = ?1", [pi(id), pt(input.document_json), pu(input.fetched_at), pu(input.expires_at), pot(input.etag), pot(input.last_modified)])?
+    }
+    pg_commit(mut c)?
+    true
+}
+
+pub fn pg_find_cimd_cache(cfg: PgConfig, client_id: str) -> Option<CimdCacheRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, core.TenantScope.Public)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT client_id, document_json, fetched_at, expires_at, etag, last_modified FROM oauth_cimd_cache WHERE client_id = ?1 LIMIT 1", [pt(client_id)])?
+    if rs.len() == 0 { .None } else { .Some(pg_cimd_at(rs, 0)) }
+}
+
+pub fn pg_insert_grant_conn(mut c: pg.Conn, scope: core.TenantScope, input: OAuthGrantInput) -> i64 needs { PgHost } fails { StoreError } {
+    let p = pg_scope_params(scope)
+    for v in [pt(input.client_id), pt(input.principal_subject), pt(input.resource), pt(input.scopes), pt(input.mode), pt(input.tool_config_json), poi(input.credential_id), pu(input.created_at)] { p.push(v.clone()) }
+    pg_insert(mut c, "INSERT INTO oauth_grants (tenant_id, visibility, scope_key, client_id, principal_subject, resource, scopes, mode, tool_config_json, credential_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+}
+
+pub fn pg_put_oauth_grant(cfg: PgConfig, scope: core.TenantScope, input: OAuthGrantInput) -> i64 needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    if input.credential_id is .Some(cid) { pg_guard_ref(mut c, scope, "credentials", cid)? }
+    let id = pg_insert_grant_conn(mut c, scope, input)?
+    pg_commit(mut c)?
+    id
+}
+
+pub fn pg_get_oauth_grant(cfg: PgConfig, scope: core.TenantScope, id: i64) -> Option<OAuthGrantRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_grant_cols()} FROM oauth_grants WHERE id = ?1 AND scope_key = ?2 LIMIT 1", [pi(id), pt(scope.key())])?
+    if rs.len() == 0 { .None } else { .Some(pg_grant_at(rs, 0)) }
+}
+
+pub fn pg_find_oauth_grant_by_credential(cfg: PgConfig, scope: core.TenantScope, credential_id: i64) -> Option<OAuthGrantRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_grant_cols()} FROM oauth_grants WHERE credential_id = ?1 AND scope_key = ?2 ORDER BY id DESC LIMIT 1", [pi(credential_id), pt(scope.key())])?
+    if rs.len() == 0 { .None } else { .Some(pg_grant_at(rs, 0)) }
+}
+
+pub fn pg_revoke_oauth_grant(cfg: PgConfig, scope: core.TenantScope, id: i64, at: u64) -> bool needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let found = pg_query(mut c, "SELECT id FROM oauth_grants WHERE id = ?1 AND scope_key = ?2 LIMIT 1", [pi(id), pt(scope.key())])?
+    if found.len() == 0 { return false }
+    let _ = pg_run(mut c, "UPDATE oauth_grants SET revoked_at = COALESCE(revoked_at, ?3) WHERE id = ?1 AND scope_key = ?2", [pi(id), pt(scope.key()), pu(at)])?
+    let _ = pg_run(mut c, "UPDATE oauth_token_families SET revoked_at = COALESCE(revoked_at, ?3) WHERE scope_key = ?1 AND grant_id = ?2", [pt(scope.key()), pi(id), pu(at)])?
+    let _ = pg_run(mut c, "UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, ?3) WHERE scope_key = ?1 AND grant_id = ?2", [pt(scope.key()), pi(id), pu(at)])?
+    pg_commit(mut c)?
+    true
+}
+
+pub fn pg_put_consent_request(cfg: PgConfig, scope: core.TenantScope, input: ConsentRequestInput) -> i64 needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let p = pg_scope_params(scope)
+    for v in [pt(input.request_hash), pt(input.client_id), pt(input.client_name), pt(input.redirect_uri), pt(input.response_type), pot(input.state), pt(input.code_challenge), pt(input.code_challenge_method), pt(input.resource), pt(input.scopes), pt(input.mode), pot(input.requested_tool_config_json), pt(input.effective_tool_config_json), pt(input.session_hash), pt(input.principal_subject), pu(input.created_at), pu(input.expires_at), pt("pending")] { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO oauth_consent_requests (tenant_id, visibility, scope_key, request_hash, client_id, client_name, redirect_uri, response_type, state, code_challenge, code_challenge_method, resource, scopes, mode, requested_tool_config_json, effective_tool_config_json, session_hash, principal_subject, created_at, expires_at, decision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)", p)?
+    pg_commit(mut c)?
+    id
+}
+
+pub fn pg_get_consent_request(cfg: PgConfig, scope: core.TenantScope, request_hash: str) -> Option<ConsentRequestRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_consent_cols()} FROM oauth_consent_requests WHERE request_hash = ?1 AND scope_key = ?2 LIMIT 1", [pt(request_hash), pt(scope.key())])?
+    if rs.len() == 0 { .None } else { .Some(pg_consent_at(rs, 0)) }
+}
+
+pub fn pg_insert_code_conn(mut c: pg.Conn, scope: core.TenantScope, input: AuthCodeInput) -> AuthCodeRow needs { PgHost } fails { StoreError } {
+    let p = pg_scope_params(scope)
+    for v in [pt(input.code_hash), pt(input.client_id), pt(input.redirect_uri), pt(input.code_challenge), pt(input.code_challenge_method), pt(input.resource), pt(input.scopes), pt(input.mode), pt(input.tool_config_json), pt(input.principal_subject), poi(input.grant_id), poi(input.credential_id), pt(input.session_hash), pu(input.created_at), pu(input.expires_at)] { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO oauth_auth_codes (tenant_id, visibility, scope_key, code_hash, client_id, redirect_uri, code_challenge, code_challenge_method, resource, scopes, mode, tool_config_json, principal_subject, grant_id, credential_id, session_hash, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)", p)?
+    let rs = pg_query(mut c, "SELECT ${pg_code_cols()} FROM oauth_auth_codes WHERE id = ?1 LIMIT 1", [pi(id)])?
+    pg_code_at(rs, 0)
+}
+
+pub fn pg_put_auth_code(cfg: PgConfig, scope: core.TenantScope, input: AuthCodeInput) -> i64 needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let made = pg_insert_code_conn(mut c, scope, input)?
+    pg_commit(mut c)?
+    made.id
+}
+
+pub fn pg_find_auth_code_auth(cfg: PgConfig, code_hash: str) -> Option<AuthCodeRow> needs { PgHost } fails { StoreError } {
+    if code_hash.is_empty() { return .None }
+    let c = pg_auth_begin(cfg, "code", code_hash, "", true)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_code_cols()} FROM oauth_auth_codes WHERE code_hash = ?1 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [pt(code_hash)])?
+    if rs.len() == 0 { .None } else { .Some(pg_code_at(rs, 0)) }
+}
+
+pub fn pg_decide_consent(cfg: PgConfig, scope: core.TenantScope, request_hash: str, session_hash: str, decision: str, now: u64, code: Option<AuthCodeInput>) -> ConsentOutcome needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_consent_cols()} FROM oauth_consent_requests WHERE request_hash = ?1 AND scope_key = ?2 LIMIT 1", [pt(request_hash), pt(scope.key())])?
+    if rs.len() == 0 { return ConsentOutcome.NotFound }
+    let row = pg_consent_at(rs, 0)
+    if row.consumed_at.is_some() || row.expires_at <= now || row.session_hash != session_hash { return ConsentOutcome.ExpiredOrConsumed }
+    if decision != "approve" && decision != "deny" { return ConsentOutcome.ExpiredOrConsumed }
+    if decision == "approve" && code.is_none() { return ConsentOutcome.ExpiredOrConsumed }
+    let changed = pg_run(mut c, "UPDATE oauth_consent_requests SET consumed_at = ?3, decision = ?4 WHERE id = ?1 AND consumed_at IS NULL AND expires_at > ?2", [pi(row.id), pu(now), pu(now), pt(decision)])?
+    if changed <= 0 { return ConsentOutcome.ExpiredOrConsumed }
+    if decision == "approve" {
+        let made = pg_insert_code_conn(mut c, scope, code ?? fail StoreError.Conflict { detail: "missing authorization code input" })?
+        pg_commit(mut c)?
+        return ConsentOutcome.Approved { code: made }
+    }
+    pg_commit(mut c)?
+    ConsentOutcome.Denied
+}

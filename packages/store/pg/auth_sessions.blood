@@ -1,0 +1,46 @@
+namespace store
+
+pub fn pg_create_session(cfg: PgConfig, scope: core.TenantScope, input: SessionInput) -> i64 needs { PgHost } fails { StoreError } {
+    if input.session_hash.len() < 32 || input.csrf_hash.len() < 32 { fail StoreError.Conflict { detail: "session hashes are too short" } }
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let p = pg_scope_params(scope)
+    for v in [pt(input.session_hash), pt(input.csrf_hash), pt(input.principal_subject), pt(input.role), pt(input.scopes), pt(input.auth_kind), pu(input.created_at), pu(input.expires_at), pu(input.last_seen_at)] { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO sessions (tenant_id, visibility, scope_key, session_hash, csrf_hash, principal_subject, role, scopes, auth_kind, created_at, expires_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)", p)?
+    pg_commit(mut c)?
+    id
+}
+
+/// Narrow authentication boundary: cross-scope session lookup by hash only.
+pub fn pg_find_session_auth(cfg: PgConfig, session_hash: str) -> Option<SessionRow> needs { PgHost } fails { StoreError } {
+    if session_hash.is_empty() { return .None }
+    let c = pg_auth_begin(cfg, "session", session_hash, "", true)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_session_cols()} FROM sessions WHERE session_hash = ?1 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [pt(session_hash)])?
+    if rs.len() == 0 { .None } else { .Some(pg_session_at(rs, 0)) }
+}
+
+pub fn pg_touch_session(cfg: PgConfig, scope: core.TenantScope, id: i64, at: u64) -> bool needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let changed = pg_run(mut c, "UPDATE sessions SET last_seen_at = ?3 WHERE id = ?1 AND scope_key = ?2 AND revoked_at IS NULL", [pi(id), pt(scope.key()), pu(at)])?
+    pg_commit(mut c)?
+    changed > 0
+}
+
+pub fn pg_rotate_session_csrf(cfg: PgConfig, scope: core.TenantScope, id: i64, csrf_hash: str, at: u64) -> bool needs { PgHost } fails { StoreError } {
+    if csrf_hash.len() < 32 { fail StoreError.Conflict { detail: "csrf hash is too short" } }
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let changed = pg_run(mut c, "UPDATE sessions SET csrf_hash = ?3, last_seen_at = ?4 WHERE id = ?1 AND scope_key = ?2 AND revoked_at IS NULL", [pi(id), pt(scope.key()), pt(csrf_hash), pu(at)])?
+    pg_commit(mut c)?
+    changed > 0
+}
+
+pub fn pg_revoke_session(cfg: PgConfig, scope: core.TenantScope, id: i64, at: u64) -> bool needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let changed = pg_run(mut c, "UPDATE sessions SET revoked_at = COALESCE(revoked_at, ?3) WHERE id = ?1 AND scope_key = ?2", [pi(id), pt(scope.key()), pu(at)])?
+    pg_commit(mut c)?
+    changed > 0
+}

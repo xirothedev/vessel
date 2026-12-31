@@ -1,0 +1,23 @@
+namespace store
+
+pub struct UsageTotal {
+    pub name: str
+    pub calls: u64
+    pub credits: u64
+}
+
+pub const USAGE_QUERY: str = "SELECT tool, count(*), sum(credits) FROM usage_ledger WHERE scope_key = ?1 GROUP BY tool ORDER BY tool"
+pub const USAGE_INSERT: str = "INSERT INTO usage_ledger (tenant_id, visibility, scope_key, tool, credits, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+
+/// Compile reads against the registered columns and the additive ALTERs. A missing table,
+/// even with the expected migration history, must take the replica out of rotation.
+pub fn readiness_queries() -> Vec<str> {
+    let out: Vec<str> = []
+    for tb in all_tables() {
+        let cols = [c.name.clone() for c in tb.all_columns()]
+        if tb.name == "sources" { cols.push("enabled") }
+        if tb.name == "ingestion_jobs" { cols.push("source_kind, source_locator, profile, version, payload_json, retry_of") }
+        out.push("SELECT ${std.text.join(cols, ",")} FROM ${tb.name} WHERE 1 = 0")
+    }
+    out
+}

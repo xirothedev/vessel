@@ -1,0 +1,29 @@
+namespace vessel_api
+
+pub extern service WorkspaceReader {
+    fn read(path: [u8], mut out: [u8]) -> i64 = "vessel_manifest"
+}
+
+pub fn workspace_inputs(path: str, cfg: ApiConfig, mut manifests: Vec<resolver.ManifestInput>, mut locks: Vec<resolver.LockfileInput>) needs { WorkspaceReader } fails { core.CoreError } {
+    let allowed = false
+    if cfg.profile != DeploymentProfile.Hosted && path.starts_with("/") {
+        for root in cfg.allowed_roots {
+            if root.starts_with("/") && (path == root || path.starts_with("$root/")) { allowed = true }
+        }
+    }
+    if !allowed { fail core.CoreError.WorkspacePathDenied { path: "" } }
+    for name in ["package.json", "package-lock.json", "bun.lock", "pnpm-lock.yaml", "yarn.lock"] {
+        let data: Vec<u8> = Vec.filled(resolver.MAX_INLINE_FILE_BYTES + 1, 0)
+        let n = WorkspaceReader.read(std.bytes.of_str("$path/$name"), mut data)
+        if n == -2 { continue }
+        if n < 0 { fail core.CoreError.WorkspacePathDenied { path: "" } }
+        if n.to_u64() > resolver.MAX_INLINE_FILE_BYTES { fail core.CoreError.PayloadTooLarge { detail: "workspace file exceeds byte cap" } }
+        let content = std.text.from_utf8(data.slice(0, n.to_u64())) ?? fail core.CoreError.InvalidManifest { detail: "invalid UTF-8" }
+        if name == "package.json" {
+            manifests.push(resolver.ManifestInput { path: name.clone(), ecosystem: "npm", content })
+        } else {
+            let eco = if name == "bun.lock" { "bun" } else if name == "yarn.lock" { "yarn" } else if name == "pnpm-lock.yaml" { "pnpm" } else { "npm" }
+            locks.push(resolver.LockfileInput { path: name.clone(), ecosystem: eco, content })
+        }
+    }
+}

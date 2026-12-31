@@ -1,0 +1,71 @@
+namespace store
+
+/// Split a space-delimited scope string, dropping blanks.
+pub fn auth_scope_tokens(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(" ") {
+        let p = part.trim()
+        if p.len() > 0u64 { out.push(p.clone()) }
+    }
+    out
+}
+
+pub fn auth_scope_subset(narrow: str, wide: str) -> bool {
+    let allowed = auth_scope_tokens(wide)
+    for s in auth_scope_tokens(narrow) {
+        if !allowed.contains(s.clone()) { return false }
+    }
+    true
+}
+
+pub fn auth_scope_same(a: str, b: str) -> bool {
+    auth_scope_subset(a, b) && auth_scope_subset(b, a)
+}
+
+/// `direct` is always a narrowing of `code`; `code` may not arise from `direct`.
+pub fn auth_mode_narrowed(code_mode: str, narrowed: str) -> bool {
+    if narrowed == "direct" { return true }
+    if narrowed == "code" && code_mode == "code" { return true }
+    false
+}
+
+/// Boundary validation for an authorization-code exchange: every persisted artifact must
+/// agree with the narrowed credential/token request and stay a subset of the consumed code.
+pub fn auth_exchange_valid(code: AuthCodeRow, input: OAuthExchangeInput) -> bool {
+    if input.credential.kind != "mcp_oauth_grant" { return false }
+    if !auth_scope_subset(input.credential.scopes, code.scopes) { return false }
+    if !auth_mode_narrowed(code.mode, input.credential.mode) { return false }
+    if input.credential.tool_config_json != code.tool_config_json { return false }
+    if input.grant.client_id != code.client_id || input.grant.principal_subject != code.principal_subject || input.grant.resource != code.resource { return false }
+    if !auth_scope_same(input.grant.scopes, input.credential.scopes) { return false }
+    if input.grant.mode != input.credential.mode { return false }
+    if input.grant.tool_config_json != input.credential.tool_config_json { return false }
+    if input.access.kind != "access" || input.refresh.kind != "refresh" { return false }
+    if input.access.client_id != code.client_id || input.access.principal_subject != code.principal_subject || input.access.resource != code.resource { return false }
+    if input.refresh.client_id != code.client_id || input.refresh.principal_subject != code.principal_subject || input.refresh.resource != code.resource { return false }
+    if !auth_scope_same(input.access.scopes, input.credential.scopes) || !auth_scope_same(input.refresh.scopes, input.credential.scopes) { return false }
+    if input.access.mode != input.credential.mode || input.refresh.mode != input.credential.mode { return false }
+    if input.access.tool_config_json != input.credential.tool_config_json || input.refresh.tool_config_json != input.credential.tool_config_json { return false }
+    if input.access.family_hash != input.family.family_hash || input.refresh.family_hash != input.family.family_hash { return false }
+    if input.access.expires_at <= input.access.created_at || input.refresh.expires_at <= input.refresh.created_at { return false }
+    if input.access.token_hash == input.refresh.token_hash || input.access.token_hash.is_empty() || input.refresh.token_hash.is_empty() { return false }
+    if input.credential.prefix.is_empty() || input.credential.secret_hash.is_empty() || input.family.family_hash.is_empty() { return false }
+    true
+}
+
+/// Boundary check for refresh rotation: rotated tokens can only narrow the previous scopes/mode.
+pub fn auth_rotation_valid(old: OAuthTokenRow, new_access: OAuthTokenRecord, new_refresh: OAuthTokenRecord, client_id: str) -> bool {
+    if old.kind != "refresh" || old.client_id != client_id { return false }
+    if new_access.kind != "access" || new_refresh.kind != "refresh" { return false }
+    if !auth_scope_subset(new_access.scopes, old.scopes) { return false }
+    if !auth_scope_subset(new_refresh.scopes, old.scopes) { return false }
+    if !auth_mode_narrowed(old.mode, new_access.mode) || !auth_mode_narrowed(old.mode, new_refresh.mode) { return false }
+    if new_access.client_id != old.client_id || new_refresh.client_id != old.client_id { return false }
+    if new_access.principal_subject != old.principal_subject || new_refresh.principal_subject != old.principal_subject { return false }
+    if new_access.resource != old.resource || new_refresh.resource != old.resource { return false }
+    if new_access.token_hash.is_empty() || new_refresh.token_hash.is_empty() { return false }
+    if new_access.token_hash == new_refresh.token_hash { return false }
+    if new_access.tool_config_json != new_refresh.tool_config_json { return false }
+    if new_access.tool_config_json != old.tool_config_json { return false }
+    true
+}

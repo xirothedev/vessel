@@ -1,0 +1,157 @@
+namespace store
+
+pub fn sq_insert_family_conn(mut db: bsqlite.Database, scope: core.TenantScope, family: TokenFamilyInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let p = scope_params(scope)
+    for v in [vt(family.family_hash), vi(family.grant_id), vu(family.created_at)] { p.push(v.clone()) }
+    sq_insert(mut db, "INSERT INTO oauth_token_families (tenant_id, visibility, scope_key, family_hash, grant_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", p)?
+}
+
+pub fn sq_insert_token_conn(mut db: bsqlite.Database, scope: core.TenantScope, rec: OAuthTokenRecord) -> OAuthTokenRow needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let p = scope_params(scope)
+    for v in [vt(rec.token_hash), vt(rec.kind), vt(rec.family_hash), vi(rec.grant_id), voi(rec.credential_id), vt(rec.client_id), vt(rec.principal_subject), vt(rec.resource), vt(rec.scopes), vt(rec.mode), vt(rec.tool_config_json), vu(rec.created_at), vu(rec.expires_at)] { p.push(v.clone()) }
+    let id = sq_insert(mut db, "INSERT INTO oauth_tokens (tenant_id, visibility, scope_key, token_hash, kind, family_hash, grant_id, credential_id, client_id, principal_subject, resource, scopes, mode, tool_config_json, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)", p)?
+    OAuthTokenRow {
+        id, scope_key: scope.key(), tenant_id: scope_row(scope).tenant_id, visibility: "private",
+        token_hash: rec.token_hash.clone(), kind: rec.kind.clone(), family_hash: rec.family_hash.clone(), grant_id: rec.grant_id,
+        credential_id: rec.credential_id, client_id: rec.client_id.clone(), principal_subject: rec.principal_subject.clone(),
+        resource: rec.resource.clone(), scopes: rec.scopes.clone(), mode: rec.mode.clone(), tool_config_json: rec.tool_config_json.clone(),
+        created_at: rec.created_at, expires_at: rec.expires_at, used_at: .None, revoked_at: .None,
+    }
+}
+
+priv fn sq_revoke_family_conn(mut db: bsqlite.Database, scope: core.TenantScope, family_hash: str, now: u64) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let _ = sq_run(mut db, "UPDATE oauth_token_families SET revoked_at = COALESCE(revoked_at, ?3) WHERE scope_key = ?1 AND family_hash = ?2", [vt(scope.key()), vt(family_hash), vu(now)])?
+    let _ = sq_run(mut db, "UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, ?3) WHERE scope_key = ?1 AND family_hash = ?2", [vt(scope.key()), vt(family_hash), vu(now)])?
+}
+
+/// Atomic authorization-code redemption: consume the code, create its grant credential/grant,
+/// family and both opaque tokens in one SQLite write transaction.
+pub fn sq_exchange_auth_code(cfg: SqliteConfig, code_hash: str, now: u64, input: OAuthExchangeInput) -> Option<OAuthTokenPair> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if code_hash.is_empty() { return .None }
+    let db = sq_writer(cfg)?
+    defer bsqlite.Database.close(move db)
+    sq_require_schema(mut db)?
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let rs = sq_query(mut db, "SELECT ${sq_code_cols()} FROM oauth_auth_codes WHERE code_hash = ?1 AND consumed_at IS NULL AND expires_at > ?2 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [vt(code_hash), vu(now)])?
+    if rs.len() == 0 { sq_exec(mut db, "COMMIT")?; return .None }
+    let code = sq_code_at(rs, 0)
+    let .Some(scope) = scope_from_key(code.scope_key) else { sq_exec(mut db, "COMMIT")?; return .None }
+    if scope == core.TenantScope.Public {
+        sq_exec(mut db, "COMMIT")?
+        return .None
+    }
+    sq_require_tenant(mut db, scope)?
+    if !auth_exchange_valid(code, input) {
+        sq_exec(mut db, "COMMIT")?
+        return .None
+    }
+    let changed = sq_run(mut db, "UPDATE oauth_auth_codes SET consumed_at = ?2 WHERE id = ?1 AND consumed_at IS NULL AND expires_at > ?2", [vi(code.id), vu(now)])?
+    if changed <= 0 { sq_exec(mut db, "COMMIT")?; return .None }
+    let cred_in = CredentialInput {
+        kind: input.credential.kind.clone(), label: input.credential.label.clone(), prefix: input.credential.prefix.clone(), secret_hash: input.credential.secret_hash.clone(),
+        scopes: input.credential.scopes.clone(), mode: input.credential.mode.clone(), tool_config_json: input.credential.tool_config_json.clone(),
+        created_by: code.principal_subject.clone(), expires_at: input.credential.expires_at.clone(),
+    }
+    let cred_id = sq_put_credential_row(mut db, scope, cred_in)?
+    let grant_id = sq_insert_grant_conn(mut db, scope, OAuthGrantInput {
+        client_id: code.client_id.clone(), principal_subject: code.principal_subject.clone(), resource: code.resource.clone(),
+        scopes: input.credential.scopes.clone(), mode: input.credential.mode.clone(), tool_config_json: input.credential.tool_config_json.clone(),
+        credential_id: .Some(cred_id), created_at: now,
+    })?
+    let family = TokenFamilyInput { family_hash: input.family.family_hash.clone(), grant_id, created_at: now }
+    let family_id = sq_insert_family_conn(mut db, scope, family)?
+    let access = OAuthTokenRecord {
+        token_hash: input.access.token_hash.clone(), kind: "access", family_hash: input.family.family_hash.clone(), grant_id,
+        credential_id: .Some(cred_id), client_id: code.client_id.clone(), principal_subject: code.principal_subject.clone(),
+        resource: code.resource.clone(), scopes: input.access.scopes.clone(), mode: input.access.mode.clone(), tool_config_json: input.access.tool_config_json.clone(),
+        created_at: now, expires_at: input.access.expires_at,
+    }
+    let refresh = OAuthTokenRecord {
+        token_hash: input.refresh.token_hash.clone(), kind: "refresh", family_hash: input.family.family_hash.clone(), grant_id,
+        credential_id: .Some(cred_id), client_id: code.client_id.clone(), principal_subject: code.principal_subject.clone(),
+        resource: code.resource.clone(), scopes: input.refresh.scopes.clone(), mode: input.refresh.mode.clone(), tool_config_json: input.refresh.tool_config_json.clone(),
+        created_at: now, expires_at: input.refresh.expires_at,
+    }
+    let access_row = sq_insert_token_conn(mut db, scope, access)?
+    let refresh_row = sq_insert_token_conn(mut db, scope, refresh)?
+    sq_exec(mut db, "COMMIT")?
+    .Some(OAuthTokenPair { access: access_row, refresh: refresh_row, family_id })
+}
+
+/// Narrow authentication boundary: cross-scope OAuth token lookup by hash.
+pub fn sq_find_oauth_token_auth(cfg: SqliteConfig, token_hash: str) -> Option<OAuthTokenRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if token_hash.is_empty() { return .None }
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT ${sq_token_cols()} FROM oauth_tokens WHERE token_hash = ?1 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [vt(token_hash)])?
+    if rs.len() == 0 { .None } else { .Some(sq_token_at(rs, 0)) }
+}
+
+pub fn sq_rotate_refresh_token(cfg: SqliteConfig, token_hash: str, client_id: str, new_access: OAuthTokenRecord, new_refresh: OAuthTokenRecord, now: u64) -> RefreshOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_writer(cfg)?
+    defer bsqlite.Database.close(move db)
+    sq_require_schema(mut db)?
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let rs = sq_query(mut db, "SELECT ${sq_token_cols()} FROM oauth_tokens WHERE token_hash = ?1 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [vt(token_hash)])?
+    if rs.len() == 0 { sq_exec(mut db, "COMMIT")?; return RefreshOutcome.Invalid }
+    let old = sq_token_at(rs, 0)
+    if old.kind != "refresh" || old.client_id != client_id { sq_exec(mut db, "COMMIT")?; return RefreshOutcome.Invalid }
+    if !auth_rotation_valid(old, new_access, new_refresh, client_id) { sq_exec(mut db, "COMMIT")?; return RefreshOutcome.Invalid }
+    let .Some(scope) = scope_from_key(old.scope_key) else { sq_exec(mut db, "COMMIT")?; return RefreshOutcome.Invalid }
+    if scope == core.TenantScope.Public {
+        sq_exec(mut db, "COMMIT")?
+        return RefreshOutcome.Invalid
+    }
+    sq_require_tenant(mut db, scope)?
+    if old.used_at.is_some() {
+        sq_revoke_family_conn(mut db, scope, old.family_hash, now)?
+        sq_exec(mut db, "COMMIT")?
+        return RefreshOutcome.Reused
+    }
+    if old.revoked_at.is_some() || old.expires_at <= now { sq_exec(mut db, "COMMIT")?; return RefreshOutcome.Invalid }
+    let fam = sq_query(mut db, "SELECT revoked_at FROM oauth_token_families WHERE scope_key = ?1 AND family_hash = ?2 LIMIT 1", [vt(scope.key()), vt(old.family_hash)])?
+    if fam.len() == 0 || cell_opt_i64(fam, 0, 0).is_some() { sq_exec(mut db, "COMMIT")?; return RefreshOutcome.Invalid }
+    let changed = sq_run(mut db, "UPDATE oauth_tokens SET used_at = ?2 WHERE id = ?1 AND used_at IS NULL", [vi(old.id), vu(now)])?
+    if changed <= 0 {
+        sq_revoke_family_conn(mut db, scope, old.family_hash, now)?
+        sq_exec(mut db, "COMMIT")?
+        return RefreshOutcome.Reused
+    }
+    let access_in = OAuthTokenRecord {
+        token_hash: new_access.token_hash.clone(), kind: "access", family_hash: old.family_hash.clone(), grant_id: old.grant_id,
+        credential_id: old.credential_id, client_id: old.client_id.clone(), principal_subject: old.principal_subject.clone(),
+        resource: old.resource.clone(), scopes: new_access.scopes.clone(), mode: new_access.mode.clone(), tool_config_json: new_access.tool_config_json.clone(),
+        created_at: now, expires_at: new_access.expires_at,
+    }
+    let refresh_in = OAuthTokenRecord {
+        token_hash: new_refresh.token_hash.clone(), kind: "refresh", family_hash: old.family_hash.clone(), grant_id: old.grant_id,
+        credential_id: old.credential_id, client_id: old.client_id.clone(), principal_subject: old.principal_subject.clone(),
+        resource: old.resource.clone(), scopes: new_refresh.scopes.clone(), mode: new_refresh.mode.clone(), tool_config_json: new_refresh.tool_config_json.clone(),
+        created_at: now, expires_at: new_refresh.expires_at,
+    }
+    let access_row = sq_insert_token_conn(mut db, scope, access_in)?
+    let refresh_row = sq_insert_token_conn(mut db, scope, refresh_in)?
+    sq_exec(mut db, "COMMIT")?
+    RefreshOutcome.Rotated { access: access_row, refresh: refresh_row }
+}
+
+pub fn sq_revoke_oauth_token(cfg: SqliteConfig, token_hash: str, now: u64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if token_hash.is_empty() { return false }
+    let db = sq_writer(cfg)?
+    defer bsqlite.Database.close(move db)
+    sq_require_schema(mut db)?
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let rs = sq_query(mut db, "SELECT ${sq_token_cols()} FROM oauth_tokens WHERE token_hash = ?1 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [vt(token_hash)])?
+    if rs.len() == 0 { sq_exec(mut db, "COMMIT")?; return false }
+    let row = sq_token_at(rs, 0)
+    let .Some(scope) = scope_from_key(row.scope_key) else { sq_exec(mut db, "COMMIT")?; return false }
+    if scope == core.TenantScope.Public {
+        sq_exec(mut db, "COMMIT")?
+        return false
+    }
+    sq_require_tenant(mut db, scope)?
+    let _ = sq_run(mut db, "UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, ?2) WHERE id = ?1", [vi(row.id), vu(now)])?
+    if row.kind == "refresh" { sq_revoke_family_conn(mut db, scope, row.family_hash, now)? }
+    sq_exec(mut db, "COMMIT")?
+    true
+}

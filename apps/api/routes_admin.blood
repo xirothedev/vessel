@@ -1,0 +1,278 @@
+namespace vessel_api
+
+fn admin_job_status_filter_match(row: store.JobRow, status: str) -> bool {
+    let mapped = if row.state == "succeeded" { "done" } else { row.state.clone() }
+    mapped == status
+}
+
+pub fn handle_admin_jobs_list(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    let pairs = query_pairs(req)
+    let status_filter = query_get(pairs, "status")
+    let jobs = store.Store.list_jobs(auth.scope) ?? return err_code("internal", "store unavailable", rid)
+    let out = "["
+    let first = true
+    for i in 0..jobs.len() {
+        let j = jobs[i].clone()
+        if status_filter is .Some(sf) { if !admin_job_status_filter_match(j, sf) { continue } }
+        if !first { out.push(",") } else { first = false }
+        out.push(job_row_json(j))
+    }
+    out.push("]")
+    json_ok(200u16, "{\"requestId\":${jq(rid)},\"jobs\":$out}")
+}
+
+pub fn handle_admin_queue_state(cfg: ApiConfig, req: http.Request, rid: str, state: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    let body = body_text(req) ?? ""
+    if !admin_csrf(req, auth, doc_str(body, "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
+    let target = if state == "paused" { "paused" } else if state == "draining" { "draining" } else { "running" }
+    let applied = store.Store.set_queue_control(auth.scope, target, auth.subject, "admin_api") ?? return err_code("internal", "queue control update failed", rid)
+    let cur = if applied == "paused" || applied == "draining" || applied == "running" { applied } else { target.clone() }
+    let action = if cur == "paused" { "pause" } else if cur == "draining" { "drain" } else { "resume" }
+    if !admin_audit(auth, action, ("queue", "default"), "{\"state\":${jq(cur)}}") { return err_code("internal", "audit unavailable", rid) }
+    let paused = cur == "paused"
+    let draining = cur == "draining"
+    json_ok(200u16, "{\"state\":${jq(cur)},\"paused\":${jbool(paused)},\"draining\":${jbool(draining)},\"requestId\":${jq(rid)}}")
+}
+
+pub fn handle_admin_jobs_cancel(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    if !is_json_content(req) { return err_code("invalid_request", "application/json content-type required", rid) }
+    let text = body_text(req) ?? return err_code("invalid_request", "invalid body", rid)
+    if !admin_csrf(req, auth, doc_str(text, "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
+    let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
+    if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
+    let all = doc_bool(text, "all") ?? false
+    let reason = doc_str(text, "reason") ?? "admin_cancel"
+    if reason.len() > 512u64 { return err_code("invalid_request", "reason too long", rid) }
+    let ids: Vec<i64> = []
+    let id_text: Vec<str> = []
+    if all {
+        let jobs = store.Store.list_jobs(auth.scope) ?? return err_code("internal", "store unavailable", rid)
+        for i in 0..jobs.len() {
+            let j = jobs[i].clone()
+            if j.state == "queued" || j.state == "running" {
+                ids.push(j.id)
+                id_text.push("${j.id}".clone())
+            }
+        }
+    } else {
+        let raw_ids = doc_strs(text, "ids") ?? return err_code("invalid_request", "ids or all is required", rid)
+        if raw_ids.len() == 0u64 { return err_code("invalid_request", "ids must not be empty", rid) }
+        for i in 0..raw_ids.len() {
+            let parsed = parse_u64_text(raw_ids[i].trim()) ?? return err_code("invalid_request", "invalid job id", rid)
+            if parsed == 0u64 || parsed > 9223372036854775807u64 { return err_code("invalid_request", "invalid job id", rid) }
+            ids.push(parsed.to_i64())
+            id_text.push("${parsed}".clone())
+        }
+    }
+    let res = if ids.len() == 0u64 {
+        store.BulkCancelResult { affected: 0u64, queued_cancelled: 0u64, running_requested: 0u64 }
+    } else {
+        store.Store.bulk_cancel_jobs(auth.scope, ids, reason, auth.subject) ?? return err_code("not_found", "one or more jobs were not found", rid)
+    }
+    let target = join_csv(id_text)
+    if !admin_audit(auth, "job.bulk_cancel", ("ingestion_job", target), "{}") { return err_code("internal", "audit unavailable", rid) }
+    let cancelled = res.affected
+    json_ok(200u16, "{\"cancelled\":${cancelled},\"jobIds\":${jstr_array(id_text)},\"requestId\":${jq(rid)}}")
+}
+
+fn join_csv(items: Vec<str>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(items[i].clone())
+    }
+    out
+}
+
+pub fn handle_admin_jobs_retry(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    if !is_json_content(req) { return err_code("invalid_request", "application/json content-type required", rid) }
+    let text = body_text(req) ?? return err_code("invalid_request", "invalid body", rid)
+    if !admin_csrf(req, auth, doc_str(text, "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
+    let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
+    if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
+    let raw_id = doc_str(text, "id") ?? return err_code("invalid_request", "id is required", rid)
+    let parsed = parse_u64_text(raw_id.trim()) ?? return err_code("invalid_request", "invalid job id", rid)
+    if parsed == 0u64 || parsed > 9223372036854775807u64 { return err_code("invalid_request", "invalid job id", rid) }
+    let orig = match store.Store.get_job(auth.scope, parsed.to_i64()) ?? return err_code("internal", "store unavailable", rid) {
+        .Some(v) => v, .None => return err_code("not_found", "job not found", rid),
+    }
+    if orig.state != "failed" { return err_code("conflict", "only failed jobs can be retried", rid) }
+    let now = std.sys.Clock.now()
+    let input = store.JobInput {
+        coalescing_key: "retry:${orig.id}:${now}".clone(), kind: orig.kind.clone(), priority: orig.priority,
+        attempt_budget: orig.attempt_budget, library_id: orig.library_id, requested_by: auth.subject.clone(),
+        source_kind: orig.source_kind.clone(), source_locator: orig.source_locator.clone(),
+        profile: orig.profile.clone(), version: orig.version.clone(), payload_json: orig.payload_json.clone(),
+        retry_of: Option.Some(orig.id),
+    }
+    let enq = store.Store.enqueue_job(auth.scope, input) ?? return err_code("conflict", "retry job could not be enqueued", rid)
+    let new_id = match enq { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id }
+    let row = match store.Store.get_job(auth.scope, new_id) ?? return err_code("internal", "store unavailable", rid) {
+        .Some(v) => v, .None => return err_code("internal", "retry job not found", rid),
+    }
+    if !admin_audit(auth, "job.retry", ("ingestion_job", "${orig.id}".clone()), "{}") { return err_code("internal", "audit unavailable", rid) }
+    json_ok(200u16, job_row_json(row))
+}
+
+fn admin_metrics_object() -> str needs { ApiState } {
+    let text = ApiState.metrics_text()
+    "{\"prometheus\":${jq(text)}}"
+}
+
+pub fn handle_admin_diagnostics(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    let health = store.Store.health()
+    let caps = store.Store.capabilities()
+    let applied = store.Store.applied() ?? []
+    let queue_state = store.Store.get_queue_control(auth.scope) ?? "unknown"
+    let jobs = store.Store.list_jobs(auth.scope) ?? []
+    let q_queued = 0u64
+    let q_running = 0u64
+    let q_done = 0u64
+    let q_failed = 0u64
+    let q_cancel = 0u64
+    let workers = "["
+    let recent = "["
+    let w_first = true
+    let r_first = true
+    for i in 0..jobs.len() {
+        let j = jobs[i].clone()
+        if j.state == "queued" { q_queued = q_queued + 1u64 }
+        else if j.state == "running" { q_running = q_running + 1u64 }
+        else if j.state == "succeeded" { q_done = q_done + 1u64 }
+        else if j.state == "failed" { q_failed = q_failed + 1u64 }
+        else if j.state == "cancelled" { q_cancel = q_cancel + 1u64 }
+        if j.state == "running" {
+            match j.lease_owner.clone() {
+                .Some(w) => {
+                    if !w_first { workers.push(",") } else { w_first = false }
+                    let exp = match j.lease_expires_at { .Some(v) => "$v".clone(), .None => "null" }
+                    workers.push("{\"worker\":${jq(w)},\"jobId\":\"${j.id}\",\"leaseExpiresAt\":$exp}")
+                },
+                .None => (),
+            }
+        }
+        if j.state == "failed" {
+            if !r_first { recent.push(",") } else { r_first = false }
+            recent.push("{\"jobId\":\"${j.id}\",\"kind\":${jq(j.kind)},\"error\":\"job failed\",\"attempt\":${j.attempt}}")
+        }
+    }
+    workers.push("]")
+    recent.push("]")
+    let schema_version = caps.schema_version
+    let migrated = match try store.plan_migrations(applied, store.Store.migrations()) { .Ok(pending) => pending.is_empty(), .Err(_) => false }
+    let queue = "{\"state\":${jq(queue_state)},\"queued\":${q_queued},\"running\":${q_running},\"succeeded\":${q_done},\"failed\":${q_failed},\"cancelled\":${q_cancel},\"total\":${jobs.len()}}"
+    let schema = "{\"version\":${schema_version},\"migrated\":${jbool(migrated)}}"
+    let backups = "{\"preMigrationBackupSupported\":${jbool(caps.pre_migration_backup)}}"
+    let sidecars = "{\"configured\":false}"
+    let metrics_obj = admin_metrics_object()
+    let diag = "{\"ok\":${jbool(health)},\"schema\":$schema,\"queue\":$queue,\"workers\":$workers,\"backups\":$backups,\"sidecars\":$sidecars,\"recentErrors\":$recent,\"metrics\":$metrics_obj}"
+    json_ok(200u16, "{\"requestId\":${jq(rid)},\"diagnostics\":$diag}")
+}
+
+pub fn handle_admin_audit(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    let pairs = query_pairs(req)
+    let action_f = query_get(pairs, "action")
+    let actor_f = query_get(pairs, "actor")
+    let from_f = query_get(pairs, "from")
+    let to_f = query_get(pairs, "to")
+    let limit = match query_get(pairs, "limit") {
+        .Some(v) => match parse_u64_text(v.trim()) { .Some(n) => if n >= 1u64 && n <= 200u64 { n } else { return err_code("invalid_request", "limit must be 1..200", rid) }, .None => return err_code("invalid_request", "limit must be an integer", rid) },
+        .None => 100u64,
+    }
+    let rows = store.Store.list_audit(auth.scope, "") ?? return err_code("internal", "store unavailable", rid)
+    let items = "["
+    let count = 0u64
+    for i in 0..rows.len() {
+        if count >= limit { break }
+        let a = rows[i].clone()
+        if action_f is .Some(v) { if a.action != v { continue } }
+        if actor_f is .Some(v) { if a.actor != v { continue } }
+        if from_f is .Some(v) { if a.created_at < v { continue } }
+        if to_f is .Some(v) { if a.created_at > v { continue } }
+        if count > 0u64 { items.push(",") }
+        let target = if a.target_id.trim().len() == 0u64 { a.target_kind.clone() } else { "${a.target_kind}:${a.target_id}".clone() }
+        let meta_raw = a.metadata_json.clone().unwrap_or("null")
+        let meta_trim = meta_raw.trim()
+        let details = if meta_trim.starts_with("{") && meta_trim.ends_with("}") { meta_trim.clone() } else { "{}" }
+        items.push("{\"id\":\"${a.id}\",\"action\":${jq(a.action)},\"actor\":${jq(a.actor)},\"target\":${jq(target)},\"createdAt\":${jq(a.created_at)},\"details\":$details}")
+        count = count + 1u64
+    }
+    items.push("]")
+    json_ok(200u16, "{\"requestId\":${jq(rid)},\"audit\":$items}")
+}
+
+pub fn handle_admin_settings_get(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    let raw_opt = store.Store.get_settings(auth.scope, "tenant_policy") ?? return err_code("internal", "store unavailable", rid)
+    let fallback = default_policy(cfg.dcr_enabled)
+    let raw = raw_opt ?? "{}"
+    let parsed = parse_policy_doc(raw, fallback)
+    let updated_at = doc_str(raw, "updatedAt") ?? ""
+    let updated_by = doc_str(raw, "updatedBy") ?? ""
+    json_ok(200u16, policy_to_json(parsed, updated_at, updated_by))
+}
+
+pub fn handle_admin_settings_put(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth = match check_admin(cfg, req) {
+        AdminAuth.Allowed(p) => p,
+        AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
+        AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
+    }
+    if !is_json_content(req) { return err_code("invalid_request", "application/json content-type required", rid) }
+    let text = body_text(req) ?? return err_code("invalid_request", "invalid body", rid)
+    if !admin_csrf(req, auth, doc_str(text, "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
+    let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
+    if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
+    let existing = load_policy(auth.scope, cfg.dcr_enabled)
+    let parsed = match parse_policy_doc_strict(text, existing) {
+        .Some(v) => v,
+        .None => return err_code("invalid_request", "settings body has unknown, duplicate, wrongly typed, or out-of-range fields", rid),
+    }
+    if !scopes_valid(parsed.allowed_scopes) { return err_code("invalid_request", "allowedScopes contains invalid scopes", rid) }
+    if parsed.allowed_modes.len() == 0u64 { return err_code("invalid_request", "allowedModes must not be empty", rid) }
+    if parsed.max_credentials_per_tenant > 100000u64 || parsed.max_tool_allowlist > 1024u64 {
+        return err_code("invalid_request", "settings exceed server bounds", rid)
+    }
+    let now = now_sec()
+    let updated_at = iso_from_sec(now)
+    let updated_by = auth.subject.clone()
+    let json = policy_to_json(parsed, updated_at, updated_by)
+    let saved = store.Store.put_settings(auth.scope, "tenant_policy", json, now, auth.subject) ?? return err_code("internal", "settings could not be saved", rid)
+    if !saved { return err_code("internal", "settings could not be saved", rid) }
+    if !admin_audit(auth, "settings.update", ("tenant_settings", "tenant_policy"), "{}") { return err_code("internal", "audit unavailable", rid) }
+    json_ok(200u16, policy_to_json(parsed, updated_at, updated_by))
+}

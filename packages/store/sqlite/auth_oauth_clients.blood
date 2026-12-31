@@ -1,0 +1,148 @@
+namespace store
+
+pub fn sq_put_oauth_client(cfg: SqliteConfig, input: OAuthClientInput) -> OAuthClientRow needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if input.client_id.is_empty() || input.client_name.is_empty() || input.redirect_uris_json.len() < 2 { fail StoreError.Conflict { detail: "invalid oauth client" } }
+    let db = sq_open_write(cfg, core.TenantScope.Public)?
+    defer bsqlite.Database.close(move db)
+    let p: Vec<bsqlite.OwnedVal> = [vt(input.client_id), vt(input.client_name), vt(input.redirect_uris_json), vt(input.grant_types), vt(input.response_types), vt(input.token_endpoint_auth_method), vt(input.registration_kind), vu(input.created_at), sq_opt_u64(input.expires_at)]
+    let id = sq_insert(mut db, "INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, grant_types, response_types, token_endpoint_auth_method, registration_kind, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", p)?
+    OAuthClientRow { id, client_id: input.client_id.clone(), client_name: input.client_name.clone(), redirect_uris_json: input.redirect_uris_json.clone(), grant_types: input.grant_types.clone(), response_types: input.response_types.clone(), token_endpoint_auth_method: input.token_endpoint_auth_method.clone(), registration_kind: input.registration_kind.clone(), created_at: input.created_at, expires_at: input.expires_at }
+}
+
+pub fn sq_find_oauth_client(cfg: SqliteConfig, client_id: str) -> Option<OAuthClientRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if client_id.is_empty() { return .None }
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT ${sq_client_cols()} FROM oauth_clients WHERE client_id = ?1 LIMIT 1", [vt(client_id)])?
+    if rs.len() == 0 { .None } else { .Some(sq_client_at(rs, 0)) }
+}
+
+pub fn sq_prune_oauth_clients(cfg: SqliteConfig, now: u64) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, core.TenantScope.Public)?
+    defer bsqlite.Database.close(move db)
+    let changed = sq_run(mut db, "DELETE FROM oauth_clients WHERE registration_kind = 'dcr' AND expires_at IS NOT NULL AND expires_at <= ?1", [vu(now)])?
+    changed.to_u64()
+}
+
+pub fn sq_put_cimd_cache(cfg: SqliteConfig, input: CimdCacheRow) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, core.TenantScope.Public)?
+    defer bsqlite.Database.close(move db)
+    let found = sq_query(mut db, "SELECT id FROM oauth_cimd_cache WHERE client_id = ?1 LIMIT 1", [vt(input.client_id)])?
+    if found.len() == 0 {
+        let _ = sq_run(mut db, "INSERT INTO oauth_cimd_cache (client_id, document_json, fetched_at, expires_at, etag, last_modified) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", [vt(input.client_id), vt(input.document_json), vu(input.fetched_at), vu(input.expires_at), vot(input.etag), vot(input.last_modified)])?
+    } else {
+        let id = cell_i64(found, 0, 0)
+        let _ = sq_run(mut db, "UPDATE oauth_cimd_cache SET document_json = ?2, fetched_at = ?3, expires_at = ?4, etag = ?5, last_modified = ?6 WHERE id = ?1", [vi(id), vt(input.document_json), vu(input.fetched_at), vu(input.expires_at), vot(input.etag), vot(input.last_modified)])?
+    }
+    true
+}
+
+pub fn sq_find_cimd_cache(cfg: SqliteConfig, client_id: str) -> Option<CimdCacheRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT client_id, document_json, fetched_at, expires_at, etag, last_modified FROM oauth_cimd_cache WHERE client_id = ?1 LIMIT 1", [vt(client_id)])?
+    if rs.len() == 0 { .None } else { .Some(sq_cimd_at(rs, 0)) }
+}
+
+pub fn sq_insert_grant_conn(mut db: bsqlite.Database, scope: core.TenantScope, input: OAuthGrantInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let p = scope_params(scope)
+    for v in [vt(input.client_id), vt(input.principal_subject), vt(input.resource), vt(input.scopes), vt(input.mode), vt(input.tool_config_json), voi(input.credential_id), vu(input.created_at)] { p.push(v.clone()) }
+    sq_insert(mut db, "INSERT INTO oauth_grants (tenant_id, visibility, scope_key, client_id, principal_subject, resource, scopes, mode, tool_config_json, credential_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+}
+
+pub fn sq_put_oauth_grant(cfg: SqliteConfig, scope: core.TenantScope, input: OAuthGrantInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    if input.credential_id is .Some(cid) { sq_guard_ref(mut db, scope, "credentials", cid)? }
+    sq_insert_grant_conn(mut db, scope, input)?
+}
+
+pub fn sq_get_oauth_grant(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> Option<OAuthGrantRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT ${sq_grant_cols()} FROM oauth_grants WHERE id = ?1 AND scope_key = ?2 LIMIT 1", [vi(id), vt(scope.key())])?
+    if rs.len() == 0 { .None } else { .Some(sq_grant_at(rs, 0)) }
+}
+
+pub fn sq_find_oauth_grant_by_credential(cfg: SqliteConfig, scope: core.TenantScope, credential_id: i64) -> Option<OAuthGrantRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT ${sq_grant_cols()} FROM oauth_grants WHERE credential_id = ?1 AND scope_key = ?2 ORDER BY id DESC LIMIT 1", [vi(credential_id), vt(scope.key())])?
+    if rs.len() == 0 { .None } else { .Some(sq_grant_at(rs, 0)) }
+}
+
+pub fn sq_revoke_oauth_grant(cfg: SqliteConfig, scope: core.TenantScope, id: i64, at: u64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let found_g = sq_query(mut db, "SELECT id FROM oauth_grants WHERE id = ?1 AND scope_key = ?2 LIMIT 1", [vi(id), vt(scope.key())])?
+    if found_g.len() == 0 { sq_exec(mut db, "COMMIT")?; return false }
+    let _ = sq_run(mut db, "UPDATE oauth_grants SET revoked_at = COALESCE(revoked_at, ?3) WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key()), vu(at)])?
+    let _ = sq_run(mut db, "UPDATE oauth_token_families SET revoked_at = COALESCE(revoked_at, ?3) WHERE scope_key = ?1 AND grant_id = ?2", [vt(scope.key()), vi(id), vu(at)])?
+    let _ = sq_run(mut db, "UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, ?3) WHERE scope_key = ?1 AND grant_id = ?2", [vt(scope.key()), vi(id), vu(at)])?
+    sq_exec(mut db, "COMMIT")?
+    true
+}
+
+pub fn sq_put_consent_request(cfg: SqliteConfig, scope: core.TenantScope, input: ConsentRequestInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    let p = scope_params(scope)
+    for v in [vt(input.request_hash), vt(input.client_id), vt(input.client_name), vt(input.redirect_uri), vt(input.response_type), vot(input.state), vt(input.code_challenge), vt(input.code_challenge_method), vt(input.resource), vt(input.scopes), vt(input.mode), vot(input.requested_tool_config_json), vt(input.effective_tool_config_json), vt(input.session_hash), vt(input.principal_subject), vu(input.created_at), vu(input.expires_at), vt("pending")] { p.push(v.clone()) }
+    sq_insert(mut db, "INSERT INTO oauth_consent_requests (tenant_id, visibility, scope_key, request_hash, client_id, client_name, redirect_uri, response_type, state, code_challenge, code_challenge_method, resource, scopes, mode, requested_tool_config_json, effective_tool_config_json, session_hash, principal_subject, created_at, expires_at, decision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)", p)?
+}
+
+pub fn sq_get_consent_request(cfg: SqliteConfig, scope: core.TenantScope, request_hash: str) -> Option<ConsentRequestRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT ${sq_consent_cols()} FROM oauth_consent_requests WHERE request_hash = ?1 AND scope_key = ?2 LIMIT 1", [vt(request_hash), vt(scope.key())])?
+    if rs.len() == 0 { .None } else { .Some(sq_consent_at(rs, 0)) }
+}
+
+pub fn sq_insert_auth_code_conn(mut db: bsqlite.Database, scope: core.TenantScope, input: AuthCodeInput) -> AuthCodeRow needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let p = scope_params(scope)
+    for v in [vt(input.code_hash), vt(input.client_id), vt(input.redirect_uri), vt(input.code_challenge), vt(input.code_challenge_method), vt(input.resource), vt(input.scopes), vt(input.mode), vt(input.tool_config_json), vt(input.principal_subject), voi(input.grant_id), voi(input.credential_id), vt(input.session_hash), vu(input.created_at), vu(input.expires_at)] { p.push(v.clone()) }
+    let id = sq_insert(mut db, "INSERT INTO oauth_auth_codes (tenant_id, visibility, scope_key, code_hash, client_id, redirect_uri, code_challenge, code_challenge_method, resource, scopes, mode, tool_config_json, principal_subject, grant_id, credential_id, session_hash, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)", p)?
+    let rs = sq_query(mut db, "SELECT ${sq_code_cols()} FROM oauth_auth_codes WHERE id = ?1 LIMIT 1", [vi(id)])?
+    sq_code_at(rs, 0)
+}
+
+pub fn sq_put_auth_code(cfg: SqliteConfig, scope: core.TenantScope, input: AuthCodeInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    let row = sq_insert_auth_code_conn(mut db, scope, input)?
+    row.id
+}
+
+/// Narrow authentication boundary: cross-scope authorization-code lookup by hash.
+pub fn sq_find_auth_code_auth(cfg: SqliteConfig, code_hash: str) -> Option<AuthCodeRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if code_hash.is_empty() { return .None }
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let rs = sq_query(mut db, "SELECT ${sq_code_cols()} FROM oauth_auth_codes WHERE code_hash = ?1 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [vt(code_hash)])?
+    if rs.len() == 0 { .None } else { .Some(sq_code_at(rs, 0)) }
+}
+
+pub fn sq_decide_consent(cfg: SqliteConfig, scope: core.TenantScope, request_hash: str, session_hash: str, decision: str, now: u64, code: Option<AuthCodeInput>) -> ConsentOutcome needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let rs = sq_query(mut db, "SELECT ${sq_consent_cols()} FROM oauth_consent_requests WHERE request_hash = ?1 AND scope_key = ?2 LIMIT 1", [vt(request_hash), vt(scope.key())])?
+    if rs.len() == 0 { sq_exec(mut db, "COMMIT")?; return ConsentOutcome.NotFound }
+    let row = sq_consent_at(rs, 0)
+    if row.consumed_at.is_some() || row.expires_at <= now || row.session_hash != session_hash {
+        sq_exec(mut db, "COMMIT")?; return ConsentOutcome.ExpiredOrConsumed
+    }
+    if decision != "approve" && decision != "deny" { sq_exec(mut db, "COMMIT")?; return ConsentOutcome.ExpiredOrConsumed }
+    if decision == "approve" && code.is_none() { sq_exec(mut db, "COMMIT")?; return ConsentOutcome.ExpiredOrConsumed }
+    let changed = sq_run(mut db, "UPDATE oauth_consent_requests SET consumed_at = ?3, decision = ?4 WHERE id = ?1 AND consumed_at IS NULL AND expires_at > ?2", [vi(row.id), vu(now), vu(now), vt(decision)])?
+    if changed <= 0 { sq_exec(mut db, "COMMIT")?; return ConsentOutcome.ExpiredOrConsumed }
+    if decision == "approve" {
+        let c = code ?? fail StoreError.Conflict { detail: "missing authorization code input" }
+        let made = sq_insert_auth_code_conn(mut db, scope, c)?
+        sq_exec(mut db, "COMMIT")?
+        return ConsentOutcome.Approved { code: made }
+    }
+    sq_exec(mut db, "COMMIT")?
+    ConsentOutcome.Denied
+}
