@@ -6,30 +6,37 @@ fail() { printf 'vessel: %s\n' "$1" >&2; exit 1; }
 version=${VESSEL_VERSION:-latest}
 dir=${VESSEL_INSTALL_DIR:-"$HOME/.local/bin"}
 dry=${VESSEL_DRY_RUN:-0}
+background=0
+setup=1
+agents=''
+mode=local
+channel=${VESSEL_CHANNEL:-stable}
 while (($#)); do
   case $1 in
     --version) version=${2:?}; shift 2 ;;
     --install-dir) dir=${2:?}; shift 2 ;;
     --dry-run) dry=1; shift ;;
-    --background)
-      [[ ${VESSEL_AUTO_UPDATE:-0} == 1 ]] || fail 'automatic updates disabled'
-      nohup /bin/bash "$0" </dev/null >/dev/null 2>&1 &
-      exit 0 ;;
+    --background) background=1; setup=0; shift ;;
+    --update) setup=0; shift ;;
+    --agents) agents=${2:?}; shift 2 ;;
+    --mode) mode=${2:?}; shift 2 ;;
     --help|-h)
-      echo 'Usage: bootstrap-cli.sh [--dry-run] [--version vX.Y.Z] [--install-dir DIR]'
+      echo 'Usage: bootstrap-cli.sh [--dry-run] [--version vX.Y.Z] [--install-dir DIR] [--agents NAME,...] [--mode local|hosted]'
       echo 'Set VESSEL_RELEASE_KEY to a trusted public PEM file. Dry run verifies all assets.'
       exit 0 ;;
     *) fail 'unknown option' ;;
   esac
 done
+[[ $channel == stable || $channel == preview ]] || fail 'unknown channel'
 [[ $version == latest || $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'invalid release version'
-[[ $dir == /* && $dir != / && /$dir/ != */../* && $dir != *$'\n'* ]] || fail 'unsafe install path'
+[[ $dir == /* && $dir != / && $dir != *:* && /$dir/ != */../* && $dir != *$'\n'* ]] || fail 'unsafe install path'
 key=${VESSEL_RELEASE_KEY:-"$HOME/.config/vessel/release.pem"}
 [[ -f $key && ! -L $key ]] || fail 'set VESSEL_RELEASE_KEY to an independently trusted public key'
 case $(uname -s) in Linux) os=linux ;; Darwin) os=darwin ;; *) fail 'unsupported OS' ;; esac
 case $(uname -m) in x86_64|amd64) arch=amd64 ;; arm64|aarch64) arch=arm64 ;; *) fail 'unsupported architecture' ;; esac
 base=https://github.com/xirothedev/vessel/releases
 if [[ $version == latest ]]; then base=$base/latest/download; else base=$base/download/$version; fi
+if [[ $channel == preview && $version == latest ]]; then base=https://github.com/xirothedev/vessel/releases/download/preview; fi
 base=${VESSEL_RELEASE_BASE:-$base}
 fetch() {
   case $base in
@@ -65,8 +72,8 @@ openssl dgst -sha256 -verify "$key" -signature "$tmp/SHA256SUMS.txt.sig" "$tmp/S
 release=$(awk 'NR==1 && $1=="#" && NF==2 {print $2}' "$tmp/SHA256SUMS.txt")
 [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'missing signed version'
 [[ $version == latest || $release == "$version" ]] || fail 'release version mismatch'
-assets=("vessel-$os-$arch" "vessel-mcp-$os-$arch" vessel-setup.py vessel-remote.py vessel-update)
-names=(vessel vessel-mcp vessel-setup.py vessel-remote.py vessel-update)
+assets=("vessel-$os-$arch" "vessel-mcp-$os-$arch" vessel-setup.py vessel-remote.py vessel-client.py vessel-update)
+names=(vessel.native vessel-mcp.native vessel-setup.py vessel-remote.py vessel-client.py vessel-update)
 for asset in "${assets[@]}"; do
   expected=$(awk -v name="$asset" '$2==name && NF==2 {print $1}' "$tmp/SHA256SUMS.txt")
   [[ $expected =~ ^[a-f0-9]{64}$ ]] || fail 'expected one checksum per asset'
@@ -82,6 +89,16 @@ while [[ -n $ancestor ]]; do
 done
 mkdir -p "$dir"
 [[ -O $dir && -w $dir ]] || fail 'use a writable user-owned install directory'
+[[ ! -L $dir/.vessel-idle && ( ! -e $dir/.vessel-idle || -f $dir/.vessel-idle ) ]] || fail 'invalid idle lock'
+exec 9>>"$dir/.vessel-idle"
+# The parent shell retains the locked open file description through rollback.
+python3 -I - "$background" <<'PY' || fail 'client active; retry after CLI and MCP exit'
+import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | (fcntl.LOCK_NB if sys.argv[1] == '0' else 0))
+except BlockingIOError:
+    sys.exit(1)
+PY
 mkdir "$dir/.vessel-update" 2>/dev/null || fail 'update in progress or interrupted; inspect .vessel-update'
 stage=$dir/.vessel-update
 for i in "${!names[@]}"; do
@@ -90,10 +107,37 @@ for i in "${!names[@]}"; do
   if [[ -f $dir/$dest ]]; then cp -p "$dir/$dest" "$stage/old-$dest"; fi
   install -m 0755 "$tmp/${assets[$i]}" "$stage/$dest"
 done
+for dest in vessel vessel-mcp; do
+  [[ ! -L $dir/$dest && ( ! -e $dir/$dest || -f $dir/$dest ) ]] || fail 'invalid launcher'
+  if [[ -f $dir/$dest ]]; then cp -p "$dir/$dest" "$stage/old-$dest"; fi
+  cat >"$stage/$dest" <<'SH'
+#!/bin/bash
+set -eu
+exec python3 -I "$(dirname "$0")/vessel-client.py" "${0##*/}" "$@"
+SH
+  chmod 0755 "$stage/$dest"
+  names+=("$dest")
+done
 for dest in "${names[@]}"; do
   changed+=("$dest")
   mv -f "$stage/$dest" "$dir/$dest"
 done
+if [[ $setup == 1 ]]; then
+  opts=(setup --non-interactive --json --mode "$mode")
+  if [[ -n $agents ]]; then opts+=(--agents "$agents"); fi
+  VESSEL_INSTALL_DIR="$dir" "$dir/vessel.native" "${opts[@]}" || fail 'setup failed; inspect selected configs'
+  python3 -I - "$dir" <<'PY' || echo 'Add the installation directory to PATH manually.' >&2
+import os, shlex, sys
+from pathlib import Path
+folder = sys.argv[1]
+profile = Path.home() / ('.zprofile' if os.getenv('SHELL','').endswith('/zsh') else '.profile')
+if profile.is_symlink() or (profile.exists() and not profile.is_file()):
+    sys.exit('Unsafe shell profile; add installation directory manually')
+line = 'export PATH=' + shlex.quote(folder) + ':"$PATH" # Vessel CLI'
+if folder not in os.get_exec_path() and (not profile.exists() or line not in profile.read_text().splitlines()):
+    with profile.open('a') as out:
+        out.write('\n' + line + '\n')
+PY
+fi
 changed=()
 echo installed
-echo 'Add the installation directory to PATH and run vessel setup.' >&2

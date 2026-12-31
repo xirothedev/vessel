@@ -25,3 +25,22 @@ test "cli usage and policy errors map to stable exit codes" {
     assert exit_code_for_error("source_not_indexed") == EXIT_NOT_FOUND
     assert exit_code_for_error("temporarily_unavailable") == EXIT_UNAVAILABLE
 }
+
+test "restore always requires explicit offline confirmation and reason" {
+    provide { std.sys.Host, store.FtsSeam, vessel_api.WorkspaceReader, std.sys.FsSys } {
+        let cases: Vec<Vec<str>> = [["--json"], ["--confirm"], ["--quiesced"], ["--confirm", "no", "--quiesced"], ["--confirm", "--quiesced"]]
+        for flags in cases {
+            let args: Vec<str> = ["restore", "--non-interactive"]
+            for flag in flags { args.push(flag.clone()) }
+            let (code, out) = run(args)
+            assert code == EXIT_USAGE
+            assert out.contains("--confirm") && out.contains("--quiesced")
+        }
+    }
+}
+
+test "operator errors keep stable exits" {
+    assert exit_code_for_error("queue_paused") == EXIT_CONFLICT
+    assert exit_code_for_error("queue_draining") == EXIT_CONFLICT
+    assert exit_code_for_error("invalid_cursor") == EXIT_USAGE
+}

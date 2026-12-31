@@ -23,12 +23,71 @@ priv fn valid_options(args: Vec<str>, start: u64, flags: Vec<str>) -> bool {
         if key != "--manifest" && key != "--lockfile" && seen.contains(key) { return false }
         seen.push(key.clone())
         i += 1
-        if key != "--json" && key != "--non-interactive" && key != "--stdin" {
+        if key != "--json" && key != "--non-interactive" && key != "--stdin" && key != "--confirm" && key != "--quiesced" {
             if i >= args.len() || args[i].starts_with("-") || args[i].trim().is_empty() { return false }
             i += 1
         }
     }
     true
+}
+
+priv fn positive(value: str) -> bool {
+    let n = std.num.parse_i64(value) ?? return false
+    n > 0 && "$n" == value
+}
+
+priv fn valid_cursor(token: str) -> bool {
+    if token.len() > 44 { return false }
+    let raw = std.text.from_hex(token) ?? return false
+    let text = std.text.from_utf8(raw) ?? return false
+    text.starts_with("r1:") && positive(text[3..text.len()].clone())
+}
+
+priv fn validate(args: Vec<str>, cmd: Command) -> Option<(i32, str)> {
+    if cmd is .Operator { name, .. } {
+        if name == "restore" && (!valid(args, cmd) || !has_flag(args, "--confirm") || !has_flag(args, "--quiesced") || !has_flag(args, "--reason")) {
+            return .Some(problem("invalid_request", "Stop API, worker, MCP and all writers; check idle, then restore with --quiesced --confirm --reason TEXT"))
+        }
+    }
+    if !valid(args, cmd) { return .Some(usage()) }
+    if cmd is .LibraryDependents { .. } || cmd is .UpgradeGuide { .. } || cmd is .UpgradePlan { .. } {
+        if (try core.parse_canonical_id(args[2])).is_err() { return .Some(problem("invalid_id", "Use a canonical library ID")) }
+    }
+    if flag_value(args, "--cursor") is .Some(c) {
+        if !valid_cursor(c) { return .Some(problem("invalid_cursor", "Restart pagination without --cursor")) }
+    }
+    if flag_value(args, "--limit") is .Some(n) {
+        if !positive(n) || (std.num.parse_u64(n) ?? 0) > 200 { return .Some(problem("invalid_request", "Use --limit 1 through 200")) }
+    }
+    if flag_value(args, "--reason") is .Some(reason) {
+        if reason.len() > 512 || reason.contains("\n") || reason.contains("\r") { return .Some(problem("invalid_request", "Use a single-line reason up to 512 bytes")) }
+    }
+    .None
+}
+
+priv fn operator_options(args: Vec<str>, name: str) -> bool {
+    if name == "restore" { return valid_options(args, 1, ["--file", "--confirm", "--quiesced", "--reason"]) }
+    if name == "backup" || name == "migrate" { return valid_options(args, 1, ["--file"]) }
+    if name == "init" || name == "doctor" { return valid_options(args, 1, []) }
+    if args.len() < 2 { return false }
+    let sub = args[1].clone()
+    if name == "job" {
+        if sub == "bulk-cancel" {
+            if !valid_options(args, 2, ["--state", "--library-id", "--source-kind", "--reason"]) || !has_flag(args, "--reason") { return false }
+            if flag_value(args, "--library-id") is .Some(id) { if !positive(id) { return false } }
+            if flag_value(args, "--source-kind") is .Some(kind) { if !ingest.is_supported_source_kind(kind) { return false } }
+            let state = flag_value(args, "--state") ?? ""
+            return state == "queued" || state == "running"
+        }
+        if sub == "list" { return valid_options(args, 2, []) }
+        if !positive(flag_value(args, "--id") ?? "") { return false }
+        if sub == "status" { return valid_options(args, 2, ["--id"]) }
+        return (sub == "cancel" || sub == "retry") && valid_options(args, 2, ["--id", "--reason"]) && has_flag(args, "--reason")
+    }
+    if sub == "status" || (name == "diagnostics" && sub == "audit") { return valid_options(args, 2, []) }
+    if name != "queue" { return false }
+    if sub == "estimate" { return valid_options(args, 2, ["--profile", "--pages", "--docs-site"]) && estimate(args).is_some() }
+    (sub == "pause" || sub == "resume" || sub == "drain") && valid_options(args, 2, ["--reason"]) && has_flag(args, "--reason")
 }
 
 priv fn valid(args: Vec<str>, cmd: Command) -> bool {
@@ -38,13 +97,8 @@ priv fn valid(args: Vec<str>, cmd: Command) -> bool {
         .LibraryDependents { .. } => valid_options(args, 3, ["--version", "--cursor", "--limit"]),
         .CompositionResolve { .. } => valid_options(args, 2, ["--manifest", "--lockfile", "--stdin", "--workspace"]),
         .UpgradeGuide { .. } | .UpgradePlan { .. } => valid_options(args, 3, ["--from", "--to"]) && has_flag(args, "--from"),
-        .Operator { name, .. } => {
-            if name == "backup" || name == "restore" || name == "migrate" { return valid_options(args, 1, ["--file"]) }
-            if name == "job" { return valid_options(args, 2, ["--id"]) }
-            if name == "queue" || name == "diagnostics" || name == "runtime" { return valid_options(args, 2, []) }
-            valid_options(args, 1, [])
-        },
-        .Setup { .. } => valid_options(args, 1, ["--agent", "--mode"]),
+        .Operator { name, .. } => operator_options(args, name),
+        .Setup { .. } => valid_options(args, 1, ["--agent", "--agents", "--mode"]),
         .Update { .. } => valid_options(args, 1, []),
     }
 }
@@ -60,13 +114,13 @@ fn configuration() -> vessel_api.ApiConfig needs { std.sys.Host } fails { vessel
 
 pub fn run(args: Vec<str>) -> (i32, str) needs { std.sys.Host, store.PgHost, store.FtsSeam, vessel_api.WorkspaceReader, std.sys.FsSys } {
     let cmd = parse_command(args)
-    if !valid(args, cmd) { return usage() }
-    if cmd is .Unknown { .. } { return problem("invalid_manifest", "unknown command; run vessel help") }
+    if validate(args, cmd) is .Some(err) { return err }
+    if cmd is .Unknown { .. } { return problem("invalid_request", "unknown command; run vessel help") }
     if cmd is .Help {
         if has_flag(args, "--json") { return (0, "{\"schemaVersion\":\"1\",\"help\":${std.json.encode(help_text())}}") }
         return (0, help_text())
     }
-    if cmd is .Update { return update(false) }
+    if cmd is .Update { return update() }
     if cmd is .Setup { .. } { return setup(args) }
     let cfg = configuration() catch { vessel_api.ConfigError.Invalid { key, detail } => return problem("invalid_request", "$key: $detail") }
     if !(cmd is .CompositionResolve { .. }) {
@@ -109,8 +163,5 @@ pub fn main() -> u8 needs { std.sys.Host, store.PgHost } {
     let args = std.os.args()
     let (code, out) = provide { store.FtsSeam, vessel_api.WorkspaceReader, std.sys.FsSys } { run(args) }
     std.sys.Stdio.write_out("$out\n") ?? return 1
-    if code == 0 && !args.is_empty() && args[0] != "update" && std.sys.Env.var("VESSEL_AUTO_UPDATE") == .Some("1") {
-        let _ = update(true)
-    }
     code.to_u8()
 }

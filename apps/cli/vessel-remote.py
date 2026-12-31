@@ -67,6 +67,20 @@ def call(path, data=None):
             or len(code) > 48
         ):
             code = "internal"
+        if (
+            code == "invalid_cursor"
+            and path.startswith("libraries/")
+            and not option("--cursor")
+        ):
+            error(
+                "temporarily_unavailable",
+                "Check the dependents Store and database health",
+            )
+        if (
+            code == "internal"
+            and result.get("error", {}).get("message") == "store unavailable"
+        ):
+            error("temporarily_unavailable", "Check API database health")
         error(code, "Check API permissions, job status and requested versions")
     return result
 
@@ -86,41 +100,58 @@ def request(args):
         if option("--to"):
             query["toVersion"] = option("--to")
         guide = call("upgrade/guide?" + urlencode(query))
-        if sub == "guide":
-            return guide
-        cited = [c for c in guide["upgrades"]["guide"]["changes"] if c.get("citation")]
-        if not cited:
-            error("source_not_indexed", "Request indexing for this release range")
-        # Use only the authenticated guide; never accept evidence supplied on argv.
-        guide["upgrades"]["preview"] = {
-            "targetLibrary": query.pop("libraryId"),
-            **query,
-            "applyAvailable": False,
-            "targetEcosystem": args[2].partition(":")[0] if ":" in args[2] else "npm",
-            "summary": "Review the cited release changes before planning.",
-            "evidenceRefs": ["change:" + c["id"] for c in cited],
-            "citations": [c["citation"] for c in cited],
-            "findings": [c["summary"] for c in cited if c.get("summary")],
-            "warnings": [],
-            "unknowns": [],
-            "nextSteps": ["Review the cited changes"],
-        }
+        if not guide["upgrades"]["guide"]["changes"]:
+            encoded = base64.urlsafe_b64encode(args[2].encode()).decode().rstrip("=")
+            snapshot = call(
+                f"libraries/~{encoded}?" + urlencode({"version": query["fromVersion"]})
+            )
+            if snapshot["status"] == "ok":
+                error(
+                    "preparing",
+                    "No change evidence yet; check job status and retry after indexing",
+                )
+            error(
+                "source_not_indexed",
+                "Request indexing in Vessel, then retry the upgrade query",
+            )
         return guide
     if name == "job":
         if sub == "list":
             return call("admin/jobs")
+        if sub == "bulk-cancel":
+            call("admin/diagnostics")
+            error(
+                "temporarily_unavailable",
+                "Filtered cancellation requires the shared audited API",
+            )
         job_id = option("--id")
         if not job_id or not job_id.isdecimal():
             raise ValueError
         if sub == "status":
             return call("jobs/" + job_id)
         if sub in ("cancel", "retry"):
-            return call(
-                "admin/jobs/" + sub,
-                {"ids": [job_id]} if sub == "cancel" else {"id": job_id},
+            call("admin/diagnostics")
+            error(
+                "temporarily_unavailable",
+                "Shared job changes require an API with audited admission and transition counts; use the local operator on a private deployment",
             )
     if name == "queue" and sub in ("pause", "resume", "drain"):
-        return call("admin/jobs/" + sub, {})
+        result = call("admin/jobs/" + sub, {"reason": option("--reason")})
+        if (
+            result.get("state")
+            != {"pause": "paused", "resume": "running", "drain": "draining"}[sub]
+        ):
+            error(
+                "conflict",
+                "Check queue status before retrying; API did not confirm the requested state",
+            )
+        result["warnings"] = [
+            {
+                "code": "audit_reason_unconfirmed",
+                "message": "This API revision uses a fixed queue audit reason",
+            }
+        ]
+        return result
     if name == "queue" and sub == "estimate":
         return call("admin/diagnostics")["diagnostics"]["queue"]
     if name == "diagnostics" and sub == "audit":
@@ -128,7 +159,18 @@ def request(args):
     if name == "doctor" or (
         name in ("diagnostics", "runtime", "queue") and sub == "status"
     ):
-        return call("admin/diagnostics")
+        result = call("admin/diagnostics")
+        diag = result["diagnostics"]
+        if (
+            diag.get("ok") is not True
+            or diag.get("schema", {}).get("migrated") is not True
+        ):
+            error(
+                "preparing",
+                "Check database health and migrations with the deployment operator",
+            )
+        result["ok"] = True
+        return result
     error(
         "invalid_request",
         "Select a supported API operation; lifecycle commands require local operator access",

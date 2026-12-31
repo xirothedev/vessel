@@ -6,6 +6,7 @@ Package {
     ffi: Ffi { symbols: ["umask"] }
     deps: [
         Dep { name: "core" }
+        Dep { name: "ingest" }
         Dep { name: "resolver" }
         Dep { name: "vessel-api", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }

@@ -19,14 +19,12 @@ priv fn environment(keys: Vec<str>) -> Vec<str> needs { std.sys.Env } {
     out
 }
 
-fn update(background: bool) -> (i32, str) needs { std.sys.Host } {
+fn update() -> (i32, str) needs { std.sys.Host } {
     let dir = install_dir() ?? return problem("invalid_request", "Set an absolute VESSEL_INSTALL_DIR")
     let cmd = std.sys.command("/bin/bash")
-    cmd.env = .Some(environment(["VESSEL_AUTO_UPDATE", "VESSEL_VERSION", "VESSEL_RELEASE_KEY", "VESSEL_RELEASE_BASE", "VESSEL_DRY_RUN"]))
-    cmd.args = ["$dir/vessel-update"]
-    if background { cmd.args.push("--background") }
+    cmd.env = .Some(environment(["VESSEL_AUTO_UPDATE", "VESSEL_VERSION", "VESSEL_CHANNEL", "VESSEL_RELEASE_KEY", "VESSEL_RELEASE_BASE", "VESSEL_DRY_RUN"]))
+    cmd.args = ["$dir/vessel-update", "--update"]
     let result = std.sys.Process.run(cmd) ?? return problem("temporarily_unavailable", "Update failed; check installed updater, signed release and trusted public key")
-    if background { return success("\"update\":\"started\"") }
     if result.stdout.trim() == "verified" { return success("\"update\":\"verified\"") }
     if result.stdout.trim() != "installed" { return problem("internal", "Unexpected updater response") }
     success("\"update\":\"installed\"")
@@ -48,6 +46,14 @@ fn client(args: Vec<str>, script: str) -> (i32, str) needs { std.sys.Host } {
 }
 
 fn setup(args: Vec<str>) -> (i32, str) needs { std.sys.Host } {
+    if flag_value(args, "--agents") is .Some(names) {
+        if has_flag(args, "--agent") { return usage() }
+        let seen: Vec<str> = []
+        for agent in names.split(",") {
+            if seen.contains(agent) || !setup_agents().contains(agent) { return usage() }
+            seen.push(agent.clone())
+        }
+    }
     if flag_value(args, "--agent") is .Some(name) {
         if !setup_agents().contains(name) { return problem("invalid_request", "Choose one of: ${std.text.join(setup_agents(), ", ")}") }
     }
@@ -55,5 +61,21 @@ fn setup(args: Vec<str>) -> (i32, str) needs { std.sys.Host } {
 }
 
 fn remote(args: Vec<str>) -> (i32, str) needs { std.sys.Host } {
-    client(args, "vessel-remote.py")
+    let (code, body) = client(args, "vessel-remote.py")
+    if code != 0 { return (code, body) }
+    if args[0] == "queue" && args[1] == "estimate" {
+        let plan = estimate(args) ?? return usage()
+        let queued = vessel_api.doc_u64(body, "queued") ?? return unavailable()
+        let running = vessel_api.doc_u64(body, "running") ?? return unavailable()
+        return success("$plan,\"queued\":$queued,\"running\":$running")
+    }
+    if args[0] == "upgrade" && args[1] == "plan" {
+        let canonical = vessel_api.doc_str(body, "libraryId") ?? return unavailable()
+        let id = core.parse_canonical_id(canonical) ?? return unavailable()
+        let eco = if !id.ecosystem.is_empty() { id.ecosystem.clone() } else {
+            match id.owner { "npm" | "pypi" | "cargo" | "go" => id.owner.clone(), _ => "" }
+        }
+        return build_preview(body, eco)
+    }
+    (code, body)
 }

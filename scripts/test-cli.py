@@ -12,6 +12,8 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
+import cli_regressions as regression
+
 ROOT = Path(__file__).resolve().parents[1]
 BINARY, API = (Path(x).resolve() for x in sys.argv[1:])
 COUNT = 0
@@ -54,6 +56,12 @@ def seed():
         INSERT INTO active_snapshots(visibility,scope_key,library_id,version_id,snapshot_id) VALUES ('public','public',1,1,1);
         INSERT INTO change_events(visibility,scope_key,library_id,from_version,to_version,change_kind,summary,citation)
           VALUES ('public','public',1,'1.0.0','2.0.0','breaking','New widget API','notes.md');
+        INSERT INTO libraries(visibility,scope_key,canonical_id,ecosystem,package_name) VALUES ('public','public','/pypi/lib','pypi','lib');
+        INSERT INTO library_versions(visibility,scope_key,library_id,raw_version,normalized_version) VALUES ('public','public',5,'1','1'),('public','public',3,'1','1');
+        INSERT INTO snapshots(visibility,scope_key,library_id,version_id,source_set_key,completeness) VALUES ('public','public',3,5,'fixture','partial');
+        INSERT INTO active_snapshots(visibility,scope_key,library_id,version_id,snapshot_id) VALUES ('public','public',3,5,2);
+        INSERT INTO change_events(visibility,scope_key,library_id,from_version,to_version,change_kind,summary,citation)
+          VALUES ('public','public',5,'1','2','breaking','Python library','changes.md');
         INSERT INTO ingestion_jobs(tenant_id,visibility,scope_key,coalescing_key,kind,control_state,state,attempt_budget) VALUES
           ('local','private','local','one','ingest','active','queued',2),('local','private','local','two','ingest','active','failed',2);
         """)
@@ -156,13 +164,18 @@ def parity():
             cursor = local["paging"]["nextCursor"]
             args += ("--cursor", cursor)
         assert cursor is None
-        cli("queue", "pause", code=4, **remote)
+        cli("queue", "pause", *regression.REASON, code=4, **remote)
+        regression.parity(cli, remote)
         assert (
             cli("upgrade", "plan", "/npm/widget", "--from", "1.0.0", **remote)[
                 "upgrades"
             ]["preview"]["applyAvailable"]
             is False
         )
+        with closing(sqlite3.connect(DIR / "vessel.db")) as db:
+            db.execute("DROP TABLE package_relations")
+        err = cli("library", "dependents", "/npm/widget", code=6, **remote)
+        assert err["error"]["code"] == "temporarily_unavailable"
     finally:
         proc.terminate()
         proc.wait(timeout=12)
@@ -194,24 +207,12 @@ def run():
     )
     cli("upgrade", "plan", "/npm/widget", "--from", "1.0.0", "--apply", code=2)
     composition()
-    assert cli("queue", "estimate")["queued"] == 1
-    cli("job", "list")
-    cli("job", "retry", "--id", "1", code=5)
-    cli("job", "retry", "--id", "2")
-    cli("job", "cancel", "--id", "1")
-    assert cli("job", "status", "--id", "1")["state"] == "cancelled"
-    cli("backup")
-    cli("backup", code=5)
-    for action in ("pause", "drain", "resume", "pause"):
-        cli("queue", action)
-    assert cli("runtime", "status")["queue"] == "paused"
-    assert "queue.pause" in cli("diagnostics", "audit")["actions"]
-    cli("restore")
-    assert cli("diagnostics", "status")["queue"] == "running"
-    with (DIR / "vessel.db.backup").open("ab") as out:
-        out.write(b"changed")
-    cli("restore", code=5)
+    regression.provenance(cli, DIR)
+    regression.controls(cli, DIR)
+    regression.health(cli)
     parity()
+    result = cli("library", "dependents", "/npm/widget", code=6)
+    assert result["error"]["code"] == "temporarily_unavailable"
     print(COUNT, "CLI calls passed including HTTP parity")
 
 

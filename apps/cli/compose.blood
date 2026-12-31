@@ -1,5 +1,19 @@
 namespace vessel_cli
 
+priv fn relative_label(path: str, roots: Vec<str>, mut base: str) -> str needs { std.sys.Host, std.sys.FsSys } fails { core.CoreError } {
+    let cwd = std.sys.cwd() ?? fail core.CoreError.WorkspacePathDenied { path: "" }
+    let absolute = std.path.normalize(std.path.join(cwd, path))
+    let selected = ""
+    for root in roots {
+        let r = std.path.normalize(root)
+        if r.starts_with("/") && (r == "/" || absolute.starts_with("$r/")) && r.len() > selected.len() { selected = r.clone() }
+    }
+    if selected.is_empty() { fail core.CoreError.WorkspacePathDenied { path: "" } }
+    if !base.is_empty() && base != selected { fail core.CoreError.InvalidManifest { detail: "Different roots" } }
+    base = selected.clone()
+    std.path.relative(selected, absolute)
+}
+
 priv fn inline_text(path: str, roots: Vec<str>) -> str needs { std.sys.Host, std.sys.FsSys, vessel_api.WorkspaceReader } fails { core.CoreError } {
     let cwd = std.sys.cwd() ?? fail core.CoreError.WorkspacePathDenied { path: "" }
     let absolute = std.path.normalize(std.path.join(cwd, path))
@@ -21,7 +35,12 @@ priv fn collect(cfg: vessel_api.ApiConfig, files: Vec<str>, locks: Vec<str>, std
     let lockfiles: Vec<resolver.LockfileInput> = []
     let roots = cfg.allowed_roots.clone()
     if roots.is_empty() { roots.push(std.sys.cwd() ?? fail core.CoreError.WorkspacePathDenied { path: "" }) }
-    if workspace is .Some(path) { vessel_api.workspace_inputs(path, cfg, mut manifests, mut lockfiles)? }
+    let base = ""
+    if workspace is .Some(path) {
+        vessel_api.workspace_inputs(path, cfg, mut manifests, mut lockfiles)?
+        for m in mut manifests { m.path = relative_label(std.path.join(path, m.path), roots, mut base)? }
+        for l in mut lockfiles { l.path = relative_label(std.path.join(path, l.path), roots, mut base)? }
+    }
     if stdin {
         let data = std.sys.Stdio.read_all_bytes(resolver.MAX_INLINE_FILE_BYTES) ?? fail core.CoreError.PayloadTooLarge { detail: "Input too large" }
         let content = data.to_str() ?? fail core.CoreError.InvalidManifest { detail: "Invalid UTF-8" }
@@ -34,7 +53,7 @@ priv fn collect(cfg: vessel_api.ApiConfig, files: Vec<str>, locks: Vec<str>, std
         let parts = path.split("/")
         let name = parts.pop() ?? ""
         if !name.ends_with(".json") { fail core.CoreError.UnsupportedEcosystem { ecosystem: "unknown" } }
-        manifests.push(resolver.ManifestInput { path: name, ecosystem: "npm", content: inline_text(path, roots)? })
+        manifests.push(resolver.ManifestInput { path: relative_label(path, roots, mut base)?, ecosystem: "npm", content: inline_text(path, roots)? })
         resolver.validate_inline_batch(manifests, lockfiles)?
     }
     for path in locks {
@@ -45,7 +64,7 @@ priv fn collect(cfg: vessel_api.ApiConfig, files: Vec<str>, locks: Vec<str>, std
             "package-lock.json" | "npm-shrinkwrap.json" => "npm",
             _ => fail core.CoreError.UnsupportedEcosystem { ecosystem: "unknown" },
         }
-        lockfiles.push(resolver.LockfileInput { path: name, ecosystem: eco, content: inline_text(path, roots)? })
+        lockfiles.push(resolver.LockfileInput { path: relative_label(path, roots, mut base)?, ecosystem: eco, content: inline_text(path, roots)? })
         resolver.validate_inline_batch(manifests, lockfiles)?
     }
     if manifests.is_empty() && lockfiles.is_empty() { fail core.CoreError.InvalidManifest { detail: "Missing input" } }
@@ -59,6 +78,14 @@ priv fn collect(cfg: vessel_api.ApiConfig, files: Vec<str>, locks: Vec<str>, std
             }
         }
     }
+    // The current resolver indexes locks by name only. Reject ambiguous associations before resolution.
+    if lockfiles.len() > 1 { fail core.CoreError.InvalidManifest { detail: "Multiple locks" } }
+    if lockfiles.len() == 1 {
+        let dir = std.path.parent(lockfiles[0].path) ?? ""
+        for m in manifests {
+            if (std.path.parent(m.path) ?? "") != dir { fail core.CoreError.InvalidManifest { detail: "Different directories" } }
+        }
+    }
     let standalone: Map<str, str> = Map.new()
     for lock in lockfiles {
         resolver.validate_lockfile_input(lock)?
@@ -70,7 +97,7 @@ priv fn collect(cfg: vessel_api.ApiConfig, files: Vec<str>, locks: Vec<str>, std
     }
     if manifests.is_empty() {
         let content = "{\"dependencies\":${std.json.encode(standalone)}}"
-        manifests.push(resolver.ManifestInput { path: "lockfile-dependencies.json", ecosystem: "npm", content })
+        manifests.push(resolver.ManifestInput { path: lockfiles[0].path.clone(), ecosystem: "npm", content })
     }
     resolver.resolve_composition([], manifests, lockfiles, [], [], [])?
 }
@@ -102,7 +129,7 @@ fn compose(cfg: vessel_api.ApiConfig, files: Vec<str>, locks: Vec<str>, stdin: b
             "workspace_path_denied" => "Use a regular file under VESSEL_ALLOWED_ROOTS; hosted workspaces are disabled",
             "payload_too_large" => "Limit inputs to 64 files, 262144 bytes per file and 100000 tokens total",
             "unsupported_ecosystem" => "Use npm, Bun, pnpm or Yarn inputs",
-            _ => "Supply a valid package.json, lockfile or --stdin manifest",
+            _ => "Use valid manifests under one root; resolve each directory separately with at most one matching lockfile",
         }
         return problem(code, message)
     } }

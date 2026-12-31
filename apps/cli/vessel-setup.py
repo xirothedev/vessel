@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import tomllib
@@ -28,6 +29,8 @@ def option(name, default):
 def entry(agent, url):
     executable = str(Path(__file__).with_name("vessel-mcp"))
     if url:
+        if agent == "antigravity-cli":
+            return {"serverUrl": url}
         if agent == "opencode":
             return {"type": "remote", "url": url}
         if agent in ("codex", "cursor"):
@@ -37,6 +40,8 @@ def entry(agent, url):
         return {"type": "local", "command": [executable]}
     if agent == "codex":
         return {"command": executable, "env_vars": ["VESSEL_MCP_API_KEY"]}
+    if agent in ("antigravity-cli", "cursor"):
+        return {"command": executable, "args": []}
     return {"type": "stdio", "command": executable, "args": []}
 
 
@@ -136,11 +141,26 @@ def configure(names, url, statuses):
 
 def main():
     agent = option("--agent", None)
-    names = [agent] if agent else list(AGENTS)
+    selected = option("--agents", None)
+    commands = dict(
+        zip(
+            AGENTS,
+            ("claude", "codex", "opencode", "cursor", "code", "agy"),
+            strict=True,
+        )
+    )
+    detected = [
+        name
+        for name, (path, _) in AGENTS.items()
+        if path.is_file() or shutil.which(commands[name])
+    ]
+    names = [agent] if agent else selected.split(",") if selected else []
     statuses = dict.fromkeys(names, "skipped")
     mode = option("--mode", "local")
     result = {
         "schemaVersion": "1",
+        "adapterVersion": "1",
+        "detected": detected,
         "mode": mode if mode in ("hosted", "local") else None,
     }
     try:
@@ -158,6 +178,40 @@ def main():
             url = origin + "/mcp"
         elif mode != "local":
             raise ValueError
+        if not names:
+            print(
+                json.dumps(
+                    {
+                        **result,
+                        "ok": True,
+                        "agents": [],
+                        "nextStep": "Select targets with --agents NAME,...",
+                    }
+                )
+            )
+            return
+        if not url:
+            mcp = Path(__file__).with_name("vessel-mcp")
+            required = [mcp]
+            if mcp.with_name("vessel-client.py").exists():
+                required.append(mcp.with_suffix(".native"))
+            if any(
+                not p.is_file() or p.is_symlink() or not os.access(p, os.X_OK)
+                for p in required
+            ):
+                print(
+                    json.dumps(
+                        {
+                            **result,
+                            "ok": False,
+                            "error": {
+                                "code": "not_found",
+                                "message": "Install the signed executable vessel-mcp before local setup",
+                            },
+                        }
+                    )
+                )
+                return
         configure(names, url, statuses)
         result["nextStep"] = (
             "Sign in through the agent's MCP OAuth flow"
