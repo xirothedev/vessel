@@ -30,8 +30,13 @@ pub fn resolve_composition(
         for (name, spec, section) in deps {
             let kind = kind_from_section(section)
             if edges.len() >= MAX_INLINE_FILES { fail core.CoreError.PayloadTooLarge { detail: "too many dependencies" } }
-            if versions.lookup_str(name) == .Some("") { fail core.CoreError.Conflict { detail: "ambiguous locked versions for $name in ${m.path}" } }
-            let (ver, from_lock) = resolve_version(name, spec, versions)
+            let locked: Option<str> = .None
+            for row in versions {
+                if row.name == name && row.specifier == spec && row.section == section { locked = .Some(row.version.clone()) }
+            }
+            if locked == .Some("") { fail core.CoreError.Conflict { detail: "ambiguous locked versions for $name in ${m.path}" } }
+            let from_lock = if locked is .Some(value) { is_version(value) } else { false }
+            let ver: Option<str> = if from_lock { locked.clone() } else if is_version(spec) { .Some(core.normalize_version(spec)) } else { .None }
             let cid = "/${eco}/${name}"
             let conf: u64 = if from_lock { 9000 } else { 4000 }
             let edge = CompositionEdge {

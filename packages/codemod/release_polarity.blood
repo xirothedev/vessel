@@ -41,6 +41,7 @@ fn negative_prefix(words: Vec<str>, at: u64) -> bool {
 }
 
 fn negative_suffix(words: Vec<str>, at: u64) -> bool {
+    if at + 1 >= words.len() || !note_has(words[at + 1], ["change", "changes"]) { return false }
     let next = at + 2
     if next < words.len() && note_has(words[next], ["are", "were", "is", "was"]) { next += 1 }
     next + 1 < words.len() && words[next] == "not" && note_has(words[next + 1], ["included", "introduced", "present", "expected", "required", "planned"])
@@ -52,7 +53,13 @@ fn note_polarity(text: str) -> TriState {
     let positive = false
     let negative = false
     let uncertain = false
-    let clauses = low.replace("\n", ".").replace(";", ".").replace("!", ".").replace("?", ".").split(".")
+    // Markdown soft wraps share a claim; blank lines separate paragraphs.
+    let joined = ""
+    for line in low.lines() {
+        joined.push(if line.trim().is_empty() { "." } else { line.clone() })
+        joined.push(" ")
+    }
+    let clauses = joined.replace(";", ".").replace("!", ".").replace("?", ".").split(".")
     for clause in clauses {
         let words = note_words(clause)
         let yes = false
@@ -63,11 +70,12 @@ fn note_polarity(text: str) -> TriState {
         }
         for i in 0..words.len() {
             if words[i] != "breaking" { continue }
-            let negated = negative_prefix(words, i) || negative_suffix(words, i)
+            let marker = note_colon(clause, i)
+            let negated = negative_prefix(words, i) || (!marker && negative_suffix(words, i))
             if negated { no = true; continue }
             if i + 1 < words.len() && note_has(words[i + 1], ["change", "changes"]) { yes = true }
             // Preserve explicit BREAKING: headings without matching word substrings.
-            if note_colon(clause, i) { yes = true }
+            if marker { yes = true }
         }
         if (yes && no) || ((yes || no) && maybe) {
             uncertain = true

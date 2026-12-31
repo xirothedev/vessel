@@ -23,6 +23,17 @@ def release_notes(c):
         ("### HEARTBREAKING: sad news.", "unknown"),
         ("Possibly BREAKING: check compatibility.", "unknown"),
         ("No breaking changes, but BREAKING: remove legacy API.", "unknown"),
+        ("BREAKING: exports are not included.", "yes"),
+        ("### BREAKING: exports are not included.", "yes"),
+        ("This is BREAKING: exports are not included.", "yes"),
+        ("BREAKING: changes are not included.", "yes"),
+        ("Breaking changes are not included.", "no"),
+        ("This release does not contain\nbreaking changes.", "no"),
+        ("No new\nbreaking changes.", "no"),
+        ("Breaking changes are not\nincluded.", "no"),
+        ("There may be\nBREAKING: behavior changes.", "unknown"),
+        ("No issues\n\nBREAKING: remove exports.", "yes"),
+        ("No breaking changes.\nBREAKING: remove exports.", "yes"),
     ]
     mismatches = []
     for index, (body, expected) in enumerate(notes):
@@ -86,6 +97,8 @@ def root_lock(path, version="2.9.0"):
 
 def workspace_locks(c):
     endpoint = "/api/composition/resolve"
+    partial_member(c)
+    complete_lock(c)
     for reverse in (False, True):
         manifests = [
             manifest("apps/a/package.json"),
@@ -151,3 +164,94 @@ def workspace_locks(c):
         },
     )
     assert "ambiguous" in rejected["error"]["message"].lower()
+
+
+def partial_member(c):
+    for dev_spec, recorded in [
+        ("^3.0.0", ["dependencies"]),
+        ("^2.0.0", ["dependencies"]),
+        ("^2.0.0", ["devDependencies"]),
+        ("^2.0.0", ["dependencies", "devDependencies"]),
+    ]:
+        for reverse in (False, True):
+            sections = [
+                ("dependencies", {"demo": "^2.0.0"}),
+                ("devDependencies", {"demo": dev_spec}),
+            ]
+            primary = root_lock("package-lock.json")
+            packages = json.loads(primary["content"])["packages"]
+            packages["apps/a"] = {
+                "name": "consumer",
+                **{
+                    section: value for section, value in sections if section in recorded
+                },
+            }
+            primary["content"] = json.dumps({"packages": packages})
+            locks = [primary, root_lock("second/package-lock.json")]
+            if reverse:
+                sections.reverse()
+                locks.reverse()
+            member = manifest("apps/a/package.json")
+            member["content"] = json.dumps({"name": "consumer", **dict(sections)})
+            answer = c.call(
+                "/api/composition/resolve",
+                data={"manifests": [member], "lockfiles": locks},
+            )
+            comp = answer["composition"]
+            edges = [e for e in comp["edges"] if e["sourcePath"] == member["path"]]
+            assert len(edges) == len(comp["resolved"]) == 2
+            for edge, row in zip(edges, comp["resolved"], strict=True):
+                section = (
+                    "dependencies"
+                    if edge["dependencyKind"] == "dependency"
+                    else "devDependencies"
+                )
+                matched = section in recorded
+                assert edge["rawSpecifier"] == (
+                    "^2.0.0" if section == "dependencies" else dev_spec
+                )
+                assert edge["sourcePath"] == "apps/a/package.json"
+                assert edge["resolvedVersion"] == ("2.9.0" if matched else None)
+                assert edge["lockPath"] == ("package-lock.json" if matched else None)
+                assert edge["confidenceBp"] == (9000 if matched else 4000)
+                assert row["declaredSpecifier"] == edge["rawSpecifier"]
+                assert row["lockfileResolved"] == matched
+                assert row["resolvedVersion"] == edge["resolvedVersion"]
+                assert row["confidenceBp"] == edge["confidenceBp"]
+                assert "apps/a/package.json" in row["citations"]
+                assert ("package-lock.json" in row["citations"]) == matched
+            if len(recorded) == 1:
+                assert answer["warnings"]
+
+
+def complete_lock(c):
+    valid = root_lock("package-lock.json")
+    raw = valid["content"]
+    for content in [
+        raw + " false",
+        raw[:-1] + ',"unused":[true,]}',
+        raw[:-1] + r',"unused":"\q"}',
+        raw + " \r\n\t",
+    ]:
+        answer = c.call(
+            "/api/composition/resolve",
+            data={
+                "manifests": [manifest("apps/a/package.json")],
+                "lockfiles": [valid | {"content": content}],
+            },
+        )
+        matched = content == raw + " \r\n\t"
+        comp = answer["composition"]
+        row, edge = comp["resolved"][0], comp["edges"][0]
+        assert row["lockfileResolved"] == matched
+        assert row["resolvedVersion"] == ("2.9.0" if matched else None)
+        assert edge["lockPath"] == ("package-lock.json" if matched else None)
+        assert (
+            row["confidenceBp"] == edge["confidenceBp"] == (9000 if matched else 4000)
+        )
+        assert ("package-lock.json" in row["citations"]) == matched
+        assert row["documentationSnapshot"] == (
+            "snapshot:502" if matched else "snapshot:501"
+        )
+        if not matched:
+            assert answer["warnings"]

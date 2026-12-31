@@ -72,3 +72,73 @@ test "nameless workspace entries need declared membership and matching dependenc
     assert result.resolved[0].resolved_version.is_none() && !result.resolved[0].lockfile_resolved
     assert result.warnings.len() > 0
 }
+
+test "workspace lock evidence belongs only to the matched dependency tuple" {
+    for reverse in [false, true] {
+        let content = if reverse { r#"{"name":"consumer","devDependencies":{"demo":"^3.0.0"},"dependencies":{"demo":"^2.0.0"}}"# } else { r#"{"name":"consumer","dependencies":{"demo":"^2.0.0"},"devDependencies":{"demo":"^3.0.0"}}"# }
+        let member = ManifestInput { path: "apps/a/package.json", ecosystem: "npm", content: content.clone() }
+        let locks: Vec<LockfileInput> = if reverse { [workspace_lock("second/package-lock.json"), workspace_lock("package-lock.json")] } else { [workspace_lock("package-lock.json"), workspace_lock("second/package-lock.json")] }
+        let result = resolve_composition([], [member], locks, [], [], [])?
+        assert result.edges.len() == 2 && result.resolved.len() == 2
+        for edge in result.edges {
+            let matched = edge.dependency_kind == .Dependency
+            assert edge.resolved_version == if matched { .Some("2.9.0") } else { .None }
+            assert edge.lock_path == if matched { .Some("package-lock.json") } else { .None }
+            assert edge.raw_specifier == if matched { "^2.0.0" } else { "^3.0.0" }
+            assert edge.confidence_bp == if matched { 9000 } else { 4000 }
+        }
+        for row in result.resolved {
+            let matched = row.declared_specifier == "^2.0.0"
+            assert row.lockfile_resolved == matched
+            assert row.citations.len() == if matched { 2 } else { 1 }
+        }
+        assert result.warnings.len() > 0
+    }
+}
+
+test "workspace tuple matching distinguishes kind even with identical specifiers" {
+    let member = ManifestInput { path: "apps/a/package.json", ecosystem: "npm", content: r#"{"name":"consumer","dependencies":{"demo":"^2.0.0"},"devDependencies":{"demo":"^2.0.0"}}"# }
+    for section in ["dependencies", "devDependencies"] {
+        let lock = LockfileInput { path: "package-lock.json", ecosystem: "npm", content: "{\"packages\":{\"apps/a\":{\"name\":\"consumer\",\"$section\":{\"demo\":\"^2.0.0\"}},\"node_modules/demo\":{\"version\":\"2.9.0\"}}}" }
+        let result = resolve_composition([], [member.clone()], [lock], [], [], [])?
+        for edge in result.edges {
+            let matched = edge.dependency_kind == kind_from_section(section)
+            assert edge.resolved_version == if matched { .Some("2.9.0") } else { .None }
+            assert edge.lock_path.is_some() == matched
+        }
+    }
+}
+
+test "workspace cursor matches escaped member and dependency keys without hashing them" {
+    let member = workspace_manifest("apps/a/package.json", "consumer")
+    let lock = LockfileInput { path: "package-lock.json", ecosystem: "npm", content: r#"{"packages":{"apps\/a":{"name":"consumer","dependencies":{"d\u0065mo":"^2.0.0"}},"node_modules\/demo":{"version":"2.9.0"}}}"# }
+    let result = resolve_composition([], [member], [lock], [], [], [])?
+    assert result.edges[0].resolved_version == .Some("2.9.0")
+    assert result.edges[0].lock_path == .Some("package-lock.json")
+}
+
+test "workspace lock evidence requires a complete valid JSON document" {
+    let member = workspace_manifest("apps/a/package.json", "consumer")
+    let valid = workspace_lock("package-lock.json")
+    for content in ["${valid.content} false", "${valid.content[0..valid.content.len() - 1]},\"unused\":[true,]}", "${valid.content[0..valid.content.len() - 1]},\"unused\":\"\\q\"}"] {
+        let lock = LockfileInput { path: valid.path.clone(), ecosystem: valid.ecosystem.clone(), content: content.clone() }
+        let result = resolve_composition([], [member.clone()], [lock], [], [], [])?
+        assert result.edges[0].resolved_version.is_none()
+        assert result.edges[0].lock_path.is_none()
+        assert !result.resolved[0].lockfile_resolved && result.resolved[0].confidence_bp == 4000
+        assert result.warnings.len() > 0
+    }
+    let lock = LockfileInput { path: valid.path.clone(), ecosystem: valid.ecosystem.clone(), content: "${valid.content} \r\n\t" }
+    let result = resolve_composition([], [member], [lock], [], [], [])?
+    assert result.edges[0].resolved_version == .Some("2.9.0") && result.resolved[0].lockfile_resolved
+}
+
+test "unmatched workspace tuples retain normalized exact declarations but not ranges" {
+    for spec in ["v2.9.0", "^3.0.0"] {
+        let member = ManifestInput { path: "apps/a/package.json", ecosystem: "npm", content: "{\"name\":\"consumer\",\"dependencies\":{\"demo\":\"$spec\"}}" }
+        let result = resolve_composition([], [member], [workspace_lock("package-lock.json")], [], [], [])?
+        assert result.edges[0].resolved_version == if spec == "v2.9.0" { .Some("2.9.0") } else { .None }
+        assert result.edges[0].lock_path.is_none() && result.edges[0].confidence_bp == 4000
+        assert !result.resolved[0].lockfile_resolved && result.resolved[0].citations == ["apps/a/package.json"]
+    }
+}

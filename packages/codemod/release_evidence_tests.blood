@@ -29,3 +29,20 @@ test "explicit breaking colon markers survive heading and sentence context" {
         assert detect_breaking(note) == .Unknown
     }
 }
+
+test "breaking marker payload negation does not deny the marker" {
+    for note in ["BREAKING: exports are not included.", "### BREAKING: exports are not included.", "This is BREAKING: exports are not included.", "BREAKING: changes are not included."] {
+        assert detect_breaking(note) == .Yes
+    }
+    assert detect_breaking("Breaking changes are not included.") == .No
+}
+
+test "soft wraps preserve breaking negation and uncertainty within paragraphs" {
+    for note in ["This release does not contain\nbreaking changes.", "No new\nbreaking changes.", "Breaking changes are not\nincluded."] {
+        assert detect_breaking(note) == .No
+    }
+    assert detect_breaking("There may be\nBREAKING: behavior changes.") == .Unknown
+    for note in ["No issues\n\nBREAKING: remove exports.", "Possibly fixed.\n### BREAKING: exports are not included.", "No breaking changes.\nBREAKING: remove exports."] {
+        assert detect_breaking(note) == .Yes
+    }
+}
