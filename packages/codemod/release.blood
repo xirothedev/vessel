@@ -78,30 +78,7 @@ pub fn extract_api_names(text: str) -> Vec<str> {
 
 /// Detect breaking from evidence text only.
 pub fn detect_breaking(text: str) -> TriState {
-    let low = text.lower()
-    let negative = false
-    let offset: u64 = 0
-    while offset < low.len() {
-        let at = low.find_from("breaking", offset) ?? break
-        let end = at + 8
-        offset = end
-        if at > 0 && note_word(low.byte(at - 1)) { continue }
-        if end < low.len() && note_word(low.byte(end)) { continue }
-        let before = low[0..at]
-        let negated = false
-        for prefix in ["no ", "not ", "not a ", "non-", "without ", "without any ", "no known "] {
-            if before.ends_with(prefix) { negated = true }
-        }
-        if negated { negative = true; continue }
-        let after = low[end..low.len()]
-        if after.starts_with(":") { return .Yes }
-        if after.starts_with(" change") {
-            let tail: u64 = if after.starts_with(" changes") { 8 } else { 7 }
-            if after.len() == tail || !note_word(after.byte(tail)) { return .Yes }
-        }
-    }
-    if low.contains("!:") { return .Yes }
-    if negative { .No } else { .Unknown }
+    note_polarity(text)
 }
 
 fn note_word(byte: u8) -> bool {

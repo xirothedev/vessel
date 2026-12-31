@@ -12,6 +12,7 @@ from pathlib import Path
 
 from api_catalog import catalog, jobs
 from api_client import Client, oauth, rpc
+from api_p2_evidence import release_notes, workspace_locks
 from api_process import free_port, serve
 from api_runtime import configure, expiry, hosted, lifecycle
 from api_validation import validated
@@ -144,6 +145,8 @@ def exercise(c, redirect):
     call(composition, 413, {"manifests": [manifest | {"content": "x" * 262145}]})
     call("/api/upgrade/plan-preview", 404, {"targetLibrary": "react"})
     catalog(c)
+    release_notes(c)
+    workspace_locks(c)
     call("/api/libraries/missing", 400)
     call("/api/catalog/example/missing", 404)
     call("/api/jobs", 403, {"kind": "index"}, **{"X-CSRF-Token": "wrong"})

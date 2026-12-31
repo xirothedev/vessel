@@ -1,0 +1,93 @@
+namespace resolver
+
+@derive(std.Json)
+struct WorkspaceLock {
+    packages: Option<Map<str, NpmManifestJson>>
+}
+
+fn composition_dir(path: str) -> str {
+    let dir = std.path.parent(std.path.normalize(path)) ?? ""
+    if dir == "." { "" } else { dir }
+}
+
+fn workspace_path(pattern: str, member: str) -> bool {
+    let parts = pattern.split("/")
+    let actual = member.split("/")
+    if parts.len() != actual.len() { return false }
+    for i in 0..parts.len() {
+        if parts[i] != "*" && parts[i] != actual[i] { return false }
+    }
+    true
+}
+
+fn installed_version(packages: Map<str, NpmManifestJson>, member: str, name: str) -> Option<str> {
+    let dir = member.clone()
+    loop {
+        let key = if dir.is_empty() { "node_modules/$name" } else { "$dir/node_modules/$name" }
+        if packages.lookup_str(key) is .Some(entry) {
+            // A present but unresolved/link entry shadows hoisted packages too.
+            return entry.version.clone()
+        }
+        if dir.is_empty() { return .None }
+        dir = composition_dir(dir)
+    }
+}
+
+fn member_versions(m: ManifestInput, lock: LockfileInput) -> Option<Map<str, str>> {
+    if normalize_ecosystem(m.ecosystem) != "npm" { return .None }
+    let path = std.path.normalize(lock.path)
+    if path != "package-lock.json" && !path.ends_with("/package-lock.json") { return .None }
+    let root = composition_dir(lock.path)
+    let dir = composition_dir(m.path)
+    let prefix = if root.is_empty() { "" } else { "$root/" }
+    if !dir.starts_with(prefix) || dir == root { return .None }
+    let relative = dir[prefix.len()..dir.len()].clone()
+    let parsed = std.json.decode<WorkspaceLock>(lock.content) ?? return .None
+    let packages = parsed.packages ?? return .None
+    let entry = packages.lookup_str(relative) ?? return .None
+    let manifest = std.json.decode<NpmManifestJson>(m.content) ?? return .None
+    if entry.name is .Some(name) {
+        if manifest.name != .Some(name.clone()) { return .None }
+    } else {
+        // Name-less npm entries need a declared member path, not just ancestry.
+        let root_entry = packages.lookup_str("") ?? return .None
+        let declared = false
+        for pattern in root_entry.workspaces ?? [] {
+            if workspace_path(pattern, relative) { declared = true }
+        }
+        if !declared { return .None }
+    }
+    let recorded = parse_manifest_deps(std.json.encode(entry))
+    let out: Map<str, str> = Map.new()
+    for (name, spec, section) in parse_manifest_deps(m.content) {
+        let matched = false
+        for (locked_name, locked_spec, locked_section) in recorded {
+            if locked_name == name && locked_spec == spec && locked_section == section { matched = true }
+        }
+        if !matched { continue }
+        if installed_version(packages, relative, name) is .Some(version) {
+            if is_version(version) { out.insert(name.clone(), version.clone()) }
+        }
+    }
+    .Some(out)
+}
+
+fn composition_lock(m: ManifestInput, locks: Vec<LockfileInput>, mut warnings: Vec<str>) -> (Map<str, str>, Option<str>) fails { core.CoreError } {
+    let versions: Map<str, str> = Map.new()
+    let selected: Option<str> = .None
+    let unmatched = false
+    for lock in locks {
+        if normalize_ecosystem(lock.ecosystem) != normalize_ecosystem(m.ecosystem) { continue }
+        let same_dir = composition_dir(lock.path) == composition_dir(m.path)
+        let candidate: Option<Map<str, str>> = if same_dir { .Some(lockfile_versions(lock.path, lock.content)) } else { member_versions(m, lock) }
+        let .Some(found) = candidate else { unmatched = true; continue }
+        if selected.is_some() { fail core.CoreError.Conflict { detail: "ambiguous lockfiles for ${m.path}; supply one applicable lock per manifest and ecosystem" } }
+        selected = .Some(lock.path.clone())
+        versions = found.clone()
+        if versions.is_empty() { warnings.push("No usable versions in ${lock.path} for ${m.path}; supply matching member dependency metadata and installed entries.") }
+    }
+    if selected.is_none() && unmatched {
+        warnings.push("No explicit lockfile mapping for ${m.path}; supply matching npm workspace member metadata or a same-directory lockfile.")
+    }
+    (versions, selected)
+}

@@ -21,16 +21,7 @@ pub fn resolve_composition(
 
     for m in manifests {
         let eco = normalize_ecosystem(m.ecosystem)
-        let dir = std.path.parent(std.path.normalize(m.path)) ?? ""
-        let versions: Map<str, str> = Map.new()
-        let lock_path: Option<str> = .None
-        for lock in lockfiles {
-            if normalize_ecosystem(lock.ecosystem) != eco || (std.path.parent(std.path.normalize(lock.path)) ?? "") != dir { continue }
-            if lock_path.is_some() { fail core.CoreError.Conflict { detail: "ambiguous lockfiles for ${m.path}; supply one per ecosystem and directory" } }
-            lock_path = .Some(lock.path.clone())
-            versions = lockfile_versions(lock.path, lock.content)
-            if versions.is_empty() { warnings.push("No usable versions in ${lock.path}.") }
-        }
+        let (versions, lock_path) = composition_lock(m, lockfiles, mut warnings)?
         let pkg_name = {
             let mm: NpmManifestJson = (try { std.json.decode<NpmManifestJson>(m.content.clone())? } catch { std.json.Bad { .. } => NpmManifestJson { name: .None, version: .None, dependencies: .None, devDependencies: .None, optionalDependencies: .None, peerDependencies: .None, overrides: .None, engines: .None, workspaces: .None } } )
             mm.name.clone().unwrap_or(m.path.clone())

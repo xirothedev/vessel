@@ -1,0 +1,82 @@
+namespace codemod
+
+fn note_words(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..=text.len() {
+        if i == text.len() || !note_word(text.byte(i)) {
+            if i > start { words.push(text[start..i].clone()) }
+            start = i + 1
+        }
+    }
+    words
+}
+
+fn note_has(word: str, options: Vec<str>) -> bool { options.contains(word) }
+
+fn note_colon(text: str, at: u64) -> bool {
+    let word: u64 = 0
+    let inside = false
+    for i in 0..text.len() {
+        if note_word(text.byte(i)) {
+            inside = true
+        } else if inside {
+            if word == at { return text.byte(i) == 58 }
+            word += 1
+            inside = false
+        }
+    }
+    false
+}
+
+fn negative_prefix(words: Vec<str>, at: u64) -> bool {
+    let end = at
+    while end > 0 && note_has(words[end - 1], ["a", "an", "any", "new", "known", "additional", "further"]) { end -= 1 }
+    if end == 0 { return false }
+    if note_has(words[end - 1], ["no", "not", "non", "without"]) { return true }
+    if end > 1 && note_has(words[end - 1], ["contain", "include", "introduce", "have", "bring", "require", "cause"]) {
+        return note_has(words[end - 2], ["not", "never"])
+    }
+    false
+}
+
+fn negative_suffix(words: Vec<str>, at: u64) -> bool {
+    let next = at + 2
+    if next < words.len() && note_has(words[next], ["are", "were", "is", "was"]) { next += 1 }
+    next + 1 < words.len() && words[next] == "not" && note_has(words[next + 1], ["included", "introduced", "present", "expected", "required", "planned"])
+}
+
+/// Deliberately bounded lexical grammar, not a natural-language inference engine.
+fn note_polarity(text: str) -> TriState {
+    let low = text.lower()
+    let positive = false
+    let negative = false
+    let uncertain = false
+    let clauses = low.replace("\n", ".").replace(";", ".").replace("!", ".").replace("?", ".").split(".")
+    for clause in clauses {
+        let words = note_words(clause)
+        let yes = false
+        let no = false
+        let maybe = false
+        for word in words {
+            if note_has(word, ["may", "might", "could", "possibly", "possible", "potential", "potentially", "whether", "unclear", "uncertain"]) { maybe = true }
+        }
+        for i in 0..words.len() {
+            if words[i] != "breaking" { continue }
+            let negated = negative_prefix(words, i) || negative_suffix(words, i)
+            if negated { no = true; continue }
+            if i + 1 < words.len() && note_has(words[i + 1], ["change", "changes"]) { yes = true }
+            // Preserve explicit BREAKING: headings without matching word substrings.
+            if note_colon(clause, i) { yes = true }
+        }
+        if (yes && no) || ((yes || no) && maybe) {
+            uncertain = true
+        } else {
+            positive = positive || yes
+            negative = negative || no
+        }
+    }
+    if uncertain { return .Unknown }
+    if positive || low.contains("!:") { return .Yes }
+    if negative { .No } else { .Unknown }
+}
