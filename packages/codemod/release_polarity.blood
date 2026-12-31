@@ -47,17 +47,44 @@ fn negative_suffix(words: Vec<str>, at: u64) -> bool {
     next + 1 < words.len() && words[next] == "not" && note_has(words[next + 1], ["included", "introduced", "present", "expected", "required", "planned"])
 }
 
+fn note_space(byte: u8) -> bool { byte == 32 || byte == 9 }
+
+fn note_heading(line: str) -> bool {
+    let at: u64 = 0
+    while at < line.len() && line.byte(at) == 35 { at += 1 }
+    at > 0 && at <= 6 && (at == line.len() || note_space(line.byte(at)))
+}
+
+fn note_list(line: str) -> bool {
+    if line.is_empty() { return false }
+    let at: u64 = 0
+    if line.starts_with("-") || line.starts_with("+") || line.starts_with("*") {
+        at = 1
+    } else {
+        while at < line.len() && line.byte(at) >= 48 && line.byte(at) <= 57 { at += 1 }
+        if at == 0 || at > 9 || at == line.len() { return false }
+        if line.byte(at) != 46 && line.byte(at) != 41 { return false }
+        at += 1
+    }
+    at == line.len() || note_space(line.byte(at))
+}
+
 /// Deliberately bounded lexical grammar, not a natural-language inference engine.
 fn note_polarity(text: str) -> TriState {
     let low = text.lower()
     let positive = false
     let negative = false
     let uncertain = false
-    // Markdown soft wraps share a claim; blank lines separate paragraphs.
+    // Soft wraps share a claim, but headings and distinct list items do not.
     let joined = ""
+    let was_heading = false
     for line in low.lines() {
-        joined.push(if line.trim().is_empty() { "." } else { line.clone() })
+        let trimmed = line.trim()
+        let heading = note_heading(trimmed)
+        if was_heading || heading || note_list(trimmed) || trimmed.is_empty() { joined.push(".") }
+        joined.push(line)
         joined.push(" ")
+        was_heading = heading
     }
     let clauses = joined.replace(";", ".").replace("!", ".").replace("?", ".").split(".")
     for clause in clauses {

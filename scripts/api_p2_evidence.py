@@ -34,6 +34,19 @@ def release_notes(c):
         ("There may be\nBREAKING: behavior changes.", "unknown"),
         ("No issues\n\nBREAKING: remove exports.", "yes"),
         ("No breaking changes.\nBREAKING: remove exports.", "yes"),
+        ("## Potential fixes\n## BREAKING: remove legacy API.", "yes"),
+        ("Potential fixes\n### BREAKING: remove legacy API.", "yes"),
+        ("## Potential fixes\nBREAKING: remove legacy API.", "yes"),
+        ("- Possibly fixes crashes\n- BREAKING: remove legacy API.", "yes"),
+        ("+ Possibly fixes crashes\n+ BREAKING: remove legacy API.", "yes"),
+        ("* Possibly fixes crashes\n* BREAKING: remove legacy API.", "yes"),
+        ("1. Possibly fixes crashes\n2. BREAKING: remove legacy API.", "yes"),
+        ("1) Possibly fixes crashes\n2) BREAKING: remove legacy API.", "yes"),
+        ("- Possibly\n  BREAKING: behavior changes.", "unknown"),
+        ("1. Possibly\n   BREAKING: behavior changes.", "unknown"),
+        ("Potential fixes\n#BREAKING: check compatibility.", "unknown"),
+        ("Potential fixes\n*BREAKING: check compatibility.", "unknown"),
+        ("Potential fixes\n\nBREAKING: remove legacy API.", "yes"),
     ]
     mismatches = []
     for index, (body, expected) in enumerate(notes):

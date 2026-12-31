@@ -1,5 +1,24 @@
 namespace codemod
 
+test "independent Markdown headings retain an explicit breaking marker" {
+    for note in ["## Potential fixes\n## BREAKING: remove legacy API.", "Potential fixes\n### BREAKING: remove legacy API.", "## Potential fixes\nBREAKING: remove legacy API."] {
+        assert detect_breaking(note) == .Yes
+    }
+}
+
+test "independent Markdown list items retain an explicit breaking marker" {
+    for marker in ["-", "+", "*", "1.", "2)"] {
+        assert detect_breaking("$marker Possibly fixes crashes\n$marker BREAKING: remove legacy API.") == .Yes
+    }
+}
+
+test "Markdown continuations retain uncertainty without crossing blank paragraphs" {
+    for note in ["There may be\nBREAKING: behavior changes.", "- Possibly\n  BREAKING: behavior changes.", "1. Possibly\n   BREAKING: behavior changes.", "Potential fixes\n#BREAKING: check compatibility.", "Potential fixes\n*BREAKING: check compatibility."] {
+        assert detect_breaking(note) == .Unknown
+    }
+    assert detect_breaking("Potential fixes\n\nBREAKING: remove legacy API.") == .Yes
+}
+
 test "explicit negation is not positive breaking evidence" {
     for note in ["No breaking changes", "This is not a breaking change", "without any breaking changes", "non-breaking change", "not breaking", "This release does not contain breaking changes.", "No new breaking changes.", "NO NEW BREAKING CHANGES!", "This release does not introduce any breaking changes.", "Breaking changes are not included.", "No **new** breaking changes.", "This release does NOT have any known breaking changes."] {
         assert detect_breaking(note) == .No
