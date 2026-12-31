@@ -8,6 +8,8 @@ Workspace {
         "packages/store",
         "packages/store/bench",
         "packages/ingest",
+        "packages/ingest/acquire",
+        "packages/ingest/acquire/probe",
         "packages/resolver",
         "packages/search",
         "packages/codemod",

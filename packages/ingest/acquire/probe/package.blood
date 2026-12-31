@@ -1,0 +1,9 @@
+Package {
+    name: "acquire-probe"
+    version: "0.1.0"
+    entry: "acquire_probe.main"
+    deps: [
+        Dep { name: "ingest" }
+        Dep { name: "acquire", caps: [.Clock, .Process] }
+    ]
+}

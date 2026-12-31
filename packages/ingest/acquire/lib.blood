@@ -1,0 +1,154 @@
+namespace acquire
+
+pub fn start(request: Request, config: Config) -> Run needs { std.sys.Clock } fails { Error } {
+    if request.kind == ingest.SourceKind.LocalDir || request.version.is_empty() || request.version.len() > 128 || request.locator.is_empty() || request.locator.len() > 2048 {
+        fail Error { code: "invalid_source", retryable: false }
+    }
+    if request.pages == 0 || request.pages > request.profile.max_pages() || request.depth > request.profile.max_depth() || (request.profile == ingest.CrawlProfile.Deep && !config.deep) {
+        fail Error { code: "invalid_profile", retryable: false }
+    }
+    if !config.helper_dir.starts_with("/") || config.byte_budget == 0 || config.byte_budget > 67108864 || request.timeout_ms == 0 || request.timeout_ms > 300000 {
+        fail Error { code: "invalid_config", retryable: false }
+    }
+    if request.kind == ingest.SourceKind.DocsSite && config.use_firecrawl && config.firecrawl.is_empty() {
+        fail Error { code: "configure_firecrawl", retryable: false }
+    }
+    Run { request: request.clone(), config: config.clone(), started: std.sys.Clock.now() }
+}
+
+priv fn invoke(run: Run, cancel: str, budget: u64) -> Batch needs { std.sys.Process } fails { Error } {
+    let req = run.request
+    let payload = std.json.encode(Input {
+        config: run.config.clone(), kind: req.kind.label(), locator: req.locator.clone(), version: req.version.clone(),
+        profile: req.profile.label(), pages: req.pages, depth: req.depth, remaining: run.config.byte_budget - run.bytes,
+        cursor: if cancel.is_empty() { run.cursor.clone() } else { "" }, cancel: cancel.clone(),
+    })
+    if payload.len() > 120000 { fail Error { code: "cursor_limit", retryable: false } }
+    let cmd = std.sys.command("/usr/bin/python3")
+    cmd.args = ["-I", "-B", "${run.config.helper_dir}/provider.py"]
+    cmd.env = .Some(["VESSEL_STEP=$payload"])
+    cmd.timeout_ns = budget
+    let output = std.sys.run_bytes(cmd, 12582912) catch {
+        std.sys.IoError { kind, .. } => {
+            let code = if kind is .TimedOut { "timeout" } else { "provider_unavailable" }
+            fail Error { code, retryable: true }
+        }
+    }
+    if output.timed_out { fail Error { code: "timeout", retryable: true } }
+    if output.truncated { fail Error { code: "output_limit", retryable: false } }
+    let text = std.text.from_utf8(output.stdout) catch { std.Malformed => fail Error { code: "invalid_output", retryable: false } }
+    std.json.decode<Batch>(text) catch { std.json.Bad { .. } => fail Error { code: "check_provider_install", retryable: false } }
+}
+
+priv fn normalize(run: Run, item: Item, spec_hash: str) -> Record {
+    let content = item.content.clone()
+    let kind = "guide"
+    let language = "markdown"
+    let reason = ""
+    let operation: Option<ingest.OpenApiOperation> = .None
+    let fingerprint = ""
+    if run.request.kind == ingest.SourceKind.Git {
+        language = ingest.language_of(item.path)
+        if language != "markdown" { kind = "source_code" }
+        if ingest.classify_file(item.path, item.size, item.binary, content) is .Some(skip) {
+            reason = skip.reason()
+            content = ""
+        }
+    }
+    if run.request.kind == ingest.SourceKind.OpenApi {
+        let op = ingest.OpenApiOperation { method: item.method.clone(), path: item.path.clone(), operation_id: item.operation_id.clone(), summary: item.summary.clone(), description: item.description.clone(), parameters: item.parameters.clone() }
+        content = ingest.render_operation(op)
+        fingerprint = ingest.openapi_fingerprint(op.method, op.path, op.operation_id)
+        operation = .Some(op)
+        kind = "api"
+        language = "openapi"
+    }
+    let provenance = ingest.Provenance.new(run.request.kind.label(),run.request.locator,ingest.content_hash(content)).with_commit(run.commit)
+    let size = if operation.is_some() { content.len() } else { item.size }
+    Record { path: item.path.clone(), title: item.title.clone(), kind, language, content, evidence: item.evidence.clone(), etag: item.etag.clone(), last_modified: item.modified.clone(), provenance, unindexed: reason, size, operation, fingerprint, spec_hash: spec_hash.clone() }
+}
+
+priv fn accept(mut run: Run, batch: Batch) fails { Error } {
+    run.requests += batch.requests
+    run.bytes += batch.bytes
+    run.attempts += batch.attempts
+    run.failures += batch.failures
+    run.duplicates += batch.duplicates
+    if !batch.error.is_empty() { fail Error { code: batch.error.clone(), retryable: batch.retryable } }
+    run.active = batch.active.clone()
+    run.cursor = batch.cursor.clone()
+    if !batch.commit.is_empty() { run.commit = batch.commit.clone() }
+    if !batch.version.is_empty() {
+        run.version = batch.version.clone()
+        run.version_source = batch.version_source.clone()
+    }
+    if !batch.date.is_empty() {
+        run.release_date = batch.date.clone()
+        run.date_source = batch.date_source.clone()
+        run.precision = "timestamp"
+    }
+    for relation in batch.relations { run.relations.push(relation.clone()) }
+    let hash = if batch.spec.is_empty() { "" } else { ingest.openapi_spec_hash(batch.spec) }
+    for item in batch.items {
+        let record = normalize(run, item, hash)
+        run.records.push(record)
+    }
+    if !batch.warning.is_empty() {
+        run.warnings.push(batch.warning.clone())
+        if run.partial_reason != "partial_failure" {
+            run.partial_reason = if batch.warning == "partial_failure" { "partial_failure" } else { "profile_early_stop" }
+        }
+    }
+    run.done = run.cursor.is_empty()
+}
+
+priv fn cleanup(mut run: Run) needs { std.sys.Process } {
+    run.done = true
+    if !run.active.is_empty() {
+        let result = try invoke(run, run.active, 2000000000)
+        match result {
+            .Ok(batch) => {
+                run.requests += batch.requests
+                if !batch.error.is_empty() { run.warnings.push("cancel_failed") }
+            }
+            .Err(_) => run.warnings.push("cancel_failed")
+        }
+        run.active = ""
+    }
+}
+
+priv fn advance(mut run: Run) needs { std.sys.Clock, std.sys.Process } fails { Error } {
+    let elapsed = std.sys.Clock.now() - run.started
+    let limit = run.request.timeout_ms * 1000000
+    if elapsed >= limit { fail Error { code: "deadline", retryable: true } }
+    let batch = invoke(run, "", std.num.min(limit - elapsed, 8000000000))?
+    accept(mut run, batch)?
+    if std.sys.Clock.now() - run.started >= limit { fail Error { code: "deadline", retryable: true } }
+    if run.done && !usable(run) { fail Error { code: "no_content", retryable: false } }
+}
+
+priv fn usable(run: Run) -> bool {
+    for record in run.records {
+        if !record.content.trim().is_empty() { return true }
+    }
+    false
+}
+
+/// A checkpoint for lease maintenance. On cancellation call once more with true.
+pub fn step(mut run: Run, cancelled: bool) needs { std.sys.Clock, std.sys.Process } fails { Error } {
+    if run.done { return }
+    if cancelled {
+        cleanup(mut run)
+        fail Error { code: "cancelled", retryable: false }
+    }
+    advance(mut run) catch { Error { code, retryable } => {
+        cleanup(mut run)
+        if usable(run) && (code == "deadline" || code == "byte_limit" || retryable) {
+            run.warnings.push(code.clone())
+            run.partial_reason = if retryable && code != "deadline" { "partial_failure" } else { "profile_early_stop" }
+            return
+        }
+        fail Error { code, retryable }
+    } }
+    if run.done { cleanup(mut run) }
+}
