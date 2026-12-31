@@ -185,7 +185,7 @@ def git(ctx):
                 continue
             size = entry["size"]
             require(type(size) is int and 0 <= size < 2**63)
-            files.append((path, sha(entry["sha"]), size))
+            files.append((path, sha(entry["sha"]), size, entry["mode"]))
         files.sort(
             key=lambda row: (not row[0].lower().endswith((".md", ".mdx")), row[0])
         )
@@ -195,7 +195,7 @@ def git(ctx):
         if files:
             ctx.more(files=files[: ctx.job["pages"]])
     else:
-        path, blob, size = state["files"].pop(0)
+        path, blob, size, mode = state["files"].pop(0)
         content = ""
         binary = has_nul = False
         if size <= 1048576:
@@ -225,6 +225,7 @@ def git(ctx):
             binary=binary,
             has_nul=has_nul,
             blob=blob,
+            mode=mode,
         )
         ctx.out["attempts"] = 1
         if state["files"]:

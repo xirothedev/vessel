@@ -153,7 +153,10 @@ def pages(origin, paths, calls):
     calls.clear()
     result = docs("fire")
     assert [row["text"] for row in result["records"]] == ["# Sidecar", "# Page two"]
-    assert len(calls) == 3 and calls[0][0] == "POST" and calls[2][1].endswith("?skip=1")
+    assert len(calls) == 4 and calls[0][0] == "POST" and calls[2][1].endswith("?skip=1")
+    assert calls[3][1].endswith("/errors")
+    assert result["partial"] == "partial_failure"
+    assert result["warnings"] == ["coverage_unknown"]
     payload = calls[0][2]
     assert (
         payload["limit"] == 10
@@ -166,7 +169,7 @@ def pages(origin, paths, calls):
     )
     paths["/v2/map"] = {"success": True, "links": [{"url": origin + "/1.2.3/guide"}]}
     calls.clear()
-    assert docs("fire_default")["requests"] == 4
+    assert docs("fire_default")["requests"] == 5
     assert calls[0][1] == "/v2/map" and calls[0][2]["sitemap"] == "only"
     assert calls[1][2]["limit"] == 100 and calls[1][2]["maxDiscoveryDepth"] == 2
     paths["/1.2.3/guide"] = paths["/1.2.3/"]
@@ -179,13 +182,14 @@ def pages(origin, paths, calls):
     assert all(call[3] is None for call in calls)
 
 
-with service() as (base, routes, log):
-    packages(base, routes, log)
-    specs(base, routes)
-    pages(base, routes, log)
-    navigation(run, base, routes, log)
-    sidecar(run, base, routes, log)
-    operation_details(run, base, routes)
-    print(
-        "PASS npm, GitHub, OpenAPI JSON/YAML, direct docs, Firecrawl v2, limits and cancellation"
-    )
+if __name__ == "__main__":
+    with service() as (base, routes, log):
+        packages(base, routes, log)
+        specs(base, routes)
+        pages(base, routes, log)
+        navigation(run, base, routes, log)
+        sidecar(run, base, routes, log)
+        operation_details(run, base, routes)
+        print(
+            "PASS npm, GitHub, OpenAPI JSON/YAML, direct docs, Firecrawl v2, limits and cancellation"
+        )

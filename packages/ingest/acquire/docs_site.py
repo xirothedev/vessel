@@ -105,7 +105,8 @@ def direct(ctx, root):
             text = "\n".join(
                 line.strip() for line in "".join(page.body).splitlines() if line.strip()
             )
-        record(ctx, url, "".join(page.title) or urlsplit(url).path, text)
+        if text.strip():
+            record(ctx, url, "".join(page.title) or urlsplit(url).path, text)
         state["consecutive"] = 0
         if depth < ctx.job["depth"]:
             if page.truncated:
@@ -133,7 +134,7 @@ def direct(ctx, root):
             return
     if len(seen) >= 4 and state.get("failed", 0) * 2 >= len(seen):
         ctx.out["warning"] = "partial_failure"
-    elif len(seen) >= 6 and len(state["hashes"]) * 2 <= len(seen) and queue:
+    elif len(seen) >= 6 and len(state.get("hashes", [])) * 2 <= len(seen) and queue:
         ctx.out["warning"] = "saturation"
     elif queue:
         ctx.more()

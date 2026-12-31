@@ -15,6 +15,7 @@ priv struct Evidence {
     size: u64
     has_nul: bool
     blob: str
+    mode: str
     details: str
     chunk_fingerprint: str
     fingerprint: str
@@ -53,7 +54,7 @@ priv fn probe(args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fa
         helper_dir: args[0].clone(), allowed_origins: [origin.clone()],
         registry: origin.clone(), github: origin.clone(), test_loopback: mode != "production",
         use_firecrawl: mode.starts_with("fire"), firecrawl: if mode == "fire_missing" { "" } else { origin.clone() },
-        byte_budget: if mode == "tiny" { 32 } else { 16777216 },
+        byte_budget: if mode == "tiny" { 32 } else if mode == "fire_budget" { 2048 } else { 16777216 },
     }
     let run = acquire.start(req,cfg)?
     while !run.done {
@@ -86,6 +87,7 @@ priv fn probe(args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fa
             text: row.content.clone(), source: row.evidence.clone(), etag: row.etag.clone(), hash: row.provenance.content_hash.clone(),
             unindexed: row.unindexed.clone(), fingerprint: row.fingerprint.clone(), spec: row.spec_hash.clone(),
             size: row.size, has_nul: row.has_nul, blob: row.blob.clone(), skipped_content: row.skipped_content.clone(),
+            mode: row.mode.clone(),
             details: row.operation_json.clone(), chunk_fingerprint: row.chunk_fingerprint.clone(),
         })
     }

@@ -44,7 +44,8 @@ Absent dates are empty strings. `Error.code` is safe to log. Retry only if
   Optional entries supersede dependencies by declared key. Treat `runtime` as
   an engine constraint only. These are declarations; no range is resolved here.
 - Git `blob` identifies the object in the resolved tree. For `CodeFileInput` use
-  `path`, original byte `size`, and `binary` as the exclusion flag (`has_nul`
+  `path`, original Git tree `mode` (`100644` or `100755`), original byte `size`,
+  and `binary` as the exclusion flag (`has_nul`
   reports actual NUL detection; undecodable bytes also set `binary`). For skipped
   rows pass `skipped_content` as the classifier input with empty symbols and
   references. Never chunk it. It retains fetched UTF-8 verbatim, including the
@@ -89,20 +90,44 @@ Only the explicit `test_loopback` config accepts HTTP source fixtures at 127.0.0
   without a trailing slash. Docs need an explicit `version` or `v{version}` path
   segment and use that source prefix. Direct discovery follows HTML links, checks
   robots rules, drops queries and fragments, and skips excluded sections. Navigation
-  contributes links only. Robots denial fails the root and skips children with a
-  partial result. Direct discovery stops
+  contributes links only. Navigation-only and title-only pages can discover links
+  without empty documents; they still use a page attempt. No usable content at
+  the end returns `no_content`. Robots denial fails the root and skips children
+  with a partial result. Direct discovery stops
   after two consecutive failures or redirects, a 50% failure rate from four attempts,
   or at most 50% unique content from six attempts. Quick allows 10 pages/depth 1,
   default 100/2, deep 500/4 only with audited `deep` approval. Set `use_firecrawl`
   and `firecrawl` to select a trusted, network-isolated, no-auth v2 sidecar origin.
   Default performs sitemap map discovery first. The sidecar must enforce robots,
-  redirect and public-only egress policy. Poll the job until terminal, then follow
-  increasing same-job offsets. Compare mapped and returned URLs ignoring trailing
-  slashes. Missing pages or failed rows make usable results partial. With no usable
-  page, transient target failures remain retryable across pages. Page caps, failure
-  and saturation stops cancel unfinished crawls.
+  redirect and public-only egress policy. Each active poll retains new URL samples
+  and usable content, with content dedupe across steps. Repeated snapshots do not
+  count again. Active crawls use the same minimum samples and failure/saturation
+  thresholds as direct discovery. Page caps and early stops cancel unfinished
+  crawls once, retaining usable rows as partial results. Each poll is a bounded
+  lease checkpoint. Once terminal, follow only advancing same-job offsets while
+  pages add new URLs. An empty or repeated terminal page ends paging before an
+  unused `next` is inspected. Compare mapped and returned URLs ignoring trailing
+  slashes, then request `GET /v2/crawl/:id/errors` once in a separate checkpoint
+  (1 MiB ceiling within the cumulative budget). Count each scoped failed URL once,
+  including failures also present inline. Ignore out-of-prefix error entries.
+  Scraper failures return `upstream_busy` (retryable without usable content);
+  robots blocks return `robots_denied` (non-retryable without usable content).
+  Mixed useful content stays partial and carries these notices. An unavailable
+  or malformed errors endpoint returns `crawl_errors_unavailable`, retryable if
+  empty and partial if usable rows already exist. No usable content means failure,
+  never a successful empty run. Missing pages and failed rows remain partial.
 - OpenAPI 3 JSON/YAML must match `info.version`. External references are inert.
   YAML aliases are rejected. Operation count uses the narrowed page budget.
+
+Firecrawl's [status counters](https://docs.firecrawl.dev/api-reference/endpoint/crawl-get)
+exclude failed scrapes. Its [errors endpoint](https://docs.firecrawl.dev/api-reference/endpoint/crawl-get-errors)
+also filters some internal failure classes. Thus even an empty errors list cannot
+certify complete coverage: otherwise clean Firecrawl results carry
+`coverage_unknown` and `partial_failure`, including when mapped URLs all appear.
+Direct discovery can still finish with `partial_reason=none` for its bounded
+planned source set. [Paging guidance](https://docs.firecrawl.dev/features/crawl#paging-through-results)
+permits stopping when a page has no new documents. These are package outcomes;
+the daemon must not promote unknown coverage to a completed snapshot.
 
 `byte_budget` defaults to 16 MiB (maximum 64 MiB), including expanded tar bytes.
 Per-response ceiling: 8 MiB, reduced to 1 MiB per direct page and 2 MiB per spec.
@@ -117,6 +142,8 @@ From the workspace root, with `BLOOD_DB` set to an isolated store:
 blood test packages/ingest/acquire
 blood build --release acquire_probe.main -o "$TMPDIR/acquire-probe"
 /usr/bin/python3 -B packages/ingest/acquire/probe/integration.py "$TMPDIR/acquire-probe"
+/usr/bin/python3 -B packages/ingest/acquire/probe/outcomes.py "$TMPDIR/acquire-probe"
+/usr/bin/python3 -B packages/ingest/acquire/probe/checkpoints.py "$TMPDIR/acquire-probe"
 ```
 
 The Python harness binds only loopback, runs the compiled Blood client, checks

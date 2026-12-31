@@ -73,7 +73,7 @@ priv fn normalize(run: Run, item: Item, spec_hash: str) -> Record {
     Record {
         path: item.path.clone(), title: item.title.clone(), kind, language, content, evidence: item.evidence.clone(),
         etag: item.etag.clone(), last_modified: item.modified.clone(), provenance, unindexed: reason, size,
-        skipped_content, blob: item.blob.clone(), binary: item.binary, has_nul: item.has_nul,
+        skipped_content, blob: item.blob.clone(), mode: item.mode.clone(), binary: item.binary, has_nul: item.has_nul,
         operation, fingerprint, chunk_fingerprint, operation_json: item.details.clone(), spec_hash: spec_hash.clone(),
     }
 }
@@ -104,10 +104,11 @@ priv fn accept(mut run: Run, batch: Batch) fails { Error } {
         let record = normalize(run, item, hash)
         run.records.push(record)
     }
+    for notice in batch.notices { run.warnings.push(notice.clone()) }
     if !batch.warning.is_empty() {
         run.warnings.push(batch.warning.clone())
         if run.partial_reason != "partial_failure" {
-            run.partial_reason = if batch.warning == "partial_failure" { "partial_failure" } else { "profile_early_stop" }
+            run.partial_reason = if batch.warning == "partial_failure" || batch.warning == "coverage_unknown" { "partial_failure" } else { "profile_early_stop" }
         }
     }
     run.done = run.cursor.is_empty()

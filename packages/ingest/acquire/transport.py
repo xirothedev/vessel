@@ -21,6 +21,10 @@ def require(condition, code="invalid_response"):
         raise Failure(code)
 
 
+def transient_status(status):
+    return status in (408, 425, 429) or status >= 500
+
+
 def clean(value):
     require(isinstance(value, str))
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", value.replace("\r\n", "\n"))
@@ -121,6 +125,7 @@ class Context:
             "date_source": "",
             "spec": "",
             "warning": "",
+            "notices": [],
             "requests": 0,
             "bytes": 0,
             "attempts": 0,
@@ -173,7 +178,7 @@ class Context:
                 status = response.status
                 if status == 404 and robots:
                     return b""
-                if status in (408, 425, 429) or status >= 500:
+                if transient_status(status):
                     raise Failure("upstream_busy", True)
                 if 300 <= status < 400:
                     raise Failure("redirect_denied")
@@ -213,6 +218,7 @@ class Context:
             "binary": False,
             "has_nul": False,
             "blob": "",
+            "mode": "",
             "details": "",
             "method": "",
             "operation_id": "",

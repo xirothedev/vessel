@@ -47,9 +47,10 @@ def sidecar(run, origin, paths, calls):
         ],
     }
     result = docs("fire_default")
-    assert result["partial"] == "none" and result["attempts"] == 2
+    assert result["partial"] == "partial_failure" and result["attempts"] == 2
+    assert result["warnings"] == ["coverage_unknown"]
     assert [r["text"] for r in result["records"]] == [root.rstrip("/"), root + "guide"]
-    assert [c[1] for c in calls[2:]] == [endpoint] * 4 + [second]
+    assert [c[1] for c in calls[2:]] == [endpoint] * 4 + [second, endpoint + "/errors"]
     paths[endpoint] = page(first, row(root + "other"))
     assert docs("fire_default")["partial"] == "partial_failure"
     paths[endpoint] = dict(page(first), total=2)

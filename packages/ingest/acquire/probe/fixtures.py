@@ -81,6 +81,7 @@ def routes(origin):
             "truncated": False,
         },
         "/v2/crawl": {"success": True, "id": "crawl-1"},
+        "/v2/crawl/crawl-1/errors": {"errors": [], "robotsBlocked": []},
         "/v2/crawl/crawl-1": {
             "status": "completed",
             "next": origin + "/v2/crawl/crawl-1?skip=1",
@@ -140,7 +141,7 @@ def service():
             calls.append(
                 (self.command, self.path, body, self.headers.get("Authorization"))
             )
-            value = paths.get(self.path, 404)
+            value = paths.get(self.command + " " + self.path, paths.get(self.path, 404))
             if callable(value):
                 value = value()
             status = value if isinstance(value, int) else 200
