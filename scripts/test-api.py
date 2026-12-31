@@ -38,7 +38,7 @@ class Client:
         conn.close()
         label = f'{verb} {path.split("?")[0]}: {response.status}'
         try:
-            payload = json.loads(raw)
+            payload = {} if response.status == 202 and not raw else json.loads(raw)
         except ValueError:
             raise AssertionError(label + ' malformed JSON') from None
         if status != response.status:
@@ -117,10 +117,14 @@ def oauth(c, client, redirect, deny_only=False):
                for x in call('/api/credentials')['credentials'])
 
 
-def rpc(c, token, status=200, method='initialize'):
+def rpc(c, token, status=200, method='ping'):
     result = c.call('/mcp', status, dict(jsonrpc='2.0', id=1, method=method), token=token)
     if status == 200:
-        assert result['error']['code'] == -32601
+        assert result['result'] == {}
+        listing = c.call('/mcp', data=dict(jsonrpc='2.0',id=2,method='tools/list'), token=token)
+        assert [item['name'] for item in listing['result']['tools']][:2] == ['resolve-library-id','query-docs']
+        c.call('/mcp',202,dict(jsonrpc='2.0',method='notifications/initialized'),token=token)
+        c.call('/mcp',202,dict(jsonrpc='2.0',method='notifications/cancelled',params=dict(requestId=2)),token=token)
     else:
         assert 'resource_metadata=' in c.last['WWW-Authenticate']
 
@@ -218,10 +222,17 @@ def exercise(c, redirect):
     call(session, 401)
 
 
+def free_port():
+    while True:
+        with socket.socket() as port:
+            port.bind(('127.0.0.1', 0))
+            value = port.getsockname()[1]
+            if not 39180 <= value <= 39500:
+                return value
+
+
 def run(root):
-    with socket.socket() as port:
-        port.bind(('127.0.0.1', 0))
-        c = Client(port.getsockname()[1])
+    c = Client(free_port())
     redirect = 'http://127.0.0.1:8599/callback'
     config = dict(PATH=os.environ['PATH'], HOME=root, VESSEL_DEPLOYMENT_PROFILE='local',
                   VESSEL_API_ADDR='127.0.0.1', VESSEL_API_PORT=str(c.port), VESSEL_PUBLIC_ORIGIN=c.origin,

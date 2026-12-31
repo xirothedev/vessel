@@ -1,0 +1,11 @@
+namespace vessel_mcp.fixture
+
+/// Standalone fixture builder for scripts/test-mcp.py. Never called by main.
+pub fn main() needs { std.sys.Host } fails { store.StoreError, store.ContractFailure } {
+    let path = std.sys.Env.var("VESSEL_TEST_MCP_FIXTURE") ?? return
+    if std.sys.Fs.exists(path) ?? true { return }
+    let cfg = store.SqliteConfig { path, read_only: false }
+    provide { store.FtsSeam, store.Store.Sqlite(move cfg) } {
+        let _ = store.parity_view()?
+    }
+}

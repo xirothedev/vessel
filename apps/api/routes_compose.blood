@@ -170,6 +170,14 @@ pub fn handle_upgrade_guide(cfg: ApiConfig, req: http.Request, rid: str) -> http
     let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
     if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
     let pairs = query_pairs(req)
+    let result = read_upgrade_guide(auth, rid, pairs)
+    if result.status == 200 {
+        store.Store.record_usage(auth.scope, "upgrade.guide", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
+    }
+    result
+}
+
+fn read_upgrade_guide(auth: Principal, rid: str, pairs: Vec<(str, str)>) -> http.Response needs { store.Store } {
     let library = query_get(pairs, "libraryId") ?? (query_get(pairs, "library") ?? (query_get(pairs, "canonicalId") ?? ""))
     if library.trim().len() == 0u64 { return err_code("invalid_id", "libraryId is required", rid) }
     let from_raw = query_get(pairs, "fromVersion") ?? query_get(pairs, "from") ?? ""
@@ -213,7 +221,6 @@ pub fn handle_upgrade_guide(cfg: ApiConfig, req: http.Request, rid: str) -> http
     let to_json = jq_opt(to_raw)
     let guide = "{\"libraryId\":${jq(lib.canonical_id)},\"fromVersion\":${jq(from_raw)},\"toVersion\":$to_json,\"changes\":$changes,\"citations\":$cites,\"warnings\":$warning}"
     let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"libraryId\":${jq(lib.canonical_id)},\"version\":${jq(from_raw)},\"upgrades\":{\"preview\":null,\"guide\":$guide},\"citations\":$cites,\"warnings\":$warning,\"nextSteps\":[]}"
-    store.Store.record_usage(auth.scope, "upgrade.guide", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
     json_ok(200u16, body)
 }
 
@@ -223,6 +230,14 @@ pub fn handle_plan_preview(cfg: ApiConfig, req: http.Request, rid: str) -> http.
     if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
     if !is_json_content(req) { return err_code("invalid_request", "application/json content-type required", rid) }
     let text = body_text(req) ?? return err_code("invalid_request", "invalid body", rid)
+    let result = read_plan_preview(rid, text)
+    if result.status == 200 {
+        store.Store.record_usage(auth.scope, "upgrade.plan-preview", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
+    }
+    result
+}
+
+fn read_plan_preview(rid: str, text: str) -> http.Response {
     let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
     if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
     let target_lib = doc_str(text, "target_library") ?? (doc_str(text, "targetLibrary") ?? (doc_str(text, "libraryId") ?? ""))
@@ -252,6 +267,5 @@ pub fn handle_plan_preview(cfg: ApiConfig, req: http.Request, rid: str) -> http.
     let warns = warning_objects(preview.warnings)
     let steps = next_step_objects(preview.next_steps)
     let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"upgrades\":{\"preview\":$plan,\"guide\":null},\"citations\":$cites,\"warnings\":$warns,\"nextSteps\":$steps}"
-    store.Store.record_usage(auth.scope, "upgrade.plan-preview", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
     json_ok(200u16, body)
 }

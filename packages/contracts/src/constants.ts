@@ -8,6 +8,7 @@ export const MAX_INLINE_FILES = 64;
 export const MAX_INLINE_TOKENS = 100000;
 
 export const ERROR_CODES = {
+  invalidArguments: "invalid_arguments",
   invalidId: "invalid_id",
   invalidCursor: "invalid_cursor",
   invalidManifest: "invalid_manifest",
@@ -94,4 +95,12 @@ export const MCP_CODE_MODE_LIMITS = {
   memoryMb: 64,
   outputBytes: 65536,
   maxCalls: 64,
+} as const;
+
+export const MCP_RESPONSE_BUDGETS = {
+  version: 1,
+  directBytes: 262144,
+  codeBytes: MCP_CODE_MODE_LIMITS.outputBytes,
+  baseCost: 1,
+  methodCost: 1,
 } as const;

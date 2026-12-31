@@ -1,0 +1,24 @@
+namespace vessel_api
+
+test "tool schemas and normalized args agree on strict fields" {
+    for n in DIRECT_TOOLS { let _ = mcp.Schema.parse(tool_schema(n, false))? }
+    for n in META_TOOLS { let _ = mcp.Schema.parse(tool_schema(n, true))? }
+    let aliases = r#"{"libraryName":"react","question":"hooks"}"#
+    let args = normalized("query-docs", false, aliases) ?? ""
+    assert doc_str(args, "libraryId") == .Some("react")
+    assert doc_str(args, "query") == .Some("hooks")
+    assert normalized("query-docs", false, r#"{"libraryId":"react","query":"hooks","mode":"code"}"#).is_none()
+    assert normalized("resolve-composition", false, r#"{"manifests":[{"path":"a","ecosystem":"npm","content":"{}","extra":1}]}"#).is_none()
+    assert normalized("search", false, r#"{"query":"q","libraries":["a","b","c","d","e"]}"#).is_none()
+    assert normalized("get-upgrade-guide", false, r#"{"libraryId":"a","fromVersion":"1","page":0}"#).is_none()
+    assert normalized("read-code", false, r#"{"repo":"a","file_path":"b","offset":1.5}"#).is_none()
+    assert normalized("execute", true, r#"{"code":true}"#).is_none()
+}
+
+test "MCP source selectors and disabled errors" {
+    assert source_selector("https://github.com/owner/name.git") == .Some("/owner/name")
+    assert source_selector("owner/name/tree/a/b").is_none()
+    let denied = map_disabled(r#"{"jsonrpc":"2.0","id":"a","error":{"code":-32602,"message":"unknown tool: grep-code"}}"#)
+    assert doc_str(denied, "id") == .Some("a")
+    assert doc_str(doc_raw(denied, "error"), "message") == .Some("tool_disabled")
+}

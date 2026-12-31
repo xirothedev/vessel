@@ -8,8 +8,8 @@ fn serve_options(cfg: ApiConfig) -> http.ServeOptions {
     http.ServeOptions {
         addr: bind_addr_bits(cfg),
         config: http.Config {
-            max_body: cfg.request_max_body,
-            max_chunked_wire: cfg.request_max_body + 65536u64,
+            max_body: std.num.max(cfg.request_max_body, 4194304u64),
+            max_chunked_wire: std.num.max(cfg.request_max_body, 4194304u64) + 65536u64,
             idle_ms: 60000u64,
             read_progress_ms: 30000u64,
             write_ms: 30000u64,
@@ -51,7 +51,7 @@ pub fn main() needs { std.sys.Host, store.PgHost } fails { std.sys.IoError, stor
             DbBackend.Sqlite => {
                 let state_cfg: ApiConfig = cfg.clone()
                 let scfg = store.SqliteConfig { path: cfg.sqlite_path.clone(), read_only: false }
-                provide { store.FtsSeam, store.Store.Sqlite(move scfg), CryptoSeam, WorkspaceReader, CimdTransport, CimdFetcher.Https, ApiState.Runtime(move state_cfg), VesselApp } {
+                provide { store.FtsSeam, store.Store.Sqlite(move scfg), CryptoSeam, WorkspaceReader, Sandbox, CimdTransport, CimdFetcher.Https, ApiState.Runtime(move state_cfg), VesselApp } {
                     let _ = store.Store.migrate(store.Store.migrations())?
                     run_server(cfg)?
                 }
@@ -62,7 +62,7 @@ pub fn main() needs { std.sys.Host, store.PgHost } fails { std.sys.IoError, stor
                     url: cfg.pg_url.clone(), schema: cfg.pg_schema.clone(),
                     app_role: cfg.pg_app_role.clone(), migrate_url: cfg.pg_migrate_url.clone(),
                 }
-                provide { store.Store.Pg(move pc), CryptoSeam, WorkspaceReader, CimdTransport, CimdFetcher.Https, ApiState.Runtime(move state_cfg), VesselApp } {
+                provide { store.Store.Pg(move pc), CryptoSeam, WorkspaceReader, Sandbox, CimdTransport, CimdFetcher.Https, ApiState.Runtime(move state_cfg), VesselApp } {
                     let _ = store.Store.migrate(store.Store.migrations())?
                     run_server(cfg)?
                 }

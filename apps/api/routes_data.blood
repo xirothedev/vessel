@@ -130,6 +130,11 @@ pub fn handle_dependents(cfg: ApiConfig, req: http.Request, rid: str) -> http.Re
     let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
     if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
     let canonical = library_param(req) ?? return err_code("invalid_id", "canonical library id required", rid)
+    let result = read_dependents(auth, rid, canonical, query_pairs(req))
+    result
+}
+
+fn read_dependents(auth: Principal, rid: str, canonical: str, pairs: Vec<(str, str)>) -> http.Response needs { store.Store } {
     if canonical.trim().len() == 0u64 { return err_code("invalid_id", "canonical library id required", rid) }
     if (try core.parse_canonical_id(canonical)).is_err() { return err_code("invalid_id", "invalid canonical id", rid) }
     let lib_opt: Option<store.LibraryRow> = store.Store.find_library(auth.scope, canonical) ?? return err_code("internal", "store unavailable", rid)
@@ -137,7 +142,6 @@ pub fn handle_dependents(cfg: ApiConfig, req: http.Request, rid: str) -> http.Re
         .Some(_) => (),
         .None => return err_code("not_found", "library not found", rid),
     }
-    let pairs = query_pairs(req)
     let version = query_get(pairs, "version")
     let cursor = query_get(pairs, "cursor")
     let limit_raw = query_get(pairs, "limit")
@@ -175,6 +179,14 @@ pub fn handle_search(cfg: ApiConfig, req: http.Request, rid: str) -> http.Respon
     let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
     if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
     let pairs = query_pairs(req)
+    let result = read_search(auth, rid, pairs)
+    if result.status == 200 {
+        store.Store.record_usage(auth.scope, "search", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
+    }
+    result
+}
+
+fn read_search(auth: Principal, rid: str, pairs: Vec<(str, str)>) -> http.Response needs { ApiState, std.sys.Clock } {
     let q = query_get(pairs, "q") ?? (query_get(pairs, "query") ?? "")
     if q.trim().len() == 0u64 { return err_code("invalid_request", "q query parameter is required", rid) }
     let filter = search.SearchFilter.open(auth.scope)
@@ -232,6 +244,5 @@ pub fn handle_search(cfg: ApiConfig, req: http.Request, rid: str) -> http.Respon
     let requested = query_get(pairs, "version")
     let docs = "{\"libraryId\":${jq(library_id)},\"requestedVersion\":${jq_opt(requested)},\"servedVersion\":$served,\"versionMatch\":${jq(if requested.is_some() { "exact" } else { "latest" })},\"snippets\":$snippets}"
     let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"libraryId\":$first_lib,\"version\":$served,\"docs\":$docs,\"citations\":$cites,\"warnings\":[],\"nextSteps\":[],\"paging\":$paging}"
-    store.Store.record_usage(auth.scope, "search", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
     json_ok(200u16, body)
 }

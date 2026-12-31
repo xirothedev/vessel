@@ -1,13 +1,9 @@
-/// `vessel-mcp`: Vessel MCP server with code-mode tools.
 Package {
     name: "vessel-mcp"
     version: "0.1.0"
     entry: "vessel_mcp.main"
     deps: [
-        Dep { name: "core" }
         Dep { name: "store", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
-        Dep { name: "resolver" }
-        Dep { name: "search", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
-        Dep { name: "codemod" }
+        Dep { name: "vessel-api", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
     ]
 }

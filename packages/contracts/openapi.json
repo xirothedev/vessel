@@ -5669,11 +5669,19 @@
               }
             }
           },
+          "202": {
+            "description": "Notification accepted; empty response body"
+          },
           "400": {
             "description": "Bad request",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+                "schema": {
+                  "oneOf": [
+                    { "$ref": "#/components/schemas/McpResponse" },
+                    { "$ref": "#/components/schemas/ErrorResponse" }
+                  ]
+                }
               }
             }
           },
@@ -5768,6 +5776,18 @@
             }
           }
         },
+        "parameters": [
+          {
+            "name": "MCP-Protocol-Version",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["2025-06-18", "2025-11-25", "2026-07-28"]
+            }
+          }
+        ],
+        "description": "Single JSON-RPC request or notification. Bearer MCP API key or OAuth access token with mcp:read; code mode also requires mcp:code. Maximum body 4 MiB.",
         "x-vessel-request": "McpRequest",
         "x-vessel-response": "McpResponse"
       }
@@ -7352,6 +7372,7 @@
       "ErrorCode": {
         "type": "string",
         "enum": [
+          "invalid_arguments",
           "invalid_id",
           "invalid_cursor",
           "invalid_manifest",

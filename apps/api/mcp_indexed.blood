@@ -1,0 +1,53 @@
+namespace vessel_api
+
+// Integration boundary for the scoped indexed package on the parent branch.
+fn mcp_composition(p: Principal, cfg: ApiConfig, rid: str, args: str) -> http.Response needs { WorkspaceReader, store.Store } {
+    let manifests = std.json.decode<Vec<resolver.ManifestInput>>(if body_has_key(args, "manifests") { doc_raw(args, "manifests") } else { "[]" }) ?? return err_code("invalid_manifest", "Invalid manifests", rid)
+    let locks = std.json.decode<Vec<resolver.LockfileInput>>(if body_has_key(args, "lockfiles") { doc_raw(args, "lockfiles") } else { "[]" }) ?? return err_code("invalid_manifest", "Invalid lockfiles", rid)
+    if doc_str(args, "workspace") is .Some(path) {
+        workspace_inputs(path, cfg, mut manifests, mut locks) catch { e => return err_code(e.code(), "Workspace unavailable", rid) }
+    }
+    let requested = doc_strs(args, "requested") ?? []
+    if requested.len() > resolver.MAX_INLINE_FILES { return err_code("payload_too_large", "Too many packages", rid) }
+    if requested.is_empty() && manifests.is_empty() && locks.is_empty() { return err_code("invalid_manifest", "No package input", rid) }
+    resolver.validate_inline_batch(manifests, locks) catch { e => return err_code(e.code(), e.message(), rid) }
+    let available: Vec<str> = []
+    let names = requested.clone()
+    for m in manifests {
+        for (name, _, _) in resolver.parse_manifest_deps(m.content) { names.push(name.clone()) }
+    }
+    if names.len() > 256 { return err_code("payload_too_large", "Too many dependencies", rid) }
+    let ecosystem = if manifests.is_empty() { "npm" } else { resolver.normalize_ecosystem(manifests[0].ecosystem) }
+    for name in names {
+        let canonical = if name.starts_with("/") { name.clone() } else { "/$ecosystem/$name" }
+        let key = lookup_id(p, canonical) ?? lookup_id(p, name) ?? continue
+        let lib = (store.Store.find_library(p.scope, key) ?? .None) ?? continue
+        let versions = store.Store.list_library_versions(p.scope, lib.id) ?? continue
+        for v in versions {
+            if (store.Store.active_snapshot(p.scope, lib.id, v.id) ?? .None).is_some() { available.push(canonical.clone()); break }
+        }
+    }
+    let result = resolver.resolve_composition(requested, manifests, locks, [], [], available) catch { e => return err_code(e.code(), e.message(), rid) }
+    json_ok(200u16, answer_with_library(rid, "ok", result))
+}
+
+fn mcp_upgrade(p: Principal, rid: str, pairs: Vec<(str, str)>, args: str, preview: bool) -> http.Response needs { store.Store } {
+    if (doc_u64(args, "page") ?? 1u64) != 1 { return err_code("invalid_arguments", "This indexed guide has no additional pages", rid) }
+    let response = read_upgrade_guide(p, rid, pairs)
+    if !preview || response.status != 200 { return response }
+    let .Text(body) = response.body else { return err_code("internal", "Missing guide", rid) }
+    let guide = doc_raw(doc_raw(body, "upgrades"), "guide")
+    let changes = decode_doc(doc_raw(guide, "changes")) ?? return err_code("internal", "Invalid guide", rid)
+    let evidence: Vec<str> = []
+    let findings: Vec<str> = []
+    let citations: Vec<str> = []
+    for i in 0..changes.root().len() {
+        let row = changes.root().at(i) ?? continue
+        let raw = row.encode()
+        if doc_str(raw, "evidence") is .Some(v) { evidence.push(v) }
+        if doc_str(raw, "summary") is .Some(v) { findings.push(v) }
+        if doc_str(raw, "citation") is .Some(v) { citations.push(v) }
+    }
+    let request = "{\"libraryId\":${doc_raw(guide, "libraryId")},\"fromVersion\":${doc_raw(guide, "fromVersion")},\"toVersion\":${doc_raw(guide, "toVersion")},\"findings\":${jstr_array(findings)},\"citations\":${jstr_array(citations)},\"evidenceRefs\":${jstr_array(evidence)}}"
+    read_plan_preview(rid, request)
+}

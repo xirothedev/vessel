@@ -201,6 +201,24 @@ function opSpec(method, path, spec) {
     successStatus,
     where,
   );
+  if (path === "/mcp") {
+    operation.responses["202"] = {
+      description: "Notification accepted; empty response body",
+    };
+    operation.parameters = [
+      {
+        name: "MCP-Protocol-Version",
+        in: "header",
+        required: false,
+        schema: {
+          type: "string",
+          enum: ["2025-06-18", "2025-11-25", "2026-07-28"],
+        },
+      },
+    ];
+    operation.description =
+      "Single JSON-RPC request or notification. Bearer MCP API key or OAuth access token with mcp:read; code mode also requires mcp:code. Maximum body 4 MiB.";
+  }
   if (method === "delete" && successStatus === 200) {
     operation.responses["204"] = { description: "No content" };
   }
@@ -216,6 +234,10 @@ function opSpec(method, path, spec) {
     }
     if (path === "/api/readyz" && status === 503)
       failure.content["application/json"].schema = schemaRef("Ready");
+    if (path === "/mcp" && status === 400)
+      failure.content["application/json"].schema = {
+        oneOf: [schemaRef("McpResponse"), schemaRef("ErrorResponse")],
+      };
     operation.responses[String(status)] = failure;
   }
   if (spec.request) operation["x-vessel-request"] = spec.request;

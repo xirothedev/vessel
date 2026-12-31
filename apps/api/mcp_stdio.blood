@@ -1,0 +1,48 @@
+namespace vessel_api
+
+fn serve_stdio(cfg: ApiConfig, key: str) -> u8 needs { ApiState, store.Store, CryptoSeam, WorkspaceReader, Sandbox, std.sys.Clock, std.sys.Stdio } {
+    let p = principal_from_credential(key, cfg, true) ?? return 1
+    if !p.scopes.contains("mcp:read") || (p.mode == "code" && !p.scopes.contains("mcp:code")) { return 1 }
+    let s = new_session(p) ?? return 1
+    let runner = mcp.stdio.Runner.new()
+    loop {
+        let event = runner.next(mut s) ?? return 1
+        let .Some(e) = event else { return 0 }
+        if e is .CallTool(_) {
+            if principal_from_credential(key, cfg, true).is_none() { return 1 }
+        }
+        handle_event(mut s, e, cfg, p, "stdio")
+    }
+}
+
+pub fn run_stdio() -> u8 needs { std.sys.Host, store.PgHost, store.FtsSeam, CryptoSeam, WorkspaceReader, Sandbox } {
+    let cfg = load_api_config() ?? return 1
+    let key = std.sys.Env.var("VESSEL_MCP_API_KEY") ?? return 1
+    let state = cfg.clone()
+    provide { std.Log.Null, ProtocolOutput } {
+        match cfg.db_backend {
+            DbBackend.Sqlite => {
+                let scfg = store.SqliteConfig { path: cfg.sqlite_path.clone(), read_only: false }
+                provide { store.Store.Sqlite(move scfg), ApiState.Runtime(move state) } {
+                    serve_stdio(cfg, key)
+                }
+            },
+            DbBackend.Pg => {
+                let pc = store.PgConfig { url: cfg.pg_url.clone(), schema: cfg.pg_schema.clone(), app_role: cfg.pg_app_role.clone(), migrate_url: cfg.pg_migrate_url.clone() }
+                provide { store.Store.Pg(move pc), ApiState.Runtime(move state) } { serve_stdio(cfg, key) }
+            },
+        }
+    }
+}
+
+// pkg/mcp rejects unlisted names before it emits a CallTool. Normalize this
+// one protocol error on the wire without publishing disabled schemas.
+priv layer ProtocolOutput: std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
+        let frame = std.bytes.to_str(bytes) ?? fail std.sys.io_of(std.os.EIO, "<stdout>")
+        if frame.contains("unknown tool:") {
+            std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("${map_disabled(frame.trim())}\n"))?
+        } else { std.sys.Stdio.write_out_no_sigpipe(bytes)? }
+    }
+    ..
+}

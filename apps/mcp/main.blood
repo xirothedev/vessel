@@ -1,33 +1,5 @@
 namespace vessel_mcp
 
-/// Vessel MCP server entrypoint.
-/// Read-only: no ingestion, no apply, no model keys.
-pub fn main() {
-    let names = filtered_direct_tools([], [], false)
-    let methods = filtered_vessel_methods([], [], false)
-    let defs = tool_def_names(direct_tool_defs())
-    let lim = execute_limits()
-    let n: u64 = 0
-    for _ in names { n = n + 1 }
-    let m: u64 = 0
-    for _ in methods { m = m + 1 }
-    let banner = no_apply_banner()
-    let denied = workspace_denied_error()
-    let disabled = disabled_error("grep-code")
-    let _ = n
-    let _ = m
-    let _ = banner
-    let _ = denied
-    let _ = disabled
-    let _ = is_read_only_method("query-docs")
-    let _ = method_denied_reason("resolve-composition", true, true)
-    let _ = normalize_alias_arg("query-docs", "libraryId")
-    let _ = result_status_for_error("preparing")
-    let _ = sandbox_allows("vessel.search")
-    let _ = defs
-    let _ = lim
-}
-
-test "mcp entrypoint loads" {
-    assert no_apply_banner().contains("read-only")
+pub fn main() -> u8 needs { std.sys.Host, store.PgHost } {
+    provide { store.FtsSeam, vessel_api.CryptoSeam, vessel_api.WorkspaceReader, vessel_api.Sandbox } { vessel_api.run_stdio() }
 }
