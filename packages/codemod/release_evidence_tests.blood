@@ -1,5 +1,13 @@
 namespace codemod
 
+test "uncertain heading cannot suppress a separate breaking heading" {
+    assert detect_breaking("## Potential breaking changes\n## BREAKING: remove legacy API.") == .Yes
+}
+
+test "uncertain list item cannot suppress a separate breaking item" {
+    assert detect_breaking("- There may be breaking changes\n- BREAKING: remove legacy API.") == .Yes
+}
+
 test "independent Markdown headings retain an explicit breaking marker" {
     for note in ["## Potential fixes\n## BREAKING: remove legacy API.", "Potential fixes\n### BREAKING: remove legacy API.", "## Potential fixes\nBREAKING: remove legacy API."] {
         assert detect_breaking(note) == .Yes
@@ -29,7 +37,7 @@ test "explicit negation is not positive breaking evidence" {
 }
 
 test "uncertain and contradictory breaking evidence remains unknown" {
-    for note in ["There may be breaking changes.", "No breaking changes, but breaking changes are required.", "It is unclear whether there are breaking changes."] {
+    for note in ["There may be breaking changes.", "No breaking changes, but breaking changes are required.", "It is unclear whether there are breaking changes.", "There may be breaking changes. BREAKING: remove legacy API.", "- There may be breaking changes\n  BREAKING: remove legacy API.", "No breaking changes, but BREAKING: remove legacy API.\nBREAKING: remove another API."] {
         assert detect_breaking(note) == .Unknown
     }
 }

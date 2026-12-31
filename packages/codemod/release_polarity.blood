@@ -72,21 +72,29 @@ fn note_list(line: str) -> bool {
 /// Deliberately bounded lexical grammar, not a natural-language inference engine.
 fn note_polarity(text: str) -> TriState {
     let low = text.lower()
-    let positive = false
-    let negative = false
-    let uncertain = false
     // Soft wraps share a claim, but headings and distinct list items do not.
     let joined = ""
     let was_heading = false
     for line in low.lines() {
         let trimmed = line.trim()
         let heading = note_heading(trimmed)
-        if was_heading || heading || note_list(trimmed) || trimmed.is_empty() { joined.push(".") }
+        if was_heading || heading || note_list(trimmed) || trimmed.is_empty() { joined.push("\n") }
         joined.push(line)
         joined.push(" ")
         was_heading = heading
     }
-    let clauses = joined.replace(";", ".").replace("!", ".").replace("?", ".").split(".")
+    // Only an independently definite block can outweigh another block's uncertainty.
+    for block in joined.split("\n") {
+        if note_claim(block) == .Yes { return .Yes }
+    }
+    note_claim(joined.replace("\n", "."))
+}
+
+fn note_claim(low: str) -> TriState {
+    let positive = false
+    let negative = false
+    let uncertain = false
+    let clauses = low.replace(";", ".").replace("!", ".").replace("?", ".").split(".")
     for clause in clauses {
         let words = note_words(clause)
         let yes = false
