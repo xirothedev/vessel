@@ -4,7 +4,6 @@ struct SourcePage {
     rev: Revision
     key: str
     repo: str
-    how: str
     read: bool = false
     skip: u64
     limit: u64
@@ -33,7 +32,7 @@ fn add_entry(mut page: SourcePage, path: str, line: u64, fields: str) {
     let rev = page.rev.clone()
     let id = "code:${rev.id}:${ingest.content_hash(path)}:$line"
     let entry = "{\"path\":${jq(path)},\"line\":$line,\"citation\":${jq(id)},$fields}"
-    let cite = "{\"repo\":${jq(page.repo)},\"versionMatch\":${jq(page.how)},\"libraryId\":${jq(page.key)},\"version\":${jq(rev.version)},\"snapshotId\":\"${rev.id}\",\"commit\":${jq(rev.commit)},\"id\":${jq(id)},\"path\":${jq(path)},\"pageKind\":\"source_code\",\"startLine\":$line,\"endLine\":$line}"
+    let cite = "{\"repo\":${jq(page.repo)},\"versionMatch\":${jq(rev.how)},\"libraryId\":${jq(page.key)},\"version\":${jq(rev.version)},\"snapshotId\":\"${rev.id}\",\"commit\":${jq(rev.commit)},\"id\":${jq(id)},\"path\":${jq(path)},\"pageKind\":\"source_code\",\"startLine\":$line,\"endLine\":$line}"
     let bytes = entry.len() + cite.len()
     if page.entries.len() >= page.limit || page.bytes + bytes > 40000 { page.more = true; return }
     page.bytes += bytes
@@ -61,16 +60,17 @@ fn anchor_number(part: str) -> Option<u64> {
 }
 
 fn line_range(file: str, offset: Option<u64>) -> Option<(str, u64, u64)> {
-    let parts = file.replace("#L", ":").replace("-L", "-").split(":")
+    let parts = file.replace("#L", ":").split(":")
     if parts.len() > 2 || parts[0].is_empty() { return .None }
     let first = std.num.max(1u64, offset ?? 1u64)
     if parts.len() == 1 { return .Some((parts[0].clone(), first, std.u64.MAX)) }
-    let range = parts[1].split("-")
+    let range = parts[1].replace("-L", "-").split("-")
     if range.len() > 2 { return .None }
     let start = anchor_number(range[0]) ?? return .None
     let end = if range.len() == 2 { anchor_number(range[1]) ?? return .None } else { std.u64.MAX }
-    if start == 0 || end < start || (offset.is_some() && first != start) { return .None }
-    .Some((parts[0].clone(), start, end))
+    let next = if offset.is_some() { first } else { start }
+    if start == 0 || next < start || next > end { return .None }
+    .Some((parts[0].clone(), next, end))
 }
 
 fn owner_of(chunks: Vec<ingest.CodeChunk>, line: u64) -> str {
@@ -78,8 +78,25 @@ fn owner_of(chunks: Vec<ingest.CodeChunk>, line: u64) -> str {
     ""
 }
 
+fn source_documents(p: Principal, rev: Revision, mut docs: Vec<store.DocumentRow>) -> Option<str> needs { store.Store } {
+    let offset: u64 = 0
+    let bytes: u64 = 0
+    loop {
+        let rows = store.Store.snapshot_documents(p.scope, rev.id, offset, 16) ?? return .Some("code_search_unavailable")
+        if offset + rows.len() > 200 { return .Some("payload_too_large") }
+        for row in rows {
+            bytes += row.content.len()
+            if bytes > 4194304 { return .Some("payload_too_large") }
+            docs.push(row.clone())
+        }
+        if rows.len() < 16 { return .None }
+        offset += rows.len()
+    }
+}
+
 fn source_page(p: Principal, rev: Revision, name: str, a: str, mut page: SourcePage) -> Option<str> needs { store.Store } {
-    let docs = store.Store.snapshot_documents(p.scope, rev.id) ?? return .Some("code_search_unavailable")
+    let docs: Vec<store.DocumentRow> = []
+    if source_documents(p, rev, mut docs) is .Some(code) { return .Some(code.clone()) }
     let pattern = doc_str(a, "pattern") ?? ""
     let mode = doc_str(a, "output_mode") ?? "content"
     if mode != "content" && mode != "files_with_matches" && mode != "count" { return .Some("invalid_arguments") }
@@ -87,35 +104,22 @@ fn source_page(p: Principal, rev: Revision, name: str, a: str, mut page: SourceP
     if mode != "content" && (body_has_key(a, "include_owner") || body_has_key(a, "-o") || body_has_key(a, "-A") || body_has_key(a, "-B") || body_has_key(a, "-C")) { return .Some("invalid_arguments") }
     if doc_str(a, "path") is .Some(prefix) { if prefix.contains("#L") || prefix.contains(":") || prefix.lines().len() > 4 { return .Some("invalid_arguments") } }
     let file = doc_str(a, "file_path") ?? "-"
+    let multiline = doc_bool(a, "multiline") ?? false
     if name == "grep-code" {
         for d in docs { if d.page_kind == .Some("source_code") && (pattern == d.url_or_path || pattern.starts_with("${d.url_or_path}#L") || pattern.starts_with("${d.url_or_path}:")) { file = pattern.clone(); break } }
     }
     let read = name == "read-code" || file != "-"
     let (target, start, end) = line_range(file, doc_u64(a, "offset")) ?? return .Some("invalid_arguments")
-    if read && mode != "content" { return .Some("invalid_arguments") }
+    if read && (mode != "content" || multiline || body_has_key(a, "-A") || body_has_key(a, "-B") || body_has_key(a, "-C") || body_has_key(a, "-o")) { return .Some("invalid_arguments") }
     if read { page.read = true; page.skip = 0; page.first = start; page.limit = std.num.min(page.limit, 200u64) }
     let op = doc_str(a, "operation") ?? "outline"
     let symbol = doc_str(a, "symbol") ?? ""
     if name == "find-symbol" {
         if !(op == "definition" || op == "references" || op == "outline") || (op != "outline" && symbol.is_empty()) { return .Some("invalid_arguments") }
-        if op == "references" { return references(docs, symbol, a, mut page) }
-        if (op == "outline" && body_has_key(a, "at")) || body_has_key(a, "target") { return .Some("invalid_arguments") }
-        if (body_has_key(a, "scope") || body_has_key(a, "output_mode")) { return .Some("invalid_arguments") }
-    }
-    if op == "definition" && body_has_key(a, "at") {
-        if body_has_key(a, "path") { return .Some("invalid_arguments") }
-        let site = doc_str(a, "at") ?? return .Some("invalid_arguments")
-        let (where, line, _) = line_range(site, .None) ?? return .Some("invalid_arguments")
-        let lines = file_body(docs, where).lines()
-        if !site.contains("#L") || line > lines.len() || !lines[line - 1].contains(symbol) { return .Some("invalid_arguments") }
-        let choices = bindings(docs, symbol, a, rev)
-        for c in choices {
-            if c.path == where && c.line == line {
-                add_entry(mut page, c.path, c.line, "\"symbol\":${jq(symbol)},\"confidence\":\"declaration\"")
-                return .None
-            }
-        }
-        page.ambiguous = choices.len() > 1
+        if op == "references" { return symbol_sites(docs, symbol, a, mut page) }
+        if mode != "content" { return .Some("invalid_arguments") }
+        if op == "definition" { return symbol_sites(docs, symbol, a, mut page) }
+        if body_has_key(a, "at") || body_has_key(a, "target") { return .Some("invalid_arguments") }
     }
     let expr = if name == "grep-code" && !read { pattern.clone() } else { "." }
     if doc_bool(a, "-F") ?? false { expr = regex_literal(expr) }
@@ -152,13 +156,15 @@ fn source_page(p: Principal, rev: Revision, name: str, a: str, mut page: SourceP
         let context_until: u64 = 0
         let last: u64 = 0
         let lines = d.content.lines()
+        let hits = if multiline { multiline_hits(d.content, matcher) } else { [] }
         let text_bytes: u64 = 0
         let count: u64 = 0
         let first: u64 = 0
         for i in 0..lines.len() {
             if page.more || (read && i + 1 > end) { break }
             if read && i + 1 < start { continue }
-            let hit = read || (matcher.is_match_bytes_at(std.bytes.of_str(lines[i]), 0) != invert)
+            let matching = if multiline { hits[i].matched } else { matcher.is_match_bytes_at(std.bytes.of_str(lines[i]), 0) }
+            let hit = read || (matching != invert)
             if !hit && i >= context_until { continue }
             if hit && preceding > 0 {
                 let begin = std.num.max(last, i - std.num.min(i, preceding))
@@ -177,7 +183,10 @@ fn source_page(p: Principal, rev: Revision, name: str, a: str, mut page: SourceP
             if first == 0 { first = i + 1 }
             if mode != "content" { continue }
             let line = clean_source(lines[i])
-            if only && hit {
+            if only && hit && multiline {
+                line = hits[i].text.clone()
+                if hits[i].clipped { page.clipped = true }
+            } else if only && hit {
                 let bytes = std.bytes.of_str(lines[i])
                 let cursor: u64 = 0
                 let matches: Vec<str> = []

@@ -28,6 +28,7 @@ export interface CompositionEdge {
   rawSpecifier: string;
   resolvedVersion: string | null;
   dependencyKind: DependencyKind;
+  lockPath?: string | null;
   sourcePath: string;
   sourceLine: number | null;
   confidenceBp: number;

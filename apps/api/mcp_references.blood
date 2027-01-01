@@ -10,6 +10,10 @@ fn bindings(docs: Vec<store.DocumentRow>, symbol: str, a: str, rev: Revision) ->
     let rows: Vec<Binding> = []
     for d in docs {
         if d.page_kind != .Some("source_code") { continue }
+        if doc_str(a, "operation") == .Some("definition") {
+            if !matches_path(a, d.url_or_path) { continue }
+            if doc_str(a, "scope") is .Some(scope) { if d.url_or_path != scope && !d.url_or_path.starts_with("$scope/") { continue } }
+        }
         for chunk in ingest.chunk_code(d.url_or_path, d.content) {
             if chunk.symbol != symbol { continue }
             let id = ingest.content_hash("${rev.id}:${d.url_or_path}:${declaration_line(chunk)}:$symbol")
@@ -21,7 +25,7 @@ fn bindings(docs: Vec<store.DocumentRow>, symbol: str, a: str, rev: Revision) ->
 }
 
 // The current Store has no reference-edge reader. Keep textual uses explicitly unresolved.
-fn references(docs: Vec<store.DocumentRow>, symbol: str, a: str, mut page: SourcePage) -> Option<str> {
+fn symbol_sites(docs: Vec<store.DocumentRow>, symbol: str, a: str, mut page: SourcePage) -> Option<str> {
     let mode = doc_str(a, "output_mode") ?? "content"
     let matcher = regex.Matcher.compile(regex_literal(symbol), regex.CompileOptions { word: true }) ?? return .Some("invalid_arguments")
     let choices = bindings(docs, symbol, a, page.rev)
@@ -34,11 +38,12 @@ fn references(docs: Vec<store.DocumentRow>, symbol: str, a: str, mut page: Sourc
         for c in choices { if c.path == path && c.line == n { choices = [c.clone()]; break } }
     }
     if choices.is_empty() && body_has_key(a, "target") { return .Some("invalid_arguments") }
-    if choices.len() > 1 {
+    if doc_str(a, "operation") == .Some("definition") || choices.len() > 1 {
+        page.ambiguous = choices.len() > 1
+        let confidence = if page.ambiguous { "ambiguous" } else { "declaration" }
         for choice in choices {
-            add_entry(mut page, choice.path, choice.line, "\"candidate\":true,\"symbol\":${jq(symbol)},\"target\":${jq(choice.id)},\"confidence\":\"ambiguous\"")
+            add_entry(mut page, choice.path, choice.line, "\"candidate\":${jbool(page.ambiguous)},\"symbol\":${jq(symbol)},\"target\":${jq(choice.id)},\"confidence\":${jq(confidence)}")
         }
-        page.ambiguous = true
         return .None
     }
     for d in docs {

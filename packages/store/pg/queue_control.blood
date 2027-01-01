@@ -12,9 +12,14 @@ pub fn pg_get_queue_control(cfg: PgConfig, scope: core.TenantScope) -> str needs
 pub fn pg_set_queue_control(cfg: PgConfig, scope: core.TenantScope, state: str, actor: str, reason: str) -> str needs { PgHost } fails { StoreError } {
     let c = pg_open_write(cfg, scope)?
     defer pg_close(move c)
+    let _ = pg_query(mut c, "SELECT pg_advisory_xact_lock(hashtextextended(?1, 0))", [pt(scope.key())])?
+    check_operator(actor, reason)?
+    if state != "running" && state != "paused" && state != "draining" { fail StoreError.Conflict { detail: "invalid queue state" } }
     let key = scope.key()
-    let existing = pg_query(mut c, "SELECT id FROM queue_control_state WHERE scope_key = ?1 LIMIT 1", [pt(key)])?
+    let existing = pg_query(mut c, "SELECT state FROM queue_control_state WHERE scope_key = ?1 LIMIT 1", [pt(key)])?
     let p = pg_scope_params(scope)
+    let previous = if existing.len() == 0 { "running" } else { pcell_str(existing, 0, 0) }
+    if state == previous { pg_commit(mut c)?; return state.clone() }
     let out = state.clone()
     if existing.len() == 0 {
         p.push(pt(state))
@@ -24,6 +29,8 @@ pub fn pg_set_queue_control(cfg: PgConfig, scope: core.TenantScope, state: str, 
     } else {
         let _ = pg_run(mut c, "UPDATE queue_control_state SET state = ?2, reason = ?3, actor = ?4, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1", [pt(key), pt(state), pt(reason), pt(actor)])?
     }
+    let action = if state == "paused" { "pause" } else if state == "draining" { "drain" } else { "resume" }
+    let _ = pg_insert_audit(mut c, scope, AuditInput { actor: actor.clone(), action, target_kind: "queue", target_id: scope.key(), reason: reason.clone(), metadata_json: "{\"previous\":\"$previous\",\"state\":\"$state\"}" })?
     pg_commit(mut c)?
     out
 }

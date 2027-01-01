@@ -1,0 +1,126 @@
+namespace vessel_api
+
+pub fn handle_search(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
+    let auth_opt = resolve_rest_auth(req, cfg)
+    let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
+    let pairs = query_pairs(req)
+    let result = read_search(auth, rid, pairs)
+    if result.status == 200 {
+        store.Store.record_usage(auth.scope, "search", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
+    }
+    result
+}
+
+fn read_search(auth: Principal, rid: str, pairs: Vec<(str, str)>) -> http.Response needs { ApiState, store.Store, std.sys.Clock } {
+    let q = query_get(pairs, "q") ?? (query_get(pairs, "query") ?? "")
+    if q.trim().len() == 0u64 { return err_code("invalid_request", "q query parameter is required", rid) }
+    let filter = search.SearchFilter.open(auth.scope)
+    match query_get(pairs, "library") {
+        .Some(v) => if !v.trim().is_empty() { filter.library_ids.push(v.trim().clone()) },
+        .None => match query_get(pairs, "libraries") {
+            .Some(v) => for part in v.split(",") { if !part.trim().is_empty() { filter.library_ids.push(part.trim().clone()) } },
+            .None => (),
+        },
+    }
+    let requested = query_get(pairs, "version")
+    let selected: Option<indexed.Selection> = .None
+    if q.len() > 4096 || filter.library_ids.len() > 4 { return err_code("payload_too_large", "search allows at most four libraries and 4096 query bytes", rid) }
+    let ids: Vec<str> = []
+    for name in filter.library_ids {
+        let result = try { indexed.catalog(auth.scope, name, requested)? } catch { err => return catalog_error(err, rid) }
+        let sel = match result { .Found(s) => s, .Ambiguous(options) => return ambiguous_answer(rid, options) }
+        if filter.library_ids.len() == 1 {
+            selected = .Some(sel.clone())
+            requested = sel.requested.clone()
+            filter.version = sel.served.clone()
+        } else {
+            if sel.missing { return version_error(sel, rid) }
+            if sel.snapshot.is_none() || sel.suffix.is_some() { return err_code("invalid_request", "query this library separately", rid) }
+        }
+        ids.push(sel.library.canonical_id.clone())
+    }
+    filter.library_ids = ids
+    if requested is .Some(ver) {
+        if ver.trim().is_empty() || ver.len() > 256 { return err_code("invalid_request", "invalid version", rid) }
+        filter.version = .Some(core.normalize_version(ver))
+    }
+    filter.language = query_get(pairs, "language")
+    filter.ecosystem = query_get(pairs, "ecosystem")
+    let include = query_get(pairs, "include") ?? "docs"
+    for part in include.split(",") {
+        let glob = part.trim()
+        if glob == "docs" { continue }
+        if !glob.contains("*") && !glob.contains("/") && !glob.contains(".") { return err_code("invalid_request", "include must specify docs or a path glob", rid) }
+        filter.include_globs.push(glob)
+    }
+    if query_get(pairs, "pathGlob") is .Some(glob) { filter.include_globs.push(glob.clone()) }
+    let cursor = query_get(pairs, "cursor")
+    let limit_raw = query_get(pairs, "limit")
+    let limit = parse_u64_text(limit_raw ?? "10") ?? 0u64
+    if limit == 0 || limit > 200 { return err_code("invalid_request", "limit must be 1..200", rid) }
+    let key = ApiState.cursor_key()
+    let request = search.RetrieveRequest {
+        filter: filter.clone(), query: q.clone(), cursor: cursor.clone(), cursor_key: key,
+        limit, vector: Option.None, ttl: 30u64,
+    }
+    let page: search.Page = match ApiState.search_retrieve(request, now_sec()) {
+        SearchOutcome.Found { page } => page,
+        SearchOutcome.InvalidCursor => return err_code("invalid_cursor", "invalid search cursor", rid),
+        SearchOutcome.StoreError => return err_code("temporarily_unavailable", "search backend unavailable", rid),
+    }
+    let snippets = "["
+    let cites = "["
+    let first_cite = true
+    let candidates = page.libraries.clone()
+    let ambiguous = candidates.len() > 1
+    let library_id = if candidates.len() == 1 { candidates[0].clone() } else { "" }
+    let served_version: Option<str> = .None
+    let metadata = ""
+    if selected is .Some(sel) {
+        library_id = sel.library.canonical_id.clone()
+        served_version = sel.served.clone()
+        metadata = catalog_metadata(sel, false)
+    } else {
+        let warnings: Vec<str> = []
+        let status = "ok"
+        let steps = "[]"
+        if ambiguous {
+            status = "ambiguous"
+            warnings.push("{\"code\":\"ambiguous_library\",\"message\":\"Results span libraries; select a canonical ID.\"}")
+            steps = "[{\"kind\":\"api\",\"label\":\"Filter by library\",\"value\":\"/api/search\"}]"
+        } else if page.hits.is_empty() {
+            status = "not_found"
+            warnings.push("{\"code\":\"not_found\",\"message\":\"No indexed matches; check the library, version and query.\"}")
+        } else { served_version = .Some(core.normalize_version(page.hits[0].candidate.version)) }
+        for id in page.snapshots {
+            let snap = indexed.snapshot_info(auth.scope, id) ?? return err_code("internal", "snapshot unavailable", rid)
+            if snap.completeness != "complete" {
+                if !ambiguous { status = "partial" }
+                warnings.push("{\"code\":\"partial_snapshot\",\"message\":${jq(snap.reason.clone() ?? "Incomplete snapshot.")}}")
+            }
+        }
+        metadata = "\"status\":${jq(status)},\"warnings\":[${std.text.join(warnings, ",")}],\"nextSteps\":$steps,\"candidates\":${std.json.encode(candidates)}"
+    }
+    for i in 0..page.hits.len() {
+        let hit = page.hits[i].clone()
+        let c = hit.candidate.clone()
+        if i > 0u64 { snippets.push(",") }
+        let cite_id = "chunk:${c.snapshot_id}:${c.chunk_id}"
+        snippets.push("{\"title\":${jq(c.title)},\"body\":${jq(c.snippet)},\"citation\":${jq(cite_id)},\"path\":${jq(c.citation.url_or_path)}}")
+        if !first_cite { cites.push(",") } else { first_cite = false }
+        cites.push("{\"id\":\"chunk:${c.snapshot_id}:${c.chunk_id}\",\"libraryId\":${jq(c.canonical_id)},\"version\":${jq(c.version)},\"snapshotId\":\"${c.snapshot_id}\",\"path\":${jq(c.citation.url_or_path)},\"url\":${jq(c.citation.url_or_path)}}")
+    }
+    snippets.push("]")
+    cites.push("]")
+    let cursor_json = jq_opt(cursor)
+    let next_json = match page.next_cursor { .Some(c) => jq(c), .None => "null" }
+    let truncated = page.next_cursor.is_some()
+    let paging = "{\"cursor\":$cursor_json,\"nextCursor\":$next_json,\"truncated\":${jbool(truncated)},\"limit\":$limit}"
+    let first_lib = if library_id.is_empty() { "null" } else { jq(library_id) }
+    let served = jq_opt(served_version)
+    let kind = if served_version.is_none() { "none" } else if requested.is_some() { "exact" } else { "latest" }
+    let docs = "{\"libraryId\":$first_lib,\"requestedVersion\":${jq_opt(requested)},\"servedVersion\":$served,\"versionMatch\":${jq(kind)},\"snippets\":$snippets}"
+    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",$metadata,\"requestId\":${jq(rid)},\"libraryId\":$first_lib,\"version\":$served,\"docs\":$docs,\"citations\":$cites,\"paging\":$paging}"
+    json_ok(200u16, body)
+}

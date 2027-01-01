@@ -1,0 +1,102 @@
+namespace vessel_api
+
+fn dependent_input() -> DependentsInput {
+    DependentsInput { library: "/npm/target", version: .Some("5.0.0"), kinds: [], cursor: .None, limit: 1 }
+}
+
+fn dependent_body(scope: core.TenantScope, input: DependentsInput) -> str needs { store.Store } fails { DependentsError, store.ContractFailure } {
+    match read_dependents(scope, input, "native-read")? {
+        .Answer(body) => body,
+        .Ambiguous(_) => fail store.ContractFailure { case: "unexpected ambiguity" },
+    }
+}
+
+fn seed_dependents() needs { store.Store } fails { store.StoreError } {
+    let scope = core.TenantScope.Public
+    let _ = store.Store.migrate(store.Store.migrations())?
+    store.Store.put_tenant(scope, "read-a", "Read A")?
+    store.Store.put_tenant(scope, "read-b", "Read B")?
+    let target = store.Store.put_library(scope, store.lib_input("/npm/target", "target"))?
+    for label in ["5.0.0", "6.0.0", "7.0.0"] {
+        let ver = store.Store.put_version(scope, store.version_input(target, label))?
+        if label == "7.0.0" { continue }
+        let snap = store.Store.commit_snapshot(scope, store.SnapshotInput {
+            library_id: target, version_id: ver, source_set_key: "read-fixture", documents: [],
+            completeness: if label == "6.0.0" { .Partial } else { .Completed }, reason: "page limit",
+        })?
+        let _ = store.Store.activate_snapshot(scope, snap.snapshot_id, true)?
+    }
+    for owner in [scope.clone(), store.tenant("read-a"), store.tenant("read-b")] {
+        let name = if owner == scope { "public" } else if owner == store.tenant("read-a") { "private-a" } else { "private-b" }
+        let source = store.Store.put_library(owner, store.lib_input("/npm/$name", name))?
+        for label in ["1.0.0", "2.0.0"] {
+            let ver = store.Store.put_version(owner, store.version_input(source, label))?
+            let _ = store.Store.put_relation(owner, store.RelationInput {
+                source_library_id: source, source_version_id: .Some(ver), target_library_id: .Some(target),
+                target_package: "target", target_ecosystem: "npm", relation_kind: if label == "1.0.0" { "peer" } else { "dev" },
+                specifier: "^5", resolved_version: .Some("5.0.0"), provenance: "manifest", citation: .Some("$name/package.json"),
+            })?
+        }
+    }
+    // Nonzero sentinel: zero charge alone does not prove that no call was recorded.
+    store.Store.record_usage(scope, "fixture-sentinel", 7, 1)?
+}
+
+fn check_dependents_read() needs { store.Store } fails { DependentsError, store.StoreError, store.ContractFailure, std.json.Bad } {
+    seed_dependents()?
+    let scope = core.TenantScope.Public
+    let input = dependent_input()
+    let first = dependent_body(scope, input)?
+    let next = std.json.Cursor.new(std.bytes.of_str(first)).field("paging")?.field("nextCursor")?.as_str()?.clone()
+    assert !next.is_empty()
+    assert first.contains("\"version\":\"1.0.0\"") && first.contains("\"resolvedVersion\":\"5.0.0\"")
+    assert first.contains("public/package.json") && !first.contains("private-a") && !first.contains("private-b")
+    let second = dependent_body(scope, DependentsInput { cursor: .Some(next.clone()), ..input.clone() })?
+    assert second.contains("\"version\":\"2.0.0\"") && second.contains("\"nextCursor\":null")
+    for token in ["0", "-1", "00", "bad"] {
+        assert (try read_dependents(scope, DependentsInput { cursor: .Some(token.clone()), ..input.clone() }, "invalid")) is .Err(DependentsError.InvalidCursor)
+    }
+    for changed in [DependentsInput { version: .None, ..input.clone() }, DependentsInput { kinds: ["peer"], ..input.clone() }] {
+        assert (try read_dependents(scope, DependentsInput { cursor: .Some(next.clone()), ..changed }, "bound")) is .Err(DependentsError.InvalidCursor)
+    }
+    assert (try read_dependents(store.tenant("read-a"), DependentsInput { cursor: .Some(next), ..input.clone() }, "scope")) is .Err(DependentsError.InvalidCursor)
+    for limit in [0u64, 201u64] {
+        assert (try read_dependents(scope, DependentsInput { limit, ..input.clone() }, "limit")) is .Err(DependentsError.InvalidLimit)
+    }
+    let own = dependent_body(store.tenant("read-a"), DependentsInput { limit: 200, ..input.clone() })?
+    assert own.contains("private-a") && !own.contains("private-b")
+    let peer = dependent_body(scope, DependentsInput { kinds: ["peer"], limit: 200, ..input.clone() })?
+    assert peer.contains("\"relationKind\":\"peer\"") && !peer.contains("\"relationKind\":\"dev\"")
+    let partial = dependent_body(scope, DependentsInput { version: .Some("6.0.0"), ..input.clone() })?
+    assert partial.contains("\"status\":\"partial\"") && partial.contains("page limit")
+    let pending = dependent_body(scope, DependentsInput { version: .Some("7.0.0"), ..input.clone() })?
+    assert pending.contains("\"status\":\"preparing\"") && pending.contains("\"servedVersion\":null")
+    assert pending.contains("\"dependents\":[]") && pending.contains("\"retryAfterSeconds\":5")
+    match try read_dependents(scope, DependentsInput { version: .Some("99.0.0"), ..input.clone() }, "missing") {
+        .Err(DependentsError.VersionNotFound(sel)) => assert sel.missing && sel.served.is_none() && sel.available.contains("5.0.0"),
+        _ => assert false,
+    }
+    assert (try read_dependents(scope, DependentsInput { library: "/npm/absent", ..input.clone() }, "missing")) is .Err(DependentsError.Catalog(core.CoreError.NotFound { .. }))
+    assert (try read_dependents(scope, DependentsInput { library: "", ..input.clone() }, "invalid")) is .Err(DependentsError.Catalog(core.CoreError.InvalidId { .. }))
+    let totals = store.Store.usage(scope)?
+    assert totals.len() == 1 && totals[0].name == "fixture-sentinel" && totals[0].calls == 1 && totals[0].credits == 7
+}
+
+test "public dependents read is scoped versioned paged and unmetered without HTTP services" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("VESSEL_TEST_PG_APP_URL") is .Some(url) {
+            let cfg = store.PgConfig {
+                url, schema: "public", app_role: std.sys.Env.var("VESSEL_TEST_PG_APP_ROLE") ?? "",
+                migrate_url: std.sys.Env.var("VESSEL_TEST_PG_URL") ?? "",
+            }
+            provide { store.Store.Pg(move cfg) } { check_dependents_read()? }
+        } else {
+            provide { store.FtsSeam } {
+                let dir = std.r#test.TempDir.with_prefix("vessel-dependents-read")?
+                defer dir.close()?
+                let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "read.db"), read_only: false }
+                provide { store.Store.Sqlite(move cfg) } { check_dependents_read()? }
+            }
+        }
+    }
+}

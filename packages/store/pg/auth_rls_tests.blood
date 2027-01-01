@@ -93,7 +93,17 @@ test "postgres auth tables isolate tenants and expose only narrow auth lookups u
             let code_b = pg_auth_rls_hash("rls-code-b")
             let _ = Store.put_auth_code(a, pg_auth_rls_code_input(code_a, 300u64))?
             let _ = Store.put_auth_code(b, pg_auth_rls_code_input(code_b, 300u64))?
+            for client in ["client-1", "unused-client"] {
+                let _ = Store.put_oauth_client(OAuthClientInput {
+                    client_id: client.clone(), client_name: "Local", redirect_uris_json: "[]", grant_types: "authorization_code refresh_token",
+                    response_types: "code", token_endpoint_auth_method: "none", registration_kind: "dcr", created_at: 100, expires_at: .Some(155),
+                })?
+            }
             let .Some(pair_a) = Store.exchange_auth_code(code_a, 150u64, pg_auth_rls_exchange_input("rlsex-a", "vk_rls_ex_a", 900u64))? else { fail StoreError.NotFound { what: "exchange a" } }
+            assert Store.prune_oauth_clients(155)? == 1
+            assert Store.find_oauth_client("unused-client")?.is_none()
+            let .Some(active) = Store.find_oauth_client("client-1")? else { fail StoreError.NotFound { what: "active registration" } }
+            assert active.expires_at == .Some(2678550u64)
             let .Some(pair_b) = Store.exchange_auth_code(code_b, 151u64, pg_auth_rls_exchange_input("rlsex-b", "vk_rls_ex_b", 901u64))? else { fail StoreError.NotFound { what: "exchange b" } }
             let access_a = pair_a.access.token_hash.clone();
             let refresh_a = pair_a.refresh.token_hash.clone()

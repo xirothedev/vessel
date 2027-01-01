@@ -45,6 +45,7 @@ pub fn run_contract() needs { Store } fails { StoreError, ContractFailure } {
     contract_code_index()?
     contract_queue()?
     contract_immutability()?
+    contract_source_reads()?
     expect(Store.health(), "health after suite")?
 }
 

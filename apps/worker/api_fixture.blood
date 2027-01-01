@@ -1,0 +1,19 @@
+namespace vessel_worker.fixture
+
+/// Explicit fixture entry for scripts/test-api.py; consume one real queued job per invocation.
+pub fn main() needs { std.sys.Host, store.PgHost } fails { store.StoreError } {
+    let scope = core.TenantScope.LocalOwner
+    let clock = std.sys.Clock.now() / 1000000000u64
+    if std.sys.Env.var("VESSEL_TEST_PG_APP_URL") is .Some(url) {
+        let cfg = store.PgConfig { url, schema: "public", app_role: std.sys.Env.var("VESSEL_TEST_PG_APP_ROLE") ?? "", migrate_url: "" }
+        provide { store.Store.Pg(move cfg) } {
+            let _ = vessel_worker.drain_once_cfg(scope, "api-test", 60, clock, "test")?
+        }
+    } else {
+        let path = std.sys.Env.var("VESSEL_API_FIXTURE_DB") ?? return
+        let cfg = store.SqliteConfig { path, read_only: false }
+        provide { store.FtsSeam, store.Store.Sqlite(move cfg) } {
+            let _ = vessel_worker.drain_once_cfg(scope, "api-test", 60, clock, "test")?
+        }
+    }
+}

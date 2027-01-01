@@ -8,6 +8,7 @@ pub fn main() needs { std.sys.Host } fails { store.StoreError, store.ContractFai
     provide { store.FtsSeam, store.Store.Sqlite(move cfg) } {
         let _ = store.parity_view()?
         source_cases()?
+        source_tails()?
     }
 }
 
@@ -31,6 +32,24 @@ fn source_cases() needs { store.Store } fails { store.StoreError } {
         let _ = store.Store.commit_code_index(.Public, store.CodeIndexInput {
             snapshot_id: sid, source_id: .None, repo_locator: "https://github.com/fixture/lines",
             resolved_commit: sha, indexer_version: "i1", grammar_version: "g1", parser_version: "p1", files,
+        })?
+    }
+}
+
+fn source_tails() needs { store.Store } fails { store.StoreError } {
+    let lib = store.Store.put_library(.Public, store.lib_input("/fixture/tails", "tails"))?
+    for old in [true, false] {
+        let version = if old { "1.0.0" } else { "2.0.0" }
+        let sha = if old { "bbbbbbb111111111111111111111111111111111" } else { "bbbbbbb222222222222222222222222222222222" }
+        let ver = store.Store.put_version(.Public, store.dated_version(lib, version, "2024-05-01"))?
+        let text = ""
+        for _ in 0..100 { text.push("// source padding beyond the documentation excerpt\n") }
+        text.push("export function sourceTail() { return ${if old { 1u64 } else { 2u64 }} }\n")
+        let path = "src/tail.ts"
+        let sid = store.publish(.Public, lib, ver, "git", [store.code_doc_input(path, text)], true)?
+        let _ = store.Store.commit_code_index(.Public, store.CodeIndexInput {
+            snapshot_id: sid, source_id: .None, repo_locator: "https://github.com/fixture/tails",
+            resolved_commit: sha, indexer_version: "i1", grammar_version: "g1", parser_version: "p1", files: [fixture_file(path, text)],
         })?
     }
 }

@@ -61,7 +61,7 @@ const nextStep = obj(
 );
 const docsSection = obj(
   {
-    libraryId: str(),
+    libraryId: nullable(str()),
     requestedVersion: nullable(str()),
     servedVersion: nullable(str()),
     versionMatch: str({ enum: ["exact", "closest", "latest", "none"] }),

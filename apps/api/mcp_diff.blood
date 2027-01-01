@@ -42,8 +42,10 @@ fn diff_page(p: Principal, base: Revision, rev: Revision, a: str, mut page: Sour
     if view != "api" && view != "patch" && body_has_key(a, "symbol") { return .Some("invalid_arguments") }
     if view != "api" && view != "patch" && view != "name-status" && view != "stat" { return .Some("invalid_arguments") }
     let changes = store.Store.diff_inputs(p.scope, base.id, rev.id) ?? return .Some("code_search_unavailable")
-    let before = store.Store.snapshot_documents(p.scope, base.id) ?? return .Some("code_search_unavailable")
-    let after = store.Store.snapshot_documents(p.scope, rev.id) ?? return .Some("code_search_unavailable")
+    let before: Vec<store.DocumentRow> = []
+    let after: Vec<store.DocumentRow> = []
+    if source_documents(p, base, mut before) is .Some(code) { return .Some(code.clone()) }
+    if source_documents(p, rev, mut after) is .Some(code) { return .Some(code.clone()) }
     if view == "api" {
         page.rev = base.clone()
         symbol_changes(changes.from_symbols, changes.to_symbols, before, true, a, mut page)

@@ -1,0 +1,31 @@
+namespace vessel_api
+
+test "source pack and diff expansion have the same cap order as TS contracts" {
+    let policy = default_policy(true)
+    for pack in ["source-code", "code-tools"] {
+        let config = ToolConfig { allowlist: [], experimental: [pack.clone()], all_experimental: false }
+        let tools = effective_tools(config, policy)
+        for tool in ["grep-code", "glob-code", "read-code", "find-symbol"] { assert tools.contains(tool) }
+        assert !tools.contains("diff-code")
+    }
+    let diff = ToolConfig { allowlist: [], experimental: ["diff-code"], all_experimental: false }
+    for tool in SOURCE_TOOLS { assert effective_tools(diff, policy).contains(tool) }
+    policy.allowed_tools = ["read-code", "diff-code"]
+    let limited = tool_policy(diff, policy)
+    assert effective_tools(limited, default_policy(true)) == ["resolve-library-id", "query-docs", "read-code"]
+    assert effective_tools(tool_policy(limited, policy), policy) == effective_tools(limited, policy)
+    policy = default_policy(true)
+    policy.allowed_experimental_tools = .Some(["read-code", "diff-code"])
+    assert effective_tools(diff, policy) == ["resolve-library-id", "query-docs", "search", "get-dependents", "resolve-composition", "get-upgrade-guide", "plan-upgrade", "read-code"]
+}
+
+test "consent and grant intersection never widens an individual source choice" {
+    let ceiling = ToolConfig { allowlist: ["read-code"], experimental: [], all_experimental: false }
+    let diff = ToolConfig { allowlist: ["diff-code"], experimental: [], all_experimental: false }
+    assert !tool_config_subset(diff, ceiling)
+    assert tool_config_subset(ceiling, diff)
+    let narrowed = narrow_tool_config(diff, ceiling)
+    assert effective_tools(narrowed, default_policy(true)) == ["resolve-library-id", "query-docs", "read-code"]
+    let none = narrow_tool_config(ceiling, ToolConfig { allowlist: ["grep-code"], experimental: [], all_experimental: false })
+    assert effective_tools(none, default_policy(true)) == CORE_TOOLS
+}

@@ -31,7 +31,13 @@ int64_t vessel_manifest(const uint8_t *path, size_t len, uint8_t *out, size_t ca
         p = next;
     }
     struct stat st;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode)) goto done;
+    if (fstat(fd, &st)) goto done;
+    // A zero-length output validates the directory without reading any data.
+    if (!cap) {
+        if (S_ISDIR(st.st_mode)) result = 0;
+        goto done;
+    }
+    if (!S_ISREG(st.st_mode)) goto done;
     size_t used = 0;
     while (used < cap) {
         ssize_t n = read(fd, out + used, cap - used);

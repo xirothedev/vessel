@@ -1,5 +1,11 @@
 namespace store
 
+pub fn pg_audit_change(mut c: pg.Conn, scope: core.TenantScope, actor: str, action: str, target: (str, str)) needs { PgHost } fails { StoreError } {
+    let p = pg_scope_params(scope)
+    for v in [actor.clone(), action.clone(), target.0.clone(), target.1.clone()] { p.push(pt(v)) }
+    let _ = pg_run(mut c, "INSERT INTO audit_events (tenant_id, visibility, scope_key, actor, action, target_kind, target_id, reason, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', NULL)", p)?
+}
+
 pub fn pg_get_settings(cfg: PgConfig, scope: core.TenantScope, key: str) -> Option<str> needs { PgHost } fails { StoreError } {
     let c = pg_open_read(cfg, scope)?
     defer pg_close(move c)
@@ -17,6 +23,7 @@ pub fn pg_put_settings(cfg: PgConfig, scope: core.TenantScope, key: str, json: s
     let p = pg_scope_params(scope)
     for v in [pt(key), pt(json), pu(at), pt(by)] { p.push(v.clone()) }
     let _ = pg_run(mut c, "INSERT INTO tenant_settings (tenant_id, visibility, scope_key, settings_key, settings_json, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (scope_key, settings_key) DO UPDATE SET settings_json = EXCLUDED.settings_json, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by", p)?
+    pg_audit_change(mut c, scope, by, "settings.update", ("tenant_settings", key.clone()))?
     pg_commit(mut c)?
     true
 }
@@ -61,10 +68,11 @@ pub fn pg_create_source(cfg: PgConfig, scope: core.TenantScope, input: AdminSour
     defer pg_close(move c)
     if input.library_id is .Some(lib) { pg_guard_ref(mut c, scope, "libraries", lib)? }
     let p = pg_scope_params(scope)
-    for v in [poi(input.library_id), pt(input.kind), pt(input.raw_locator), pt(input.canonical_locator), pt(input.crawl_profile), pt(input.metadata_json), pt("admin_api")] { p.push(v.clone()) }
-    let id = pg_insert(mut c, "INSERT INTO sources (tenant_id, visibility, scope_key, library_id, kind, raw_locator, canonical_locator, crawl_profile, metadata_json, provenance) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)", p)?
+    for v in [poi(input.library_id), pt(input.kind), pt(input.raw_locator), pt(input.canonical_locator), pt(input.crawl_profile), pt(input.metadata_json), pt("admin_api"), pb(input.enabled)] { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO sources (tenant_id, visibility, scope_key, library_id, kind, raw_locator, canonical_locator, crawl_profile, metadata_json, provenance, enabled) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
     let rs = pg_query(mut c, "SELECT ${pg_source_cols()} FROM sources WHERE id = ?1 LIMIT 1", [pi(id)])?
     let row = pg_source_at(rs, 0)
+    pg_audit_change(mut c, scope, input.actor, "source.create", ("source", "$id"))?
     pg_commit(mut c)?
     row
 }
@@ -72,16 +80,17 @@ pub fn pg_create_source(cfg: PgConfig, scope: core.TenantScope, input: AdminSour
 pub fn pg_update_source(cfg: PgConfig, scope: core.TenantScope, id: i64, input: AdminSourceUpdate) -> Option<SourceRow> needs { PgHost } fails { StoreError } {
     let c = pg_open_write(cfg, scope)?
     defer pg_close(move c)
-    let changed = pg_run(mut c, "UPDATE sources SET raw_locator = ?3, canonical_locator = ?4, crawl_profile = ?5, metadata_json = ?6 WHERE id = ?1 AND scope_key = ?2", [pi(id), pt(scope.key()), pt(input.raw_locator), pt(input.canonical_locator), pt(input.crawl_profile), pt(input.metadata_json)])?
+    let changed = pg_run(mut c, "UPDATE sources SET raw_locator = ?3, canonical_locator = ?4, crawl_profile = ?5, metadata_json = ?6, enabled = ?7 WHERE id = ?1 AND scope_key = ?2", [pi(id), pt(scope.key()), pt(input.raw_locator), pt(input.canonical_locator), pt(input.crawl_profile), pt(input.metadata_json), pb(input.enabled)])?
     if changed <= 0 { return .None }
     let rs = pg_query(mut c, "SELECT ${pg_source_cols()} FROM sources WHERE id = ?1 AND scope_key = ?2 LIMIT 1", [pi(id), pt(scope.key())])?
     if rs.len() == 0 { return .None }
     let row = pg_source_at(rs, 0)
+    pg_audit_change(mut c, scope, input.actor, "source.update", ("source", "$id"))?
     pg_commit(mut c)?
     .Some(row)
 }
 
-pub fn pg_set_source_enabled(cfg: PgConfig, scope: core.TenantScope, id: i64, enabled: bool) -> Option<SourceRow> needs { PgHost } fails { StoreError } {
+pub fn pg_set_source_enabled(cfg: PgConfig, scope: core.TenantScope, id: i64, enabled: bool, actor: str) -> Option<SourceRow> needs { PgHost } fails { StoreError } {
     let c = pg_open_write(cfg, scope)?
     defer pg_close(move c)
     let changed = pg_run(mut c, "UPDATE sources SET enabled = ?3 WHERE id = ?1 AND scope_key = ?2", [pi(id), pt(scope.key()), pb(enabled)])?
@@ -89,6 +98,25 @@ pub fn pg_set_source_enabled(cfg: PgConfig, scope: core.TenantScope, id: i64, en
     let rs = pg_query(mut c, "SELECT ${pg_source_cols()} FROM sources WHERE id = ?1 AND scope_key = ?2 LIMIT 1", [pi(id), pt(scope.key())])?
     if rs.len() == 0 { return .None }
     let row = pg_source_at(rs, 0)
+    pg_audit_change(mut c, scope, actor, if enabled { "source.enable" } else { "source.disable" }, ("source", "$id"))?
     pg_commit(mut c)?
     .Some(row)
+}
+
+pub fn pg_source_by_locator(cfg: PgConfig, scope: core.TenantScope, kind: str, locator: str) -> Option<SourceRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let p: Vec<pg.Param> = [pt(scope.key()), pt(kind), pt(locator)]
+    let sql = "SELECT ${pg_source_cols()} FROM sources WHERE scope_key IN (?1, 'public') AND kind = ?2 AND canonical_locator = ?3 ORDER BY scope_key = 'public', id LIMIT 1"
+    let rs = pg_query(mut c, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(pg_source_at(rs, 0)) }
+}
+
+pub fn pg_last_config_time(cfg: PgConfig, scope: core.TenantScope, id: str) -> Option<str> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let p: Vec<pg.Param> = [pt(scope.key()), pt(id)]
+    let sql = "SELECT created_at FROM audit_events WHERE scope_key = ?1 AND target_kind = 'credential' AND target_id = ?2 AND action = 'credential.config' ORDER BY id DESC LIMIT 1"
+    let rs = pg_query(mut c, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(pcell_str(rs, 0, 0)) }
 }

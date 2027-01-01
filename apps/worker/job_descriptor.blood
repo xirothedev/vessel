@@ -1,0 +1,29 @@
+namespace vessel_worker
+
+/// The API accepts only ingest/index. Fixture rows require a separate kind and shape.
+fn decode_job_input(kind: str, payload: str) -> Option<(u64, Option<str>)> {
+    let doc = std.json.Doc.parse(payload) ?? return .None
+    let root = doc.root()
+    if !root.is_object() { return .None }
+    let schema = root.get("schemaVersion") ?? return .None
+    if schema.as_u64() != .Some(1u64) { return .None }
+    if kind == "fixture" && root.len() == 2 {
+        let content = root.get("fixtureContent") ?? return .None
+        let text = content.as_str() ?? return .None
+        return .Some((0u64, .Some(text.clone())))
+    }
+    if (kind != "ingest" && kind != "index") || root.len() != 3 { return .None }
+    let meta = root.get("metadata") ?? return .None
+    if !meta.is_object() || meta.len() > 32 { return .None }
+    let source = root.get("sourceId") ?? return .None
+    let id = source.as_u64() ?? return .None
+    if id > 9223372036854775807u64 { return .None }
+    .Some((id, .None))
+}
+
+test "job descriptors distinguish ordered fields, legacy payloads and fixture content" {
+    assert decode_job_input("index", " { \"metadata\": {}, \"sourceId\":42, \"schemaVersion\":1 }") == .Some((42u64, .None))
+    for raw in ["{", "# legacy", "{}", "{\"sourceId\":1,\"metadata\":{}}", "{\"schemaVersion\":1,\"fixtureContent\":\"no\"}"] {
+        assert decode_job_input("ingest", raw).is_none()
+    }
+}

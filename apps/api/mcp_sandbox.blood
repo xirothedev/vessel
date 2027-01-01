@@ -16,7 +16,7 @@ const BASE_COST: u64 = 1
 
 fn sandbox_failure(code: str) -> str {
     let hint = if code == "tool_disabled" { "Check docs and enable the method on this credential." } else { "Supply one async () => expression; check method arguments and execution limits." }
-    "{\"status\":\"error\",\"result\":null,\"logs\":[],\"error\":{\"code\":${jq(code)},\"message\":${jq(hint)}},\"nextSteps\":[{\"label\":${jq(hint)}}],\"credits\":{\"used\":0,\"breakdown\":[]}}"
+    "{\"status\":\"error\",\"result\":null,\"logs\":[],\"error\":{\"code\":${jq(code)},\"message\":${jq(hint)}},\"nextSteps\":[{\"label\":${jq(hint)}}],\"credits\":{\"used\":0,\"remaining\":null,\"breakdown\":[]}}"
 }
 
 fn execute_code(cfg: ApiConfig, p: Principal, rid: str, args: str) -> str needs { ApiState, store.Store, WorkspaceReader, std.sys.Clock, Sandbox } {
@@ -35,7 +35,7 @@ fn execute_code(cfg: ApiConfig, p: Principal, rid: str, args: str) -> str needs 
         let line = std.text.from_utf8(out.slice(0, n.to_u64())) ?? return sandbox_failure("sandbox_error")
         if doc_str(line, "status") is .Some(status) {
             if status != "ok" { return sandbox_failure(doc_str(line, "code") ?? "sandbox_error") }
-            let body = "{\"status\":\"ok\",\"result\":${doc_raw(line, "result")},\"logs\":${doc_raw(line, "logs")},\"credits\":{\"used\":$cost,\"breakdown\":[${std.text.join(breakdown, ",")}]}}"
+            let body = "{\"status\":\"ok\",\"result\":${doc_raw(line, "result")},\"logs\":${doc_raw(line, "logs")},\"credits\":{\"used\":$cost,\"remaining\":null,\"breakdown\":[${std.text.join(breakdown, ",")}]}}"
             if body.len() > OUTPUT_BYTES { return sandbox_failure("output_limit") }
             if Sandbox.budget(handle) == 0 { return sandbox_failure("sandbox_limit") }
             store.Store.record_usage(p.scope, "execute", cost, now_sec()) ?? return sandbox_failure("usage_unavailable")
@@ -50,9 +50,10 @@ fn execute_code(cfg: ApiConfig, p: Principal, rid: str, args: str) -> str needs 
             if body_has_key(input, "workspace") || body_has_key(input, "workspacePath") { return sandbox_failure("workspace_path_denied") }
             if Sandbox.budget(handle) == 0 { return sandbox_failure("sandbox_limit") }
             let body = read_method(cfg, p, rid, name, input)
-            if body.len() > OUTPUT_BYTES { return sandbox_failure("output_limit") }
             if body_has_key(body, "error") { return sandbox_failure(doc_str(doc_raw(body, "error"), "code") ?? "method_error") }
             let charge = method_cost(name, body)
+            body = priced("vessel.$method", body, charge)
+            if body.len() > OUTPUT_BYTES { return sandbox_failure("output_limit") }
             cost += charge
             breakdown.push("{\"method\":\"vessel.$method\",\"credits\":$charge}")
             msg = "$body\n"

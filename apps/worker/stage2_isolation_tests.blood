@@ -1,7 +1,7 @@
 namespace vessel_worker
 
 fn job_iso(key: str, kind: str, locator: str, version: str, payload: str) -> store.JobInput {
-    store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: payload.clone(), retry_of: .None }
+    store.JobInput { coalescing_key: key.clone(), kind: "fixture", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: "{\"schemaVersion\":1,\"fixtureContent\":${std.json.encode(payload)}}", retry_of: .None }
 }
 fn enq_iso(e: store.Enqueued) -> i64 { match e { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id } }
 

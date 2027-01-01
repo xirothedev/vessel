@@ -1,0 +1,10 @@
+Package {
+    name: "indexed"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "resolver" }
+        Dep { name: "codemod" }
+        Dep { name: "store", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
+    ]
+}

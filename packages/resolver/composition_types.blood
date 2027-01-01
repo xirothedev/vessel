@@ -23,6 +23,7 @@ pub struct CompositionEdge {
     pub raw_specifier: str
     pub resolved_version: Option<str>
     pub dependency_kind: DependencyKind
+    pub lock_path: Option<str> = .None
     pub source_path: str
     pub source_line: Option<u64>
     pub confidence_bp: u64
@@ -31,6 +32,7 @@ pub struct CompositionEdge {
 /// A sourced compatibility constraint with evaluation.
 @derive(Eq)
 pub struct SourcedConstraint {
+    pub applicable: bool = true
     pub library_id: str
     pub target_package: str
     pub target_ecosystem: str

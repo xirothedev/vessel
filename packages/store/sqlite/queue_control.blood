@@ -13,9 +13,13 @@ pub fn sq_set_queue_control(cfg: SqliteConfig, scope: core.TenantScope, state: s
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
     sq_exec(mut db, "BEGIN IMMEDIATE")?
+    check_operator(actor, reason)?
+    if state != "running" && state != "paused" && state != "draining" { fail StoreError.Conflict { detail: "invalid queue state" } }
     let key = scope.key()
-    let existing = sq_query(mut db, "SELECT id FROM queue_control_state WHERE scope_key = ?1 LIMIT 1", [vt(key)])?
+    let existing = sq_query(mut db, "SELECT state FROM queue_control_state WHERE scope_key = ?1 LIMIT 1", [vt(key)])?
     let p = scope_params(scope)
+    let previous = if existing.len() == 0 { "running" } else { cell_str(existing, 0, 0) }
+    if state == previous { sq_exec(mut db, "COMMIT")?; return state.clone() }
     let out = state.clone()
     if existing.len() == 0 {
         p.push(vt(state))
@@ -25,6 +29,8 @@ pub fn sq_set_queue_control(cfg: SqliteConfig, scope: core.TenantScope, state: s
     } else {
         let _ = sq_run(mut db, "UPDATE queue_control_state SET state = ?2, reason = ?3, actor = ?4, updated_at = CURRENT_TIMESTAMP WHERE scope_key = ?1", [vt(key), vt(state), vt(reason), vt(actor)])?
     }
+    let action = if state == "paused" { "pause" } else if state == "draining" { "drain" } else { "resume" }
+    let _ = sq_insert_audit(mut db, scope, AuditInput { actor: actor.clone(), action, target_kind: "queue", target_id: scope.key(), reason: reason.clone(), metadata_json: "{\"previous\":\"$previous\",\"state\":\"$state\"}" })?
     sq_exec(mut db, "COMMIT")?
     out
 }

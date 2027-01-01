@@ -29,7 +29,7 @@ fn description(name: str, meta: bool) -> str {
         "execute" => "Run one JavaScript async arrow, e.g. async () => 42. Return JSON. Call vessel methods with one argument object.",
         "resolve-library-id" => "Resolve a package name or alias to a canonical Vessel library ID.",
         "query-docs" => "Search indexed documentation for one library with citations.",
-        "search" => "Search visible indexed libraries with optional version and language filters.",
+        "search" => "Search visible indexed docs; include defaults to docs. Shared composition/upgrade aggregation is pending.",
         "get-dependents" => "List indexed reverse dependencies and their evidence.",
         "resolve-composition" => "Resolve packages, bounded inline files or an allowed local workspace.",
         "get-upgrade-guide" => "Read indexed change events between versions.",
@@ -57,7 +57,7 @@ fn fields_for(name: str, meta: bool) -> (Vec<str>, Vec<str>) {
     if name == "plan-upgrade" { return (["libraryId", "fromVersion"], ["toVersion", "languages", "workspace"]) }
     let opts: Vec<str> = ["libraryId", "version", "tag", "libraryVersion", "revision", "ref", "sha", "commit", "offset"]
     if name != "read-code" { opts.push("head_limit"); opts.push("path"); opts.push("glob") }
-    if name == "grep-code" { for k in ["type", "output_mode", "include_owner", "-F", "-i", "-v", "-w", "-A", "-B", "-C", "-o"] { opts.push(k.clone()) }; return (["repo", "pattern"], opts) }
+    if name == "grep-code" { for k in ["type", "output_mode", "include_owner", "multiline", "-F", "-i", "-v", "-w", "-A", "-B", "-C", "-o"] { opts.push(k.clone()) }; return (["repo", "pattern"], opts) }
     if name == "glob-code" { opts.push("pattern") }
     if name == "read-code" { opts.push("limit"); return (["repo", "file_path"], opts) }
     if name == "find-symbol" { opts.push("symbol"); opts.push("scope"); opts.push("target"); opts.push("at"); opts.push("output_mode"); return (["repo", "operation"], opts) }
@@ -77,12 +77,17 @@ fn field_schema(key: str) -> str {
     if key == "-A" || key == "-B" || key == "-C" { return r#"{"type":"integer","minimum":0,"maximum":100}"# }
     if key == "limit" || key == "page" { return r#"{"type":"integer","minimum":1,"maximum":1000000}"# }
     if key == "offset" { return r#"{"type":"integer","minimum":0,"maximum":1000000}"# }
-    if key == "only_breaking" || key == "include_owner" || key.starts_with("-") { return r#"{"type":"boolean"}"# }
+    if key == "only_breaking" || key == "include_owner" || key == "multiline" || key.starts_with("-") { return r#"{"type":"boolean"}"# }
     if (key == "packages" || key == "libraries" || key == "languages" || key == "include") { return r#"{"type":"array","minItems":1,"items":{"type":"string","minLength":1}}"# }
     if key == "manifests" || key == "lockfiles" {
         return r#"{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["path","ecosystem","content"],"properties":{"path":{"type":"string"},"ecosystem":{"type":"string"},"content":{"type":"string"}}}}"#
     }
     r#"{"type":"string","minLength":1}"#
+}
+
+fn include_schema(name: str) -> str {
+    let section = if name == "search" { "docs" } else { "composition" }
+    "{\"type\":\"array\",\"minItems\":1,\"maxItems\":1,\"items\":{\"enum\":[${jq(section)}]},\"default\":[${jq(section)}]}"
 }
 
 fn alternatives(group: Vec<str>, exclusive: bool) -> str {
@@ -92,7 +97,7 @@ fn alternatives(group: Vec<str>, exclusive: bool) -> str {
     "{\"$kind\":[${std.text.join(choices, ",")}] }"
 }
 
-const ANSWER_OUTPUT: str = r#"{"type":"object","required":["schemaVersion","schemaId","status","citations","warnings","nextSteps"],"properties":{"schemaVersion":{"const":"1"},"schemaId":{"const":"vessel.answer/v1"},"status":{"type":"string"},"citations":{"type":"array"},"warnings":{"type":"array"},"nextSteps":{"type":"array"},"credits":{"type":"object"},"code":{"type":"object"},"docs":{"type":"object"},"upgrades":{"type":"object"},"composition":{"type":"object"}}}"#
+const ANSWER_OUTPUT: str = r#"{"type":"object","required":["schemaVersion","schemaId","requestId","status","citations","warnings","nextSteps","credits"],"properties":{"schemaVersion":{"const":"1"},"schemaId":{"const":"vessel.answer/v1"},"requestId":{"type":"string"},"status":{"enum":["ok","not_found","ambiguous","preparing","error","unknown","partial","ambiguous_library","source_not_indexed","version_not_found"]},"citations":{"type":"array"},"warnings":{"type":"array"},"nextSteps":{"type":"array"},"credits":{"type":"object","required":["used","remaining"],"properties":{"used":{"type":"integer","minimum":0},"remaining":{"type":["number","null"]},"breakdown":{"type":"array","items":{"type":"object","required":["method","credits"],"properties":{"method":{"type":"string"},"credits":{"type":"integer","minimum":0}}}}}},"error":{"type":"object","required":["code","message","actionable"],"properties":{"code":{"type":"string"},"message":{"type":"string"},"actionable":{"type":"string"}}},"code":{"type":"object"},"docs":{"type":"object"},"upgrades":{"type":"object"},"composition":{"type":"object"}},"allOf":[{"if":{"properties":{"status":{"const":"error"}}},"then":{"required":["error"]}}]}"#
 
 priv fn tool_schema(name: str, meta: bool, guest: bool = false) -> str {
     let (required, optional) = fields_for(name, meta)
@@ -103,6 +108,7 @@ priv fn tool_schema(name: str, meta: bool, guest: bool = false) -> str {
         for k in keys {
             if guest && (k == "workspace" || k == "workspacePath") { continue }
             let schema = if name == "diff-code" && k == "scope" { r#"{"type":"string","enum":["package","repo"]}"# } else { field_schema(k) }
+            if k == "include" { schema = include_schema(name) }
             props.push("${jq(k)}:$schema")
         }
     }
@@ -146,6 +152,7 @@ fn normalized(name: str, meta: bool, raw: str) -> Option<str> {
             let list = doc_strs(raw, k) ?? return .None
             if list.is_empty() || (k == "libraries" && list.len() > 4) { return .None }
             for item in list { if item.trim().is_empty() { return .None } }
+            if k == "include" && list != [if name == "search" { "docs" } else { "composition" }] { return .None }
         } else if field_schema(k).contains("boolean") {
             if doc_bool(raw, k).is_none() { return .None }
         } else if field_schema(k).contains("\"integer\"") {

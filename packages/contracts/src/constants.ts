@@ -9,6 +9,7 @@ export const MAX_INLINE_TOKENS = 100000;
 
 export const ERROR_CODES = {
   invalidArguments: "invalid_arguments",
+  invalidLibraryId: "invalid_library_id",
   invalidId: "invalid_id",
   invalidCursor: "invalid_cursor",
   invalidManifest: "invalid_manifest",
@@ -26,6 +27,9 @@ export const ERROR_CODES = {
   unauthorized: "unauthorized",
   forbidden: "forbidden",
   conflict: "conflict",
+  queuePaused: "queue_paused",
+  queueDraining: "queue_draining",
+  queueFull: "queue_full",
   rateLimited: "rate_limited",
   internal: "internal",
   invalidToken: "invalid_token",

@@ -89,3 +89,17 @@ pub fn pg_alias_rows(cfg: PgConfig, scope: core.TenantScope) -> Vec<resolver.Ali
     let rs = pg_query(mut c, sql, [pt(k) for k in keys])?
     [resolver.AliasEntry { alias: pcell_str(rs, k, 0), library_id: pcell_str(rs, k, 1), kind: kind_of(pcell_str(rs, k, 2)), active: true } for k in 0..rs.len()]
 }
+
+/// Bounded exact alias/package lookup, or reverse alias lookup by canonical ID.
+pub fn pg_library_names(cfg: PgConfig, scope: core.TenantScope, name: str, canonical: str) -> Vec<str> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let sql = if canonical.is_empty() {
+        "SELECT l.canonical_id FROM library_aliases a JOIN libraries l ON l.id = a.library_id WHERE a.active = 1 AND a.scope_key IN (?1,'public') AND l.scope_key IN (?1,'public') AND a.alias = ?2 UNION SELECT canonical_id FROM libraries WHERE scope_key IN (?1,'public') AND lower(package_name) = ?2 ORDER BY 1 LIMIT 101"
+    } else {
+        "SELECT DISTINCT a.alias FROM library_aliases a JOIN libraries l ON l.id = a.library_id WHERE a.active = 1 AND a.scope_key IN (?1,'public') AND l.scope_key IN (?1,'public') AND l.canonical_id = ?2 ORDER BY 1 LIMIT 101"
+    }
+    let value = if canonical.is_empty() { name.clone() } else { canonical.clone() }
+    let rs = pg_query(mut c, sql, [pt(scope.key()), pt(value)])?
+    [pcell_str(rs, i, 0) for i in 0..rs.len()]
+}

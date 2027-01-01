@@ -1,0 +1,106 @@
+namespace resolver
+
+struct LockedDependency {
+    name: str
+    specifier: str
+    section: str
+    version: str
+}
+
+fn composition_dir(path: str) -> str {
+    let dir = std.path.parent(std.path.normalize(path)) ?? ""
+    if dir == "." { "" } else { dir }
+}
+
+fn workspace_path(pattern: str, member: str) -> bool {
+    let parts = pattern.split("/")
+    let actual = member.split("/")
+    if parts.len() != actual.len() { return false }
+    for i in 0..parts.len() {
+        if parts[i] != "*" && parts[i] != actual[i] { return false }
+    }
+    true
+}
+
+fn installed_version(packages: std.json.Cursor, member: str, name: str) -> Option<str> {
+    let dir = member.clone()
+    loop {
+        let key = if dir.is_empty() { "node_modules/$name" } else { "$dir/node_modules/$name" }
+        if (packages.get_field(key) ?? return .None) is .Some(entry) {
+            // A present but unresolved/link entry shadows hoisted packages too.
+            return entry.opt_str("version") ?? .None
+        }
+        if dir.is_empty() { return .None }
+        dir = composition_dir(dir)
+    }
+}
+
+fn member_versions(m: ManifestInput, lock: LockfileInput) -> Option<Vec<LockedDependency>> {
+    if normalize_ecosystem(m.ecosystem) != "npm" { return .None }
+    let path = std.path.normalize(lock.path)
+    if path != "package-lock.json" && !path.ends_with("/package-lock.json") { return .None }
+    let root = composition_dir(lock.path)
+    let dir = composition_dir(m.path)
+    let prefix = if root.is_empty() { "" } else { "$root/" }
+    if !dir.starts_with(prefix) || dir == root { return .None }
+    let relative = dir[prefix.len()..dir.len()].clone()
+    // Scan bounded input without hashing caller-controlled package or metadata keys.
+    let bytes = std.bytes.of_str(lock.content)
+    let document = std.json.Cursor.new(bytes)
+    document.skip_value() ?? return .None
+    if !document.at_end() { return .None }
+    let packages = std.json.Cursor.new(bytes).field("packages") ?? return .None
+    let entry = packages.field(relative) ?? return .None
+    let manifest_bytes = std.bytes.of_str(m.content)
+    let manifest = std.json.Cursor.new(manifest_bytes)
+    if (entry.opt_str("name") ?? return .None) is .Some(name) {
+        if (manifest.opt_str("name") ?? return .None) != .Some(name.clone()) { return .None }
+    } else {
+        // Name-less npm entries need a declared member path, not just ancestry.
+        let root_entry = packages.field("") ?? return .None
+        let patterns = root_entry.field("workspaces") ?? return .None
+        let declared = false
+        for pattern in patterns.decode<Vec<str>>() ?? return .None {
+            if workspace_path(pattern, relative) { declared = true }
+        }
+        if !declared { return .None }
+    }
+    let out: Vec<LockedDependency> = []
+    for (name, spec, section) in parse_manifest_deps(m.content) {
+        let recorded = entry.field(section) ?? continue
+        if (recorded.opt_str(name) ?? .None) != .Some(spec.clone()) { continue }
+        if installed_version(packages, relative, name) is .Some(version) {
+            if is_version(version) { out.push(LockedDependency { name: name.clone(), specifier: spec.clone(), section: section.clone(), version: version.clone() }) }
+        }
+    }
+    .Some(out)
+}
+
+fn composition_lock(m: ManifestInput, locks: Vec<LockfileInput>, mut warnings: Vec<str>) -> (Vec<LockedDependency>, Option<str>) fails { core.CoreError } {
+    let versions: Vec<LockedDependency> = []
+    let selected: Option<str> = .None
+    let unmatched = false
+    for lock in locks {
+        if normalize_ecosystem(lock.ecosystem) != normalize_ecosystem(m.ecosystem) { continue }
+        let same_dir = composition_dir(lock.path) == composition_dir(m.path)
+        let candidate: Option<Vec<LockedDependency>> = if same_dir {
+            let found = lockfile_versions(lock.path, lock.content)
+            let rows: Vec<LockedDependency> = []
+            for (name, specifier, section) in parse_manifest_deps(m.content) {
+                if found.lookup_str(name) is .Some(version) {
+                    rows.push(LockedDependency { name: name.clone(), specifier: specifier.clone(), section: section.clone(), version: version.clone() })
+                }
+            }
+            .Some(rows)
+        } else { member_versions(m, lock) }
+        let .Some(found) = candidate else { unmatched = true; continue }
+        if selected.is_some() { fail core.CoreError.Conflict { detail: "ambiguous lockfiles for ${m.path}; supply one applicable lock per manifest and ecosystem" } }
+        selected = .Some(lock.path.clone())
+        versions = found.clone()
+        if versions.is_empty() { warnings.push("No usable versions in ${lock.path} for ${m.path}; supply matching member dependency metadata and installed entries.") }
+    }
+    if selected.is_none() && unmatched {
+        warnings.push("No explicit lockfile mapping for ${m.path}; supply matching npm workspace member metadata or a same-directory lockfile.")
+    }
+    (versions, selected)
+}

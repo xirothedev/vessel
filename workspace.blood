@@ -9,6 +9,7 @@ Workspace {
         "packages/store/bench",
         "packages/ingest",
         "packages/resolver",
+        "packages/indexed",
         "packages/search",
         "packages/codemod",
     ]

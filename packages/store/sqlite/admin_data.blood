@@ -1,5 +1,11 @@
 namespace store
 
+pub fn sq_audit_change(mut db: bsqlite.Database, scope: core.TenantScope, actor: str, action: str, target: (str, str)) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let p = scope_params(scope)
+    for v in [actor.clone(), action.clone(), target.0.clone(), target.1.clone()] { p.push(vt(v)) }
+    let _ = sq_run(mut db, "INSERT INTO audit_events (tenant_id, visibility, scope_key, actor, action, target_kind, target_id, reason, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', NULL)", p)?
+}
+
 pub fn sq_get_settings(cfg: SqliteConfig, scope: core.TenantScope, key: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
@@ -24,6 +30,7 @@ pub fn sq_put_settings(cfg: SqliteConfig, scope: core.TenantScope, key: str, jso
         let id = cell_i64(found, 0, 0)
         let _ = sq_run(mut db, "UPDATE tenant_settings SET settings_json = ?2, updated_at = ?3, updated_by = ?4 WHERE id = ?1", [vi(id), vt(json), vu(at), vt(by)])?
     }
+    sq_audit_change(mut db, scope, by, "settings.update", ("tenant_settings", key.clone()))?
     sq_exec(mut db, "COMMIT")?
     true
 }
@@ -66,28 +73,60 @@ pub fn sq_get_source(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> Opt
 pub fn sq_create_source(cfg: SqliteConfig, scope: core.TenantScope, input: AdminSourceInput) -> SourceRow needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
     if input.library_id is .Some(lib) { sq_guard_ref(mut db, scope, "libraries", lib)? }
     let p = scope_params(scope)
-    for v in [voi(input.library_id), vt(input.kind), vt(input.raw_locator), vt(input.canonical_locator), vt(input.crawl_profile), vt(input.metadata_json), vt("admin_api")] { p.push(v.clone()) }
-    let id = sq_insert(mut db, "INSERT INTO sources (tenant_id, visibility, scope_key, library_id, kind, raw_locator, canonical_locator, crawl_profile, metadata_json, provenance) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)", p)?
+    for v in [voi(input.library_id), vt(input.kind), vt(input.raw_locator), vt(input.canonical_locator), vt(input.crawl_profile), vt(input.metadata_json), vt("admin_api"), vb(input.enabled)] { p.push(v.clone()) }
+    let id = sq_insert(mut db, "INSERT INTO sources (tenant_id, visibility, scope_key, library_id, kind, raw_locator, canonical_locator, crawl_profile, metadata_json, provenance, enabled) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
     let rs = sq_query(mut db, "SELECT ${sq_source_cols()} FROM sources WHERE id = ?1 LIMIT 1", [vi(id)])?
-    sq_source_at(rs, 0)
+    let row = sq_source_at(rs, 0)
+    sq_audit_change(mut db, scope, input.actor, "source.create", ("source", "$id"))?
+    sq_exec(mut db, "COMMIT")?
+    row
 }
 
 pub fn sq_update_source(cfg: SqliteConfig, scope: core.TenantScope, id: i64, input: AdminSourceUpdate) -> Option<SourceRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
-    let changed = sq_run(mut db, "UPDATE sources SET raw_locator = ?3, canonical_locator = ?4, crawl_profile = ?5, metadata_json = ?6 WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key()), vt(input.raw_locator), vt(input.canonical_locator), vt(input.crawl_profile), vt(input.metadata_json)])?
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let changed = sq_run(mut db, "UPDATE sources SET raw_locator = ?3, canonical_locator = ?4, crawl_profile = ?5, metadata_json = ?6, enabled = ?7 WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key()), vt(input.raw_locator), vt(input.canonical_locator), vt(input.crawl_profile), vt(input.metadata_json), vb(input.enabled)])?
     if changed <= 0 { return .None }
     let rs = sq_query(mut db, "SELECT ${sq_source_cols()} FROM sources WHERE id = ?1 AND scope_key = ?2 LIMIT 1", [vi(id), vt(scope.key())])?
-    if rs.len() == 0 { .None } else { .Some(sq_source_at(rs, 0)) }
+    if rs.len() == 0 { return .None }
+    let row = sq_source_at(rs, 0)
+    sq_audit_change(mut db, scope, input.actor, "source.update", ("source", "$id"))?
+    sq_exec(mut db, "COMMIT")?
+    .Some(row)
 }
 
-pub fn sq_set_source_enabled(cfg: SqliteConfig, scope: core.TenantScope, id: i64, enabled: bool) -> Option<SourceRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+pub fn sq_set_source_enabled(cfg: SqliteConfig, scope: core.TenantScope, id: i64, enabled: bool, actor: str) -> Option<SourceRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_write(cfg, scope)?
     defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
     let changed = sq_run(mut db, "UPDATE sources SET enabled = ?3 WHERE id = ?1 AND scope_key = ?2", [vi(id), vt(scope.key()), vb(enabled)])?
     if changed <= 0 { return .None }
     let rs = sq_query(mut db, "SELECT ${sq_source_cols()} FROM sources WHERE id = ?1 AND scope_key = ?2 LIMIT 1", [vi(id), vt(scope.key())])?
+    if rs.len() == 0 { return .None }
+    let row = sq_source_at(rs, 0)
+    sq_audit_change(mut db, scope, actor, if enabled { "source.enable" } else { "source.disable" }, ("source", "$id"))?
+    sq_exec(mut db, "COMMIT")?
+    .Some(row)
+}
+
+pub fn sq_source_by_locator(cfg: SqliteConfig, scope: core.TenantScope, kind: str, locator: str) -> Option<SourceRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let p: Vec<bsqlite.OwnedVal> = [vt(scope.key()), vt(kind), vt(locator)]
+    let sql = "SELECT ${sq_source_cols()} FROM sources WHERE scope_key IN (?1, 'public') AND kind = ?2 AND canonical_locator = ?3 ORDER BY scope_key = 'public', id LIMIT 1"
+    let rs = sq_query(mut db, sql, p)?
     if rs.len() == 0 { .None } else { .Some(sq_source_at(rs, 0)) }
+}
+
+pub fn sq_last_config_time(cfg: SqliteConfig, scope: core.TenantScope, id: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let p: Vec<bsqlite.OwnedVal> = [vt(scope.key()), vt(id)]
+    let sql = "SELECT created_at FROM audit_events WHERE scope_key = ?1 AND target_kind = 'credential' AND target_id = ?2 AND action = 'credential.config' ORDER BY id DESC LIMIT 1"
+    let rs = sq_query(mut db, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(cell_str(rs, 0, 0)) }
 }

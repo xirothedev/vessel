@@ -154,7 +154,7 @@ export const CORE_OPENAPI_PATHS: Record<
     put: {
       method: "put",
       auth: "session_or_bearer",
-      request: "CredentialConfig",
+      request: "CredentialConfigUpdate",
       response: "CredentialConfig",
     },
   },

@@ -91,24 +91,12 @@ priv fn sorted(items: Vec<str>) -> Vec<str> {
     c
 }
 
-priv fn opt(o: Option<str>) -> str {
-    match o {
-        .Some(v) => v.clone()
-        .None => "*"
-    }
-}
-
-/// Canonical text of a filter for cache keys: list order does not matter.
+/// JSON preserves boundaries between filter values, absent fields, and lists.
 pub fn filter_key(f: SearchFilter) -> str {
     let parts: Vec<str> = [
-        std.text.join(sorted(f.library_ids), ","),
-        opt(f.version),
-        opt(f.language),
-        opt(f.page_kind),
-        opt(f.source),
-        opt(f.ecosystem),
-        std.text.join(sorted(f.include_globs), ","),
-        std.text.join(sorted(f.exclude_globs), ","),
+        std.json.encode(sorted(f.library_ids)), std.json.encode(f.version), std.json.encode(f.language),
+        std.json.encode(f.page_kind), std.json.encode(f.source), std.json.encode(f.ecosystem),
+        std.json.encode(sorted(f.include_globs)), std.json.encode(sorted(f.exclude_globs)),
     ]
-    std.text.join(parts, ";")
+    std.json.encode(parts)
 }

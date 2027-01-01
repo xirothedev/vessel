@@ -44,6 +44,7 @@ export const authSchemas: Record<string, unknown> = {
   CredentialKind: { type: "string", enum: [...CREDENTIAL_KINDS] },
   CredentialMode: { type: "string", enum: [...CREDENTIAL_MODES] },
   CredentialToolConfig: credentialToolConfig,
+  ToolConfigInput: { ...credentialToolConfig, required: [] },
   CredentialSummary: credentialSummary,
   Credential: credentialSummary,
   CredentialList: obj(
@@ -59,7 +60,7 @@ export const authSchemas: Record<string, unknown> = {
       label: str({ minLength: 1 }),
       scopes: arr({ type: "string", enum: [...ALL_SCOPES] }),
       mode: ref("CredentialMode"),
-      toolConfig: ref("CredentialToolConfig"),
+      toolConfig: ref("ToolConfigInput"),
       expiresAt: nullable(str()),
     },
     ["kind", "label"],
@@ -72,6 +73,21 @@ export const authSchemas: Record<string, unknown> = {
     },
     ["credential", "secretOnce"],
   ),
+  CredentialConfigUpdate: obj(
+    {
+      mode: ref("CredentialMode"),
+      scopes: arr(str()),
+      toolConfig: ref("ToolConfigInput"),
+      csrf_token: str(),
+    },
+    [],
+    {
+      additionalProperties: false,
+      anyOf: ["mode", "scopes", "toolConfig"].map((field) => ({
+        required: [field],
+      })),
+    },
+  ),
   CredentialConfig: obj(
     {
       credentialId: str(),
@@ -82,7 +98,15 @@ export const authSchemas: Record<string, unknown> = {
       effectiveTools: arr(str()),
       updatedAt: str(),
     },
-    ["mode", "toolConfig"],
+    [
+      "credentialId",
+      "kind",
+      "mode",
+      "scopes",
+      "toolConfig",
+      "effectiveTools",
+      "updatedAt",
+    ],
   ),
   CredentialRevoked: obj(
     {
