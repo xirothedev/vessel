@@ -44,7 +44,7 @@ pub fn filtered_direct_tools(allowlist: Vec<str>, experimental: Vec<str>, all_ex
     let exp = experimental.clone()
     for d in direct_tool_defs() {
         let name = d.name.clone()
-        if core.tool_allowed(name.clone(), allow, exp, all_experimental) {
+        if core.tool_allowed(name, allow, exp, all_experimental) {
             out.push(name)
         }
     }
