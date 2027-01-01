@@ -1,17 +1,17 @@
 namespace store
 
 /// Highest migration this binary knows. Opening a database recorded at a higher version fails.
-pub const LATEST_MIGRATION: u64 = 7
+pub const LATEST_MIGRATION: u64 = 9
 
 /// Stable names of the numbered migrations, index `n - 1` for migration `n`.
 pub fn migration_names() -> Vec<str> {
-    ["core_canonical", "snapshots_documents_chunks", "jobs_queue_embeddings", "release_composition_plan_credentials_audit", "code_index", "fts_search", "ingestion_job_payload"]
+    ["core_canonical", "snapshots_documents_chunks", "jobs_queue_embeddings", "release_composition_plan_credentials_audit", "code_index", "fts_search", "ingestion_job_payload", "queue_control_state", "job_retry_linkage"]
 }
 
 /// Every logical table, in creation order. `schema_migrations` comes first (migration 0).
 pub fn all_tables() -> Vec<Table> {
     let out: Vec<Table> = [schema_migrations_table()]
-    for group in [core_tables(), content_tables(), job_tables(), plan_tables(), code_tables()] {
+    for group in [core_tables(), content_tables(), job_tables(), plan_tables(), code_tables(), control_tables()] {
         for tb in group { out.push(tb.clone()) }
     }
     out
@@ -44,11 +44,12 @@ test "registry covers every logical table exactly once" {
         "embedding_pending", "release_entries", "change_events", "compatibility_constraints",
         "composition_recipes", "composition_recipe_steps", "upgrade_plans", "plan_files", "analysis_runs",
         "credentials", "audit_events", "code_indexes", "code_files", "code_symbols", "code_references",
+        "queue_control_state",
     ]
     assert names == expected
     let seen: Set<str> = Set.new()
     for n in names { assert seen.insert(n.clone()) }
-    for n in 1..=LATEST_MIGRATION { assert migration_tables(n).len() > 0 || n == FTS_MIGRATION || n == 7 }
+    for n in 1..=LATEST_MIGRATION { assert migration_tables(n).len() > 0 || n == FTS_MIGRATION || n == 7 || n == 8 || n == 9 }
     assert migration_names().len() == LATEST_MIGRATION
 }
 

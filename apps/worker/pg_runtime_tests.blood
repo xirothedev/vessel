@@ -1,0 +1,146 @@
+namespace vessel_worker
+
+fn pg_job(key: str, kind: str, locator: str, ver: str, payload: str) -> store.JobInput {
+    store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: ver.clone(), payload_json: payload.clone(), retry_of: .None }
+}
+
+fn pg_eid(e: store.Enqueued) -> i64 {
+    match e { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id }
+}
+
+test "postgres worker drain/control parity runtime" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let .Some(f) = store.pg_fixture("wctl")? else { return }
+        defer store.pg_fixture_drop(f)
+        let ps = core.TenantScope.Public
+        provide { store.Store.Pg(move f.cfg.clone()) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+
+            // pause/resume/drain keeps queued
+            let idp = pg_eid(store.Store.enqueue_job(ps, pg_job("pg-pause", "docs_site", "https://example.com/p", "1.0.0", "# P\nkeep queued\n"))?)
+            let _ = drain_queue(ps, "op", "drain")?
+            let dr = drain_once_cfg(ps, "w1", 30, 100, "default")?
+            assert !dr.claimed && dr.state == "draining"
+            match store.Store.get_job(ps, idp)? { .Some(j) => { assert j.state == "queued" }, .None => { assert false } }
+            let _ = pause_queue(ps, "op", "pause")?
+            let dr2 = drain_once_cfg(ps, "w1", 30, 101, "default")?
+            assert !dr2.claimed && dr2.state == "paused"
+            let _ = resume_queue(ps, "op", "resume")?
+            let dr3 = drain_once_cfg(ps, "w1", 30, 102, "default")?
+            assert dr3.claimed && dr3.state == "succeeded"
+
+            // bulk cancel runtime counts/reason/audit
+            let qid = pg_eid(store.Store.enqueue_job(ps, pg_job("pg-bq", "docs_site", "https://example.com/bq", "1.0.0", "# Q\n"))?)
+            let rid = pg_eid(store.Store.enqueue_job(ps, pg_job("pg-br", "docs_site", "https://example.com/br", "1.0.0", "# R\n"))?)
+            let _ = store.Store.claim_job(ps, "w2", 30, 200)?
+            let no_reason = try { bulk_cancel_control(ps, [qid, rid], "op", "")? }
+            assert no_reason is .Err(_)
+            let bc = bulk_cancel_control(ps, [qid, rid], "op", "stop")?
+            assert bc.affected == 2
+            assert bc.message.contains("queued_cancelled=1")
+            assert bc.message.contains("running_requested=1")
+            let ev = store.Store.list_audit_events(ps, "ingestion_job", "${qid},${rid}")?
+            assert ev.len() >= 1
+            assert ev[0].action == "bulk_cancel"
+
+            // retry failed/partial only + retry_of persisted on new job row
+            let rid2 = pg_eid(store.Store.enqueue_job(ps, pg_job("pg-rtry", "docs_site", "https://example.com/rtry", "1.0.0", "# R\n"))?)
+            let bad = try { retry_job_control(ps, rid2, "op", "retry", 300)? }
+            assert bad is .Err(_)
+            let _ = store.Store.claim_job(ps, "w3", 30, 300)?
+            let _ = store.Store.finish_job(ps, rid2, "w3", .Some("boom"), false, 301)?
+            let rr = retry_job_control(ps, rid2, "op", "retry now", 302)?
+            assert rr.affected == 1
+            let new_id = parse_msg_i64(rr.message, "retry created job ")
+            assert new_id > 0
+            let got_retry = store.Store.get_job(ps, new_id)?
+            match got_retry {
+                .Some(j) => { assert j.state == "queued"; assert j.retry_of is .Some(ro) && ro == rid2 }
+                .None => { assert false }
+            }
+
+            // supersede/lease-expiry terminal superseded
+            let _ = run(ps, "drain-clean", ResourceBudget.self_host_default(), 10, 350)?
+            let sid = pg_eid(store.Store.enqueue_job(ps, pg_job("pg-sup", "docs_site", "https://example.com/sup", "1.0.0", "# S\n"))?)
+            let _ = store.Store.claim_job(ps, "w4", 30, 400)?
+            let st = store.Store.supersede_job(ps, sid, "newer")?
+            assert st == "running"
+            let hb = store.Store.heartbeat_job(ps, sid, "w4", 30, 410)?
+            assert hb == store.Heartbeat.Superseded
+            match store.Store.get_job(ps, sid)? { .Some(j) => { assert j.state == "superseded" }, .None => { assert false } }
+            let sid2 = pg_eid(store.Store.enqueue_job(ps, pg_job("pg-sup2", "docs_site", "https://example.com/sup2", "1.0.0", "# S2\n"))?)
+            let _ = store.Store.claim_job(ps, "w5", 30, 500)?
+            let _ = store.Store.supersede_job(ps, sid2, "newer")?
+            let _ = store.Store.claim_job(ps, "w6", 30, 700)?
+            match store.Store.get_job(ps, sid2)? { .Some(j) => { assert j.state == "superseded" }, .None => { assert false } }
+
+            // embedding due/defer
+            let eid = pg_eid(store.Store.enqueue_job(ps, pg_job("pg-emb", "docs_site", "https://example.com/emb", "1.0.0", "# Emb\n\nembedding token\n"))?)
+            let _ = eid
+            let _ = run(scope_public(), "w7", ResourceBudget.self_host_default(), 5, 800)?
+            let chunks = store.Store.search_chunks(store.SearchQuery.open(ps, "embedding token"))?
+            assert chunks.len() >= 1
+            let _ = store.Store.enqueue_embedding(ps, chunks[0].chunk_id, "rev-pg")?
+            let due0 = store.Store.pending_embeddings_due(ps, "rev-pg", 10, 900)?
+            assert due0.len() >= 1
+            let att = store.Store.defer_embedding(ps, due0[0].id, "err", 950)?
+            assert att >= 1
+            let due_early = store.Store.pending_embeddings_due(ps, "rev-pg", 10, 940)?
+            assert due_early.is_empty()
+            let due_late = store.Store.pending_embeddings_due(ps, "rev-pg", 10, 951)?
+            assert due_late.len() >= 1
+        }
+    }
+}
+
+fn scope_public() -> core.TenantScope { core.TenantScope.Public }
+
+
+test "postgres worker tenant isolation runtime with actual data" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let .Some(f) = store.pg_fixture("wiso")? else { return }
+        defer store.pg_fixture_drop(f)
+        let a = core.TenantScope.Tenant { id: "alpha" }
+        let b = core.TenantScope.Tenant { id: "beta" }
+        provide { store.Store.Pg(move f.cfg.clone()) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let _ = store.Store.put_tenant(core.TenantScope.Public, "alpha", "Alpha")?
+            let _ = store.Store.put_tenant(core.TenantScope.Public, "beta", "Beta")?
+
+            let aid = pg_eid(store.Store.enqueue_job(a, pg_job("a1", "docs_site", "https://a.example.com", "1.0.0", "# A\nalpha token\n"))?)
+            let bid = pg_eid(store.Store.enqueue_job(b, pg_job("b1", "docs_site", "https://b.example.com", "1.0.0", "# B\nbeta token\n"))?)
+            let _ = run(a, "wa", ResourceBudget.self_host_default(), 5, 100)?
+            let _ = run(b, "wb", ResourceBudget.self_host_default(), 5, 110)?
+
+            let ach = store.Store.search_chunks(store.SearchQuery.open(a, "alpha token"))?
+            let bch = store.Store.search_chunks(store.SearchQuery.open(b, "beta token"))?
+            assert ach.len() >= 1
+            assert bch.len() >= 1
+            let _ = store.Store.enqueue_embedding(a, ach[0].chunk_id, "rev-iso")?
+            let _ = store.Store.enqueue_embedding(b, bch[0].chunk_id, "rev-iso")?
+
+            let a_due = store.Store.pending_embeddings_due(a, "rev-iso", 10, 200)?
+            let b_due = store.Store.pending_embeddings_due(b, "rev-iso", 10, 200)?
+            assert a_due.len() >= 1
+            assert b_due.len() >= 1
+            assert a_due[0].chunk_id != b_due[0].chunk_id
+
+            let _ = pause_queue(a, "op", "pause a")?
+            assert store.Store.get_queue_control(a)? == "paused"
+            assert store.Store.get_queue_control(b)? == "running"
+            let _ = resume_queue(a, "op", "resume a")?
+
+            let _ = store.Store.record_audit_event(a, store.AuditInput { actor: "op", action: "probe", target_kind: "queue", target_id: a.key(), reason: "r", metadata_json: "{}" })?
+            let eva = store.Store.list_audit_events(a, "queue", a.key())?
+            let evb = store.Store.list_audit_events(b, "queue", a.key())?
+            assert eva.len() >= 1
+            assert evb.is_empty()
+
+            // no cross-tenant job visibility/control
+            let got = store.Store.get_job(a, bid)?
+            assert got.is_none()
+            let got2 = store.Store.get_job(b, aid)?
+            assert got2.is_none()
+        }
+    }
+}

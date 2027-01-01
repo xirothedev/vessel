@@ -85,6 +85,13 @@ pub service Store {
     fn job_attempts(scope: core.TenantScope, id: i64) -> Vec<JobAttempt> fails { StoreError };
     fn record_audit_event(scope: core.TenantScope, input: AuditInput) -> i64 fails { StoreError };
     fn list_audit_events(scope: core.TenantScope, target_kind: str, target_id: str) -> Vec<AuditEventRow> fails { StoreError };
+    /// Queue control state (running/paused/draining) persisted per scope.
+    fn get_queue_control(scope: core.TenantScope) -> str fails { StoreError };
+    fn set_queue_control(scope: core.TenantScope, state: str, actor: str, reason: str) -> str fails { StoreError };
+    /// Mark a pending embedding as failed and schedule next retry (epoch seconds). Returns attempts.
+    fn defer_embedding(scope: core.TenantScope, pending_id: i64, error: str, next_retry_at: u64) -> u64 fails { StoreError };
+    /// Pending embeddings due for retry at or before now.
+    fn pending_embeddings_due(scope: core.TenantScope, model_revision: str, limit: u64, now: u64) -> Vec<PendingEmbedding> fails { StoreError };
 
     /// Store a credential's prefix and secret hash. The secret itself is never stored.
     fn put_credential(scope: core.TenantScope, input: CredentialInput) -> i64 fails { StoreError };

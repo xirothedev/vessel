@@ -1,0 +1,70 @@
+name: Setup Blood
+description: Install pinned Blood CLI (with SHA-256 verification) and fetch workspace packages.
+inputs:
+  version:
+    description: Blood version
+    required: false
+    default: "0.0.23"
+runs:
+  using: composite
+  steps:
+    - name: Cache Blood CLI
+      id: cache-blood
+      uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: ~/.local/blood
+        key: blood-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}
+
+    - name: Install Blood CLI
+      if: steps.cache-blood.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BLOOD_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        platform="$(uname -sm)"
+        case "$platform" in
+          "Linux x86_64") host=linux-x86_64 ;;
+          *) echo "unsupported platform: $platform" >&2; exit 1 ;;
+        esac
+        dir="$HOME/.local/blood"
+        rm -rf "$dir"
+        mkdir -p "$HOME/.local"
+        tmp="$(mktemp -d "$HOME/.local/blood.XXXXXX")"
+        cleanup() { rm -rf "$tmp"; }
+        trap cleanup EXIT
+        archive="blood-${BLOOD_VERSION}-${host}.tar.gz"
+        base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+        curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+        curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+        (
+          cd "${tmp}"
+          grep "  ${archive}\$" SHA256SUMS.txt > archive.sha256
+          sha256sum -c archive.sha256
+        )
+        mkdir "${tmp}/install"
+        tar -xzf "${tmp}/${archive}" -C "${tmp}/install"
+        if [ ! -x "${tmp}/install/blood" ] || [ ! -s "${tmp}/install/std-store/sysroot.k2" ]; then
+          echo "expected blood and std-store at archive root" >&2
+          exit 1
+        fi
+        mv "${tmp}/install" "${dir}"
+        trap - EXIT
+        cleanup
+
+    - name: Add Blood to PATH
+      shell: bash
+      run: echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+    - name: Verify Blood CLI
+      shell: bash
+      env:
+        BLOOD_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        blood --version
+        blood --version | grep -F "${BLOOD_VERSION}"
+
+    - name: Fetch Blood packages
+      shell: bash
+      run: blood pkg fetch

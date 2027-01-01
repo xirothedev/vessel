@@ -15,47 +15,116 @@ pub fn QueueControl.label(q: QueueControl) -> str {
     }
 }
 
-pub struct AuditEvent {
-    pub actor: str
-    pub action: str
-    pub target: str
-    pub reason: str
-    pub affected: u64
-}
-
-
-
-pub fn pause_allowed(current: QueueControl) -> bool {
-    current == QueueControl.Running
-}
-
-pub fn resume_allowed(current: QueueControl) -> bool {
-    current == QueueControl.Paused || current == QueueControl.Draining
-}
-
 pub struct ControlResult {
     pub affected: u64
     pub state: str
     pub reason_required: bool
+    pub message: str
 }
 
-priv fn control_result(affected: u64, state: str) -> ControlResult {
-    ControlResult { affected, state: state.clone(), reason_required: true }
+pub fn pause_allowed(current: QueueControl) -> bool { current == QueueControl.Running }
+pub fn resume_allowed(current: QueueControl) -> bool { current == QueueControl.Paused || current == QueueControl.Draining }
+
+priv fn require_reason(reason: str) -> str fails { store.StoreError } {
+    if reason.trim().is_empty() { fail store.StoreError.Conflict { detail: "reason is required" } }
+    reason.clone()
 }
 
-test "queue control labels" {
+priv fn result(affected: u64, state: str, msg: str) -> ControlResult {
+    ControlResult { affected, state: state.clone(), reason_required: true, message: msg.clone() }
+}
+
+pub fn pause_queue(scope: core.TenantScope, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
+    let r = require_reason(reason)?
+    let _ = actor
+    let _ = store.Store.set_queue_control(scope, "paused", "operator", r)?
+    let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: "operator", action: "pause", target_kind: "queue", target_id: scope.key(), reason: r, metadata_json: "{}" })?
+    result(0, "paused", "queue paused")
+}
+
+pub fn resume_queue(scope: core.TenantScope, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
+    let r = require_reason(reason)?
+    let _ = actor
+    let _ = store.Store.set_queue_control(scope, "running", "operator", r)?
+    let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: "operator", action: "resume", target_kind: "queue", target_id: scope.key(), reason: r, metadata_json: "{}" })?
+    result(0, "running", "queue resumed")
+}
+
+pub fn drain_queue(scope: core.TenantScope, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
+    let r = require_reason(reason)?
+    let _ = actor
+    let _ = store.Store.set_queue_control(scope, "draining", "operator", r)?
+    let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: "operator", action: "drain", target_kind: "queue", target_id: scope.key(), reason: r, metadata_json: "{}" })?
+    result(0, "draining", "queue draining; queued jobs preserved")
+}
+
+pub fn cancel_job_control(scope: core.TenantScope, id: i64, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
+    let r = require_reason(reason)?
+    let st = store.Store.cancel_job(scope, id, r)?
+    let meta = "{\"state\":\"${st}\"}"
+    let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: actor.clone(), action: "cancel", target_kind: "ingestion_job", target_id: "${id}", reason: r, metadata_json: meta })?
+    result(1, st, "cancel requested")
+}
+
+pub fn supersede_job_control(scope: core.TenantScope, id: i64, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
+    let r = require_reason(reason)?
+    let st = store.Store.supersede_job(scope, id, r)?
+    let meta = "{\"state\":\"${st}\"}"
+    let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: actor.clone(), action: "supersede", target_kind: "ingestion_job", target_id: "${id}", reason: r, metadata_json: meta })?
+    result(1, st, "supersede requested")
+}
+
+pub fn bulk_cancel_control(scope: core.TenantScope, ids: Vec<i64>, actor: str, reason: str) -> ControlResult needs { store.Store } fails { store.StoreError } {
+    let r = require_reason(reason)?
+    let id_list = std.text.join(["${id}" for id in ids.clone()], ",")
+    let br = store.Store.bulk_cancel_jobs(scope, ids, r, actor)?
+    let meta = "{\"affected\":${br.affected},\"queued_cancelled\":${br.queued_cancelled},\"running_requested\":${br.running_requested},\"ids\":[${id_list}]}"
+    let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: actor.clone(), action: "bulk_cancel", target_kind: "ingestion_job", target_id: id_list, reason: r, metadata_json: meta })?
+    let msg = "affected=${br.affected} queued_cancelled=${br.queued_cancelled} running_requested=${br.running_requested}"
+    result(br.affected, "bulk_cancelled", msg)
+}
+
+pub fn retry_job_control(scope: core.TenantScope, id: i64, actor: str, reason: str, now: u64) -> ControlResult needs { store.Store } fails { store.StoreError } {
+    let r = require_reason(reason)?
+    let job = store.Store.get_job(scope, id)?
+    match job {
+        .None => { fail store.StoreError.NotFound { what: "ingestion_job ${id}" } }
+        .Some(j) => {
+            if j.state != "failed" && j.state != "partial" {
+                fail store.StoreError.Conflict { detail: "retry is allowed only for failed or partial jobs (state: ${j.state})" }
+            }
+            let input = store.JobInput { coalescing_key: "retry:${id}:${now}", kind: j.kind.clone(), priority: j.priority, attempt_budget: j.attempt_budget, library_id: .None, requested_by: actor.clone(), source_kind: j.source_kind.clone(), source_locator: j.source_locator.clone(), profile: j.profile.clone(), version: j.version.clone(), payload_json: j.payload_json.clone(), retry_of: .Some(id) }
+            let enq = store.Store.enqueue_job(scope, input)?
+            let new_id = match enq { store.Enqueued.Created { id: nid } => nid, store.Enqueued.Coalesced { id: nid } => nid }
+            let meta = "{\"retry_of\":${id},\"new_job_id\":${new_id}}"
+            let _ = store.Store.record_audit_event(scope, store.AuditInput { actor: actor.clone(), action: "retry", target_kind: "ingestion_job", target_id: "${id}", reason: r, metadata_json: meta })?
+            result(1, "queued", "retry created job ${new_id} from ${id}")
+        }
+    }
+}
+
+pub fn override_hard_cap(current: ResourceBudget, cpu: u64, mem: u64, io: u64, conn: u64, queue: u64, reason: str) -> ResourceBudget fails { store.StoreError } {
+    let _ = require_reason(reason)?
+    ResourceBudget { cpu_quota: if cpu > 0 { cpu } else { current.cpu_quota }, memory_bytes: if mem > 0 { mem } else { current.memory_bytes }, io_concurrency: if io > 0 { io } else { current.io_concurrency }, db_connections: if conn > 0 { conn } else { current.db_connections }, queue_capacity: if queue > 0 { queue } else { current.queue_capacity } }
+}
+
+pub fn deep_profile_override(requested: str, confirmed: bool, reason: str) -> str fails { store.StoreError } {
+    let _ = require_reason(reason)?
+    if requested == "deep" && !confirmed { fail store.StoreError.Conflict { detail: "deep profile requires confirmation" } }
+    requested.clone()
+}
+
+test "control labels and reason requirement" {
     assert QueueControl.Paused.label() == "paused"
-    assert pause_allowed(QueueControl.Running)
-    assert !pause_allowed(QueueControl.Paused)
-    assert resume_allowed(QueueControl.Paused)
+    let r = try { require_reason("")? }
+    assert r is .Err(_)
+    let ok = try { require_reason("  because  ")? }
+    assert ok.is_ok()
 }
 
-test "audit event fields and retry semantics" {
-    let e = AuditEvent { actor: "op", action: "cancel", target: "job:1", reason: "test", affected: 1 }
-    assert e.actor == "op"
-    assert e.reason == "test"
-    assert e.affected == 1
-    let r = control_result(2, "cancelled")
-    assert r.affected == 2
-    assert r.reason_required
+test "deep profile override requires confirmation" {
+    let no = try { deep_profile_override("deep", false, "need")? }
+    assert no is .Err(_)
+    let yes = try { deep_profile_override("deep", true, "need")? }
+    assert yes.is_ok()
 }

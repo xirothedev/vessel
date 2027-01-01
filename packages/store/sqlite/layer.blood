@@ -120,6 +120,11 @@ pub layer Store.Sqlite(move cfg: SqliteConfig): Store needs { std.sys.Fs, std.sy
     fn record_audit_event(scope: core.TenantScope, input: AuditInput) -> i64 fails { StoreError } { sq_record_audit_event(cfg, scope, input)? }
     fn list_audit_events(scope: core.TenantScope, target_kind: str, target_id: str) -> Vec<AuditEventRow> fails { StoreError } { sq_list_audit_events(cfg, scope, target_kind, target_id)? }
 
+    fn get_queue_control(scope: core.TenantScope) -> str fails { StoreError } { sq_get_queue_control(cfg, scope)? }
+    fn set_queue_control(scope: core.TenantScope, state: str, actor: str, reason: str) -> str fails { StoreError } { sq_set_queue_control(cfg, scope, state, actor, reason)? }
+    fn defer_embedding(scope: core.TenantScope, pending_id: i64, error: str, next_retry_at: u64) -> u64 fails { StoreError } { sq_defer_embedding(cfg, scope, pending_id, error, next_retry_at)? }
+    fn pending_embeddings_due(scope: core.TenantScope, model_revision: str, limit: u64, now: u64) -> Vec<PendingEmbedding> fails { StoreError } { sq_pending_embeddings_due(cfg, scope, model_revision, limit, now)? }
+
     fn put_credential(scope: core.TenantScope, input: CredentialInput) -> i64 fails { StoreError } { sq_put_credential(cfg, scope, input)? }
 
     fn count_rows(table: str) -> u64 fails { StoreError } { sq_count_rows(cfg, table)? }

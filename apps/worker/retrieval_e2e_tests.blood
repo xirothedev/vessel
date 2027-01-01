@@ -1,0 +1,68 @@
+namespace vessel_worker
+
+fn job3(key: str, kind: str, locator: str, version: str, payload: str) -> store.JobInput {
+    store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: payload.clone(), retry_of: .None }
+}
+
+pub fn real_bm25_ids_pub(scope: core.TenantScope, query: str) -> Vec<str> needs { store.Store } fails { store.StoreError } {
+    let q = store.SearchQuery.open(scope, query)
+    let rows = store.Store.search_chunks(q)?
+    let ids: Vec<str> = []
+    for c in rows { ids.push(pair_key(c.snapshot_id, c.chunk_id)) }
+    ids
+}
+
+test "real tick path: failure defer backoff breaker half-open recovery and fusion" {
+    provide { std.sys.Host, store.FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-retrieval-e2e")?
+        defer dir.close()?
+        let cfg = store.SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { store.Store.Sqlite(move cfg) } {
+            let _ = store.Store.migrate(store.Store.migrations())?
+            let scope = core.TenantScope.Public
+            let _ = store.Store.enqueue_job(scope, job3("rt1", "docs_site", "https://example.com/rt", "1.0.0", "# Retrieval\n\nretrievaltoken alpha appears here\n"))?
+            let n = run(scope, "worker-ingest", ResourceBudget.self_host_default(), 5, 1000)?
+            assert n == 1
+
+            let q = store.SearchQuery.open(scope, "retrievaltoken")
+            let bm25 = store.Store.search_chunks(q)?
+            assert bm25.len() >= 1
+            let chunk_id = bm25[0].chunk_id
+            let snap = bm25[0].snapshot_id
+            let vec: Vec<f64> = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            let _ = store.Store.put_embedding(scope, store.EmbeddingInput { chunk_id, provider: "fake", model: "fake", revision: "rev1", vector: vec.clone() })?
+
+            // Healthy fusion through real run_with_config tick path consumes BM25 + vector candidates.
+            let healthy_cfg = WorkerConfig { model_revision: "rev1", current_revision: "rev1", max_ticks: 1, retrieval_query: "retrievaltoken", query_vector: vec.clone(), ..WorkerConfig.default() }
+            let healthy = run_with_config_result(scope, "w1", ResourceBudget.self_host_default(), healthy_cfg, 1100)?
+            assert healthy.fused_ids.len() >= 1
+            assert search.contains_str(healthy.fused_ids, pair_key(snap, chunk_id))
+
+            // Stale revision fallback through real daemon_loop tick path.
+            let stale_cfg = WorkerConfig { model_revision: "rev1", current_revision: "rev-other", max_ticks: 1, retrieval_query: "retrievaltoken", query_vector: vec.clone(), ..WorkerConfig.default() }
+            let stale = daemon_loop_result(scope, "w1", ResourceBudget.self_host_default(), stale_cfg, 1200, 1)?
+            let stale_bm25 = real_bm25_ids_pub(scope, "retrievaltoken")?
+            assert stale.fused_ids == stale_bm25
+
+            // Simulated provider failure flows through real run_with_config tick path.
+            let _ = store.Store.enqueue_embedding(scope, chunk_id, "rev-fail")?
+            let fail_cfg = WorkerConfig { model_revision: "rev-fail", current_revision: "rev-fail", max_ticks: 1, simulate_embedding_failure: true, retrieval_query: "retrievaltoken", query_vector: vec.clone(), breaker_threshold: 1, breaker_cooldown: 60, ..WorkerConfig.default() }
+            let r1 = run_with_config_result(scope, "w1", ResourceBudget.self_host_default(), fail_cfg, 2000)?
+            assert r1.embed.failed >= 1
+            let due_after = store.Store.pending_embeddings_due(scope, "rev-fail", 10, 2005)?
+            assert due_after.len() >= 1
+            assert ingest.CircuitBreaker.state_at(r1.embed.breaker, 2001) == ingest.CircuitState.Open
+            let open_bm25 = real_bm25_ids_pub(scope, "retrievaltoken")?
+            assert r1.fused_ids == open_bm25
+
+            // Explicit half-open transition: open -> half-open probe -> closed recovery (real tick path).
+            let open = r1.embed.breaker
+            assert ingest.CircuitBreaker.state_at(open, 2002) == ingest.CircuitState.Open
+            assert ingest.CircuitBreaker.state_at(open, 2062) == ingest.CircuitState.HalfOpen
+            let probe = worker_tick(scope, "w1", 30, 2062, "rev-fail", "rev-fail", open, false, "retrievaltoken", vec)?
+            assert probe.embed.processed >= 1
+            assert ingest.CircuitBreaker.state_at(probe.embed.breaker, 2062) == ingest.CircuitState.Closed
+            assert search.contains_str(probe.fused_ids, pair_key(snap, chunk_id))
+        }
+    }
+}
