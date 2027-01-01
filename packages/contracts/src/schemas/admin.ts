@@ -9,6 +9,7 @@ import {
   str,
 } from "./helpers";
 
+const reason = str({ minLength: 1, maxLength: 512, pattern: "\\S" });
 const source = obj(
   {
     id: str(),
@@ -56,6 +57,7 @@ export const adminSchemas: Record<string, unknown> = {
       enabled: boolean(),
     },
     [],
+    { minProperties: 1, additionalProperties: false },
   ),
   SourceTest: obj(
     {
@@ -71,6 +73,7 @@ export const adminSchemas: Record<string, unknown> = {
     },
     ["ok"],
   ),
+  ControlReason: obj({ reason }, ["reason"]),
   QueueControl: obj(
     {
       state: { type: "string", enum: ["running", "paused", "draining"] },
@@ -84,23 +87,33 @@ export const adminSchemas: Record<string, unknown> = {
     {
       ids: arr(str()),
       all: boolean(),
-      reason: str(),
+      reason,
     },
-    [],
+    ["reason"],
+    {
+      oneOf: [
+        { required: ["ids"] },
+        { required: ["all"], properties: { all: { const: true } } },
+      ],
+    },
   ),
   BulkCancelResult: obj(
     {
+      affected: integer({ minimum: 0 }),
+      queuedCancelled: integer({ minimum: 0 }),
+      runningRequested: integer({ minimum: 0 }),
       cancelled: integer({ minimum: 0 }),
       jobIds: arr(str()),
       requestId: str(),
     },
-    ["cancelled"],
+    ["cancelled", "affected", "queuedCancelled", "runningRequested"],
   ),
   JobRetry: obj(
     {
       id: str({ minLength: 1 }),
+      reason,
     },
-    ["id"],
+    ["id", "reason"],
   ),
   Diagnostics: obj(
     {

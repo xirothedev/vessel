@@ -1,0 +1,44 @@
+namespace vessel_api
+
+fn ambiguous_answer(rid: str, candidates: Vec<str>) -> http.Response {
+    json_ok(200u16, "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ambiguous\",\"requestId\":${jq(rid)},\"candidates\":${std.json.encode(candidates)},\"citations\":[],\"warnings\":[{\"code\":\"ambiguous_library\",\"message\":\"Choose a canonical library ID.\"}],\"nextSteps\":[{\"kind\":\"api\",\"label\":\"Search by canonical ID\",\"value\":\"/api/search\"}]}")
+}
+
+fn catalog_error(err: core.CoreError, rid: str) -> http.Response {
+    if err is .InvalidId { .. } { return err_code("invalid_library_id", "use a canonical ID or an indexed alias", rid) }
+    if err is .InvalidRange { return err_code("invalid_request", "invalid version", rid) }
+    err_code(err.code(), err.message(), rid)
+}
+
+fn version_error(sel: indexed.Selection, rid: str) -> http.Response {
+    let details = "{\"libraryId\":${jq(sel.library.canonical_id)},\"requestedVersion\":${jq_opt(sel.requested)},\"servedVersion\":null,\"versionMatch\":\"none\",\"availableVersions\":${std.json.encode(sel.available)}}"
+    json_ok(404u16, "{\"requestId\":${jq(rid)},\"error\":{\"code\":\"version_not_found\",\"message\":\"Requested version not found.\",\"actionable\":\"Choose an available version or index the source.\",\"details\":$details}}")
+}
+
+fn catalog_metadata(sel: indexed.Selection, shortened: bool) -> str {
+    let warnings: Vec<str> = []
+    let steps = "[]"
+    let extra = ""
+    let status = "ok"
+    if sel.snapshot.is_none() {
+        status = if sel.missing { "not_found" } else { "preparing" }
+        if sel.missing {
+            warnings.push("{\"code\":\"version_not_found\",\"message\":\"Choose an available version.\"}")
+        } else {
+            warnings.push("{\"code\":\"source_not_indexed\",\"message\":\"No active documentation snapshot.\"}")
+            extra = ",\"retryAfterSeconds\":5"
+        }
+    } else if sel.partial {
+        status = "partial"
+        warnings.push("{\"code\":\"partial_snapshot\",\"message\":${jq(sel.reason.clone() ?? "Incomplete documentation snapshot.")}}")
+    }
+    if status != "ok" { steps = "[{\"kind\":\"api\",\"label\":\"Check indexing jobs or request ingestion\",\"value\":\"/api/jobs\"}]" }
+    if shortened { warnings.push("{\"code\":\"snippet_truncated\",\"message\":\"Some snippets are limited to 1200 bytes.\"}") }
+    if sel.suffix is .Some(v) {
+        if core.normalize_version(v) != core.normalize_version(sel.requested.clone() ?? "") {
+            warnings.push("{\"code\":\"version_override\",\"message\":\"Explicit version overrides the suffix.\"}")
+        }
+    }
+    let kind = if sel.served.is_none() { "none" } else if sel.requested.is_some() { "exact" } else { "latest" }
+    "\"status\":${jq(status)},\"aliases\":${std.json.encode(sel.aliases)},\"availableVersions\":${std.json.encode(sel.available)},\"suffixVersion\":${jq_opt(sel.suffix)},\"requestedVersion\":${jq_opt(sel.requested)},\"servedVersion\":${jq_opt(sel.served)},\"versionMatch\":${jq(kind)},\"warnings\":[${std.text.join(warnings, ",")}],\"nextSteps\":$steps$extra"
+}

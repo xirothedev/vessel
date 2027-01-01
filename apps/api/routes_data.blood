@@ -65,50 +65,47 @@ fn library_param(req: http.Request) -> Option<str> needs { CryptoSeam } {
     .Some("/$first/$second")
 }
 
-pub fn handle_library(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+pub fn handle_library(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
     let auth_opt = resolve_rest_auth(req, cfg)
     let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
     if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
     let canonical = library_param(req) ?? return err_code("invalid_id", "canonical library id required", rid)
-    if canonical.trim().len() == 0u64 { return err_code("invalid_id", "canonical library id required", rid) }
-    if (try core.parse_canonical_id(canonical)).is_err() { return err_code("invalid_id", "invalid canonical id", rid) }
-    let lib_opt: Option<store.LibraryRow> = store.Store.find_library(auth.scope, canonical) ?? return err_code("internal", "store unavailable", rid)
-    let lib = match lib_opt {
-        .Some(v) => v,
-        .None => return err_code("not_found", "library not found", rid),
-    }
-    let versions = store.Store.list_library_versions(auth.scope, lib.id) ?? return err_code("internal", "store unavailable", rid)
     let pairs = query_pairs(req)
     let requested = query_get(pairs, "version")
-    let chosen: Option<store.VersionRow> = Option.None
-    match requested.clone() {
-        .Some(v) => {
-            let found: Option<store.VersionRow> = store.Store.find_library_version(auth.scope, lib.id, v) ?? return err_code("internal", "store unavailable", rid)
-            match found {
-                .Some(x) => { chosen = Option.Some(x) },
-                .None => return err_code("version_not_found", "requested version not found", rid),
-            }
-        },
-        .None => {
-            if versions.len() > 0u64 { chosen = Option.Some(versions[0].clone()) }
-        },
-    }
-    let version_name = match chosen.clone() { .Some(v) => v.normalized_version.clone(), .None => "" }
-    let version_opt: Option<str> = if version_name.is_empty() { Option.None } else { Option.Some(version_name.clone()) }
-    let version_match = if requested.is_some() { "exact" } else { "latest" }
-    let snap_id: Option<i64> = Option.None
-    if chosen is .Some(v) {
-        snap_id = store.Store.active_snapshot(auth.scope, lib.id, v.id) ?? Option.None
-    }
+    let result = try { indexed.catalog(auth.scope, canonical, requested)? } catch { err => return catalog_error(err, rid) }
+    let sel = match result { .Found(s) => s, .Ambiguous(ids) => return ambiguous_answer(rid, ids) }
+    if sel.missing { return version_error(sel, rid) }
+    let lib = sel.library.clone()
+    requested = sel.requested.clone()
+    let language = query_get(pairs, "language") ?? ""
+    if (query_get(pairs, "include") ?? "docs") != "docs" { return err_code("invalid_request", "catalog include must be docs", rid) }
+    let limit = parse_u64_text(query_get(pairs, "limit") ?? "20") ?? 0u64
+    if limit < 1 || limit > 200 { return err_code("invalid_request", "limit must be 1..200", rid) }
+    let version_opt = sel.served.clone()
+    let snap_id = sel.snapshot
+    let version_name = version_opt.clone() ?? ""
+    let version_match = if snap_id.is_none() { "none" } else if requested.is_some() { "exact" } else { "latest" }
+    let cursor = query_get(pairs, "cursor")
+    let key = ApiState.cursor_key()
+    if key.is_empty() { return err_code("internal", "paging unavailable", rid) }
+    let page = search.Cursor { scope: auth.scope.key(), offset: 0, query_fp: "docs:${lib.id}:${snap_id ?? 0i64}:$version_match:$language" }
+    if cursor is .Some(token) { page.offset = (search.decode_cursor(token, key, page) ?? return err_code("invalid_cursor", "invalid document cursor", rid)).offset }
+    let next: Option<str> = .None
+    let shortened = false
     let snippets_json = "["
     let citations_json = "["
     let first_docs = true
     let first_cites = true
-    let warnings_json = if snap_id.is_some() { "[]" } else { "[{\"code\":\"source_not_indexed\",\"message\":\"No active documentation snapshot is indexed for this library version.\"}]" }
     if snap_id is .Some(sid) {
-        let docs = store.Store.snapshot_documents(auth.scope, sid) ?? []
+        let docs = store.Store.ranked_documents(auth.scope, sid, page.offset, limit + 1, language) ?? return err_code("internal", "documents unavailable", rid)
         for i in 0..docs.len() {
+            if i == limit {
+                page.offset += limit
+                next = .Some(search.encode_cursor(page, key))
+                break
+            }
             let d = docs[i].clone()
+            if d.content.len() > 1200 { shortened = true }
             let cid = "doc:${d.id}"
             if !first_cites { citations_json.push(",") } else { first_cites = false }
             citations_json.push(citation_doc_json(d, lib.canonical_id, version_name, sid))
@@ -118,10 +115,10 @@ pub fn handle_library(cfg: ApiConfig, req: http.Request, rid: str) -> http.Respo
     }
     snippets_json.push("]")
     citations_json.push("]")
-    let status = if snap_id.is_some() { "ok" } else { "preparing" }
+    let paging = "{\"cursor\":${jq_opt(cursor)},\"nextCursor\":${jq_opt(next)},\"limit\":$limit,\"truncated\":${jbool(shortened || next.is_some())}}"
     let docs_section = "{\"libraryId\":${jq(lib.canonical_id)},\"requestedVersion\":${jq_opt(requested)},\"servedVersion\":${jq_opt(version_opt)},\"versionMatch\":${jq(version_match)},\"snippets\":$snippets_json}"
     let version_field = jq_opt(version_opt)
-    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":${jq(status)},\"requestId\":${jq(rid)},\"libraryId\":${jq(lib.canonical_id)},\"version\":$version_field,\"docs\":$docs_section,\"citations\":$citations_json,\"warnings\":$warnings_json,\"nextSteps\":[]}"
+    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",${catalog_metadata(sel, shortened)},\"requestId\":${jq(rid)},\"libraryId\":${jq(lib.canonical_id)},\"version\":$version_field,\"paging\":$paging,\"docs\":$docs_section,\"citations\":$citations_json}"
     json_ok(200u16, body)
 }
 
@@ -130,21 +127,23 @@ pub fn handle_dependents(cfg: ApiConfig, req: http.Request, rid: str) -> http.Re
     let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
     if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
     let canonical = library_param(req) ?? return err_code("invalid_id", "canonical library id required", rid)
-    if canonical.trim().len() == 0u64 { return err_code("invalid_id", "canonical library id required", rid) }
-    if (try core.parse_canonical_id(canonical)).is_err() { return err_code("invalid_id", "invalid canonical id", rid) }
-    let lib_opt: Option<store.LibraryRow> = store.Store.find_library(auth.scope, canonical) ?? return err_code("internal", "store unavailable", rid)
-    match lib_opt {
-        .Some(_) => (),
-        .None => return err_code("not_found", "library not found", rid),
-    }
     let pairs = query_pairs(req)
-    let version = query_get(pairs, "version")
+    let requested = query_get(pairs, "version")
+    let result = try { indexed.catalog(auth.scope, canonical, requested)? } catch { err => return catalog_error(err, rid) }
+    let sel = match result { .Found(s) => s, .Ambiguous(ids) => return ambiguous_answer(rid, ids) }
+    if sel.missing { return version_error(sel, rid) }
+    let version: Option<str> = if sel.requested.is_some() { sel.served.clone() } else { Option.None }
+    canonical = sel.library.canonical_id.clone()
     let cursor = query_get(pairs, "cursor")
     let limit_raw = query_get(pairs, "limit")
-    let limit = match limit_raw { .Some(v) => parse_u64_text(v.trim()) ?? 50u64, .None => 50u64 }
-    let limit = if limit == 0u64 || limit > 200u64 { 50u64 } else { limit }
+    let limit = parse_u64_text(limit_raw ?? "50") ?? 0u64
+    if limit < 1 || limit > 200 { return err_code("invalid_request", "limit must be 1..200", rid) }
     let query = store.DependentQuery { scope: auth.scope.clone(), target: canonical.clone(), target_version: version.clone(), kinds: [], cursor: cursor.clone(), limit }
-    let page: store.DependentPage = store.Store.dependents(query) ?? return err_code("invalid_cursor", "invalid dependents cursor or store unavailable", rid)
+    let page: store.DependentPage = if sel.snapshot.is_none() { store.DependentPage { rows: [], next_cursor: .None } } else { try { store.Store.dependents(query)? } catch {
+        store.StoreError.Conflict { detail } => if detail == "invalid cursor" { return err_code("invalid_cursor", "invalid dependents cursor", rid) } else { return err_code("internal", "dependents unavailable", rid) },
+        err => return err_code("internal", "dependents unavailable (${err.code()})", rid),
+    }
+    }
     let deps = "["
     let cites = "["
     let first_cite = true
@@ -152,7 +151,7 @@ pub fn handle_dependents(cfg: ApiConfig, req: http.Request, rid: str) -> http.Re
         let row = page.rows[i].clone()
         if i > 0u64 { deps.push(",") }
         let cite = row.citation.clone().unwrap_or("")
-        deps.push("{\"libraryId\":${jq(row.dependent_canonical_id)},\"version\":${jq_opt(row.resolved_version)},\"relationKind\":${jq(row.relation_kind)},\"specifier\":${jq(row.specifier)},\"citation\":${jq(cite)}}")
+        deps.push("{\"libraryId\":${jq(row.dependent_canonical_id)},\"version\":${jq_opt(row.dependent_version)},\"resolvedVersion\":${jq_opt(row.resolved_version)},\"relationKind\":${jq(row.relation_kind)},\"specifier\":${jq(row.specifier)},\"citation\":${jq(cite)}}")
         if !cite.is_empty() {
             if !first_cite { cites.push(",") } else { first_cite = false }
             cites.push("{\"id\":\"rel:${row.relation_id}\",\"libraryId\":${jq(row.dependent_canonical_id)},\"path\":${jq(cite)}}")
@@ -166,72 +165,6 @@ pub fn handle_dependents(cfg: ApiConfig, req: http.Request, rid: str) -> http.Re
     let version_json = jq_opt(version)
     let paging = "{\"cursor\":$cursor_json,\"nextCursor\":$next_json,\"truncated\":${jbool(truncated)},\"limit\":$limit}"
     let dependents = "{\"libraryId\":${jq(canonical)},\"version\":$version_json,\"dependents\":$deps,\"paging\":$paging}"
-    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"libraryId\":${jq(canonical)},\"version\":$version_json,\"dependents\":$dependents,\"citations\":$cites,\"warnings\":[],\"nextSteps\":[],\"paging\":$paging}"
-    json_ok(200u16, body)
-}
-
-pub fn handle_search(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
-    let auth_opt = resolve_rest_auth(req, cfg)
-    let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
-    if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
-    let pairs = query_pairs(req)
-    let q = query_get(pairs, "q") ?? (query_get(pairs, "query") ?? "")
-    if q.trim().len() == 0u64 { return err_code("invalid_request", "q query parameter is required", rid) }
-    let filter = search.SearchFilter.open(auth.scope)
-    match query_get(pairs, "library") {
-        .Some(v) => if !v.trim().is_empty() { filter.library_ids.push(v.trim().clone()) },
-        .None => match query_get(pairs, "libraries") {
-            .Some(v) => for part in v.split(",") { if !part.trim().is_empty() { filter.library_ids.push(part.trim().clone()) } },
-            .None => (),
-        },
-    }
-    filter.version = query_get(pairs, "version")
-    filter.language = query_get(pairs, "language")
-    filter.ecosystem = query_get(pairs, "ecosystem")
-    match query_get(pairs, "include") {
-        .Some(v) => for part in v.split(",") { if !part.trim().is_empty() { filter.include_globs.push(part.trim().clone()) } },
-        .None => (),
-    }
-    let cursor = query_get(pairs, "cursor")
-    let limit_raw = query_get(pairs, "limit")
-    let limit = match limit_raw { .Some(v) => parse_u64_text(v.trim()) ?? 10u64, .None => 10u64 }
-    let limit = if limit == 0u64 || limit > 50u64 { 10u64 } else { limit }
-    let key = ApiState.cursor_key()
-    let request = search.RetrieveRequest {
-        filter: filter.clone(), query: q.clone(), cursor: cursor.clone(), cursor_key: key,
-        limit, vector: Option.None, ttl: 30u64,
-    }
-    let page: search.Page = match ApiState.search_retrieve(request, now_sec()) {
-        SearchOutcome.Found { page } => page,
-        SearchOutcome.InvalidCursor => return err_code("invalid_cursor", "invalid search cursor", rid),
-        SearchOutcome.StoreError => return err_code("temporarily_unavailable", "search backend unavailable", rid),
-    }
-    let snippets = "["
-    let cites = "["
-    let first_cite = true
-    let library_id = ""
-    let served_version: Option<str> = Option.None
-    for i in 0..page.hits.len() {
-        let hit = page.hits[i].clone()
-        let c = hit.candidate.clone()
-        if i == 0u64 { library_id = c.canonical_id.clone(); served_version = Option.Some(c.version.clone()) }
-        if i > 0u64 { snippets.push(",") }
-        let cite_id = "chunk:${c.chunk_id}"
-        snippets.push("{\"title\":${jq(c.title)},\"body\":${jq(c.snippet)},\"citation\":${jq(cite_id)},\"path\":${jq(c.citation.url_or_path)}}")
-        if !first_cite { cites.push(",") } else { first_cite = false }
-        cites.push("{\"id\":\"chunk:${c.chunk_id}\",\"libraryId\":${jq(c.canonical_id)},\"version\":${jq(c.version)},\"snapshotId\":\"${c.snapshot_id}\",\"path\":${jq(c.citation.url_or_path)},\"url\":${jq(c.citation.url_or_path)}}")
-    }
-    snippets.push("]")
-    cites.push("]")
-    let cursor_json = jq_opt(cursor)
-    let next_json = match page.next_cursor { .Some(c) => jq(c), .None => "null" }
-    let truncated = page.next_cursor.is_some()
-    let paging = "{\"cursor\":$cursor_json,\"nextCursor\":$next_json,\"truncated\":${jbool(truncated)},\"limit\":$limit}"
-    let first_lib = if page.hits.len() > 0u64 { jq(library_id) } else { "null" }
-    let served = match served_version.clone() { .Some(v) => jq(v), .None => "null" }
-    let requested = query_get(pairs, "version")
-    let docs = "{\"libraryId\":${jq(library_id)},\"requestedVersion\":${jq_opt(requested)},\"servedVersion\":$served,\"versionMatch\":${jq(if requested.is_some() { "exact" } else { "latest" })},\"snippets\":$snippets}"
-    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"libraryId\":$first_lib,\"version\":$served,\"docs\":$docs,\"citations\":$cites,\"warnings\":[],\"nextSteps\":[],\"paging\":$paging}"
-    store.Store.record_usage(auth.scope, "search", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
+    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",${catalog_metadata(sel, false)},\"requestId\":${jq(rid)},\"libraryId\":${jq(canonical)},\"version\":$version_json,\"dependents\":$dependents,\"citations\":$cites,\"paging\":$paging}"
     json_ok(200u16, body)
 }

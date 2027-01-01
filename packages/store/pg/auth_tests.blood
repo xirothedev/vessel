@@ -75,11 +75,11 @@ test "postgres credentials store only hashes and resolve across tenant scopes at
             assert Store.find_credential_auth("missing")?.is_none()
             assert Store.find_credential_auth("")?.is_none()
 
-            assert Store.update_credential_config(a, id_a, "docs:read docs:write", "mcp", "{\"tools\":[\"get\"]}")?
+            assert Store.update_credential_config(a, "alice", id_a, "docs:read docs:write", "mcp", "{\"tools\":[\"get\"]}")?
             let .Some(updated) = Store.get_credential(a, id_a)? else { fail StoreError.NotFound { what: "updated credential" } }
             assert updated.scopes == .Some("docs:read docs:write") && updated.mode == .Some("mcp")
             assert updated.tool_config_json == .Some("{\"tools\":[\"get\"]}")
-            assert !(Store.update_credential_config(b, id_a, "x", "x", "{}")?)
+            assert !(Store.update_credential_config(b, "bob", id_a, "x", "x", "{}")?)
             let .Some(after_b) = Store.get_credential(a, id_a)? else { fail StoreError.NotFound { what: "credential a" } }
             assert after_b.scopes == .Some("docs:read docs:write")
 
@@ -93,7 +93,7 @@ test "postgres credentials store only hashes and resolve across tenant scopes at
             let .Some(revoked) = Store.get_credential(a, id_a)? else { fail StoreError.NotFound { what: "revoked credential" } }
             assert revoked.revoked_at == .Some(pad_time(1_700_000_010u64))
             assert !(Store.touch_credential(a, id_a, 1_700_000_011u64)?)
-            assert !(Store.update_credential_config(a, id_a, "x", "x", "{}")?)
+            assert !(Store.update_credential_config(a, "alice", id_a, "x", "x", "{}")?)
             assert !(Store.revoke_credential(a, 999_999i64, 1u64)?)
 
             let c = pg_open(f.cfg.migrate_url, f.cfg.schema)?

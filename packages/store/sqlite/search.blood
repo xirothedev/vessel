@@ -38,7 +38,7 @@ priv fn snapshot_conditions(q: SearchQuery, keys: str, mut params: Vec<str>) -> 
     }
     match q.version {
         .Some(v) => out.push("v.normalized_version = ${bind(mut params, core.normalize_version(v))}")
-        .None => out.push("a.version_id = (SELECT a2.version_id FROM active_snapshots a2 JOIN library_versions v2 ON v2.id = a2.version_id WHERE a2.library_id = a.library_id AND a2.scope_key = a.scope_key ORDER BY v2.release_date DESC, a2.version_id DESC LIMIT 1)")
+        .None => out.push(default_version_sql(keys, false))
     }
     if q.source is .Some(x) { out.push("s.source_set_key = ${bind(mut params, x)}") }
     if q.ecosystem is .Some(x) { out.push("l.ecosystem = ${bind(mut params, x)}") }

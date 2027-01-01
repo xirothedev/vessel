@@ -66,12 +66,13 @@ fn release_runtime_state(move st: std.sync.Shared<std.sync.Mutex<RuntimeState>>)
     })
 }
 
-fn runtime_secret_or_empty() -> str needs { CryptoSeam } {
+fn runtime_secret_or_empty(shared: str) -> str needs { CryptoSeam } {
+    if !shared.is_empty() { return shared.clone() }
     random_token("vsk_") ?? ""
 }
 
-pub layer ApiState.Runtime(move cfg: ApiConfig): ApiState needs { CryptoSeam, store.Store, std.sys.Clock, std.Log } {
-    let secret: str = runtime_secret_or_empty()
+pub layer ApiState.Runtime(move cfg: ApiConfig, move shared: str): ApiState needs { CryptoSeam, store.Store, std.sys.Clock, std.Log } {
+    let secret: str = runtime_secret_or_empty(shared)
     let st: std.sync.Shared<std.sync.Mutex<RuntimeState>> = new_runtime_shared(secret)
     defer release_runtime_state(move st)
 

@@ -11,6 +11,7 @@ Workspace {
         "packages/ingest/acquire",
         "packages/ingest/acquire/probe",
         "packages/resolver",
+        "packages/indexed",
         "packages/search",
         "packages/codemod",
     ]

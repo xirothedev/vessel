@@ -1,0 +1,161 @@
+namespace indexed
+
+fn split_spec(name: str) -> (str, str) {
+    if name.is_empty() { return ("", "*") }
+    let at = name.len()
+    for i in 1..name.len() {
+        if name.byte(i) == '@' && name.byte(i - 1) != '/' { at = i; break }
+    }
+    if at == name.len() { return (name.clone(), "*") }
+    (name[0..at].clone(), name[at + 1..name.len()].clone())
+}
+
+fn lookup(scope: core.TenantScope, name: str, ecosystem: str) -> Option<store.LibraryRow> needs { store.Store } fails { core.CoreError } {
+    let cid = if name.starts_with("/") || name.contains(":/") { name.clone() } else { "/$ecosystem/$name" }
+    if (try core.parse_canonical_id(cid)).is_ok() {
+        let row = store.Store.find_library(scope, cid) ?? fail core.CoreError.StoreUnavailable
+        if row.is_some() { return row }
+    }
+    let ids = store.Store.library_names(scope, resolver.normalize_alias(name), "") ?? fail core.CoreError.StoreUnavailable
+    if ids.len() > 1 { fail core.CoreError.Conflict { detail: "ambiguous library; supply a canonical ID" } }
+    if ids.len() == 1 {
+        let row = store.Store.find_library(scope, ids[0]) ?? fail core.CoreError.StoreUnavailable
+        if row is .Some(lib) { if lib.ecosystem == ecosystem { return .Some(lib) } }
+    }
+    .None
+}
+
+fn matches(criteria: Vec<str>, packages: Vec<resolver.ResolvedPackage>) -> bool {
+    if criteria.is_empty() { return false }
+    for item in criteria {
+        let (name, spec) = split_spec(item)
+        let found = false
+        for pkg in packages {
+            if name != pkg.canonical_id || pkg.documentation_snapshot.is_none() { continue }
+            let version = pkg.resolved_version.clone() ?? continue
+            if spec == "*" || resolver.eval_range(spec, version) == .Satisfied { found = true }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+fn recipes(scope: core.TenantScope, packages: Vec<resolver.ResolvedPackage>) -> Vec<resolver.CompositionRecipe> needs { store.Store } fails { core.CoreError } {
+    let rows = store.Store.recipe_rows(scope) ?? fail core.CoreError.StoreUnavailable
+    if rows.len() > 500 { fail core.CoreError.PayloadTooLarge { detail: "recipe catalog exceeds read budget" } }
+    let out: Vec<resolver.CompositionRecipe> = []
+    let last: i64 = -1
+    for row in rows {
+        let criteria = std.json.decode<Vec<str>>(row.libraries) ?? continue
+        if !matches(criteria, packages) || row.citation.is_empty() || row.ordinal < 0 || row.version < 0 { continue }
+        if last != row.id {
+            last = row.id
+            out.push(resolver.CompositionRecipe {
+                recipe_key: row.key.clone(), recipe_version: row.version.to_u64(), title: row.title.clone(), description: row.description.clone(),
+                libraries: [split_spec(item).0.clone() for item in criteria], steps: [], confidence_bp: 0, citations: [],
+            })
+        }
+        let idx = out.len() - 1
+        out[idx].steps.push(resolver.CompositionRecipeStep { ordinal: row.ordinal.to_u64(), title: row.step.clone(), body: row.body.clone(), citation: row.citation.clone() })
+        if !out[idx].citations.contains(row.citation) { out[idx].citations.push(row.citation.clone()) }
+    }
+    out
+}
+
+fn indexed_package(lib: store.LibraryRow, row: store.IndexedVersion) -> resolver.ResolvedPackage {
+    let ref = "snapshot:${row.snapshot}"
+    resolver.ResolvedPackage { package: lib.package_name.clone(), ecosystem: lib.ecosystem.clone(), canonical_id: lib.canonical_id.clone(), declared_specifier: row.version.clone(), resolved_version: .Some(row.version.clone()), lockfile_resolved: false, confidence_bp: 0, documentation_snapshot: .Some(ref.clone()), citations: [ref] }
+}
+
+fn requirements(scope: core.TenantScope, library: i64, version: store.IndexedVersion) -> Vec<store.Requirement> needs { store.Store } fails { core.CoreError } {
+    let rows = store.Store.requirements(scope, library, version.id) ?? fail core.CoreError.StoreUnavailable
+    if rows.len() > 500 { fail core.CoreError.PayloadTooLarge { detail: "too many constraints" } }
+    [r.clone() for r in rows if r.range == "*" || resolver.eval_range(r.range, version.version) != .Unsatisfied]
+}
+
+fn relation_kind(kind: str) -> resolver.DependencyKind {
+    if kind == "peer" { return .Peer }
+    if kind == "optional" { return .Optional }
+    if kind == "dev" { return .Dev }
+    if kind == "runtime" || kind == "engine" { return .Runtime }
+    .Dependency
+}
+
+pub fn composition(scope: core.TenantScope, req: resolver.CompositionRequest, rid: str) -> str needs { store.Store } fails { core.CoreError } {
+    let parsed = resolver.resolve_composition_request(req)?
+    if parsed.resolved.len() > resolver.MAX_INLINE_FILES { fail core.CoreError.PayloadTooLarge { detail: "too many packages" } }
+    let packages: Vec<resolver.ResolvedPackage> = []
+    let constraints: Vec<resolver.SourcedConstraint> = []
+    let snapshots: Vec<str> = []
+    let cites: Vec<str> = []
+    let missing = false
+    for raw in parsed.resolved {
+        let pkg = raw.clone()
+        let (name, suffix) = split_spec(pkg.package)
+        let spec = pkg.resolved_version.clone() ?? if suffix == "*" { pkg.declared_specifier.clone() } else { suffix }
+        let lib = lookup(scope, name, pkg.ecosystem)?
+        pkg.package = name.clone()
+        pkg.declared_specifier = if pkg.lockfile_resolved { raw.declared_specifier.clone() } else { spec.clone() }
+        if resolver.is_version(spec) { pkg.resolved_version = .Some(core.normalize_version(spec)) }
+        if lib is .Some(library) {
+            pkg.canonical_id = library.canonical_id.clone()
+            pkg.package = library.package_name.clone()
+            pkg.ecosystem = library.ecosystem.clone()
+            let versions = store.Store.indexed_versions(scope, library.id) ?? fail core.CoreError.StoreUnavailable
+            if versions.len() > 500 { fail core.CoreError.PayloadTooLarge { detail: "too many versions" } }
+            let selected = select_version(versions, spec)
+            if selected is .Some(ver) {
+                let ref = "snapshot:${ver.snapshot}"
+                pkg.documentation_snapshot = .Some(ref.clone())
+                let snap = snapshot_info(scope, ver.snapshot)?
+                let complete = snap.completeness == "complete"
+                if !complete { missing = true; parsed.warnings.push("Partial snapshot for $name; compatibility unknown.") }
+                pkg.citations.push(ref.clone())
+                snapshots.push(ref)
+                for r in requirements(scope, library.id, ver)? {
+                    let applies = complete && pkg.resolved_version.is_some() && (r.range == "*" || resolver.eval_range(r.range, ver.version) == .Satisfied)
+                    if !applies { missing = true; parsed.warnings.push("Requirement applicability unknown for $name (${r.range}).") }
+                    if constraints.len() + parsed.edges.len() >= 500 { fail core.CoreError.PayloadTooLarge { detail: "too many relationships" } }
+                    if r.citation.is_empty() || r.source.is_empty() {
+                        parsed.warnings.push("Uncited requirement omitted; compatibility unknown.")
+                        missing = true
+                        continue
+                    }
+                    if !cites.contains(r.citation) { cites.push(r.citation.clone()) }
+                    if r.relation {
+                        parsed.edges.push(resolver.CompositionEdge { from_package: pkg.package.clone(), to_package: r.package.clone(), ecosystem: r.ecosystem.clone(), raw_specifier: r.spec.clone(), resolved_version: r.resolved.clone(), dependency_kind: relation_kind(r.kind), source_path: r.source.clone(), source_line: .None, confidence_bp: 0 })
+                        if r.kind != "peer" && r.kind != "runtime" && r.kind != "engine" { continue }
+                    }
+                    constraints.push(resolver.SourcedConstraint { applicable: applies, library_id: pkg.canonical_id.clone(), target_package: r.package.clone(), target_ecosystem: if r.ecosystem.is_empty() { pkg.ecosystem.clone() } else { r.ecosystem.clone() }, target_range: r.spec.clone(), constraint_kind: r.kind.clone(), raw_requirement: "${r.package} ${r.spec}", evaluation: .Unknown, citation: r.citation.clone(), source: r.source.clone() })
+                }
+            }
+        }
+        if pkg.documentation_snapshot.is_none() {
+            parsed.warnings.push("No indexed snapshot for $name ($spec); index the source or choose an indexed version.")
+            missing = true
+        }
+        packages.push(pkg)
+    }
+    let matched = recipes(scope, packages)?
+    for i in 0..matched.len() {
+        for j in 0..matched[i].steps.len() {
+            let body = matched[i].steps[j].body.clone()
+            if body.len() > store.EVIDENCE_LIMIT {
+                missing = true
+                parsed.warnings.push("Recipe step truncated; consult its citation before planning.")
+                matched[i].steps[j].body = bounded_evidence(body)
+            }
+        }
+    }
+    let empty = snapshots.is_empty()
+    let result = resolver.evaluate_composition(move parsed.requested, move packages, move parsed.edges, matched, constraints, move snapshots, move parsed.warnings)
+    if missing || (constraints.is_empty() && matched.is_empty()) { result.verdict = .Unknown }
+    for ref in result.documentation_snapshots { result.citations.push(ref.clone()) }
+    for cite in cites { if !result.citations.contains(cite) { result.citations.push(cite.clone()) } }
+    answer_with_library(rid, if empty { "not_found" } else { "ok" }, result)
+}
+
+fn select_version(versions: Vec<store.IndexedVersion>, spec: str) -> Option<store.IndexedVersion> {
+    for v in versions { if v.version == core.normalize_version(spec) { return .Some(v.clone()) } }
+    best(versions, spec)
+}

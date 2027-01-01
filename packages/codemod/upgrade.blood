@@ -8,11 +8,11 @@ pub fn filter_change_events(events: Vec<ChangeEvent>, from_version: Option<str>,
         let include = true
         if from_version.is_some() {
             let f = from_version.clone().unwrap_or("")
-            if !f.is_empty() && cmp_versions_simple(e.to_version.clone(), f.clone()) < 0 { include = false }
+            if !f.is_empty() && cmp_versions_simple(e.to_version, f) < 0 { include = false }
         }
         if to_version.is_some() {
             let t = to_version.clone().unwrap_or("")
-            if !t.is_empty() && cmp_versions_simple(e.to_version.clone(), t.clone()) > 0 { include = false }
+            if !t.is_empty() && cmp_versions_simple(e.to_version, t) > 0 { include = false }
         }
         if include { out.push(e.clone()) }
     }

@@ -15,7 +15,15 @@ export type Verdict =
 export type TriState = "yes" | "no" | "unknown";
 export type VersionMatch = "exact" | "closest" | "latest" | "none";
 export type OutcomeStatus =
-  "ok" | "not_found" | "ambiguous" | "preparing" | "error";
+  | "ok"
+  | "not_found"
+  | "ambiguous"
+  | "preparing"
+  | "partial"
+  | "ambiguous_library"
+  | "version_not_found"
+  | "source_not_indexed"
+  | "error";
 
 export interface ErrorEnvelope {
   code: ErrorCode;
@@ -50,7 +58,7 @@ export interface Paging {
   limit: number;
 }
 export interface DocsSection {
-  libraryId: string;
+  libraryId: string | null;
   requestedVersion: string | null;
   servedVersion: string | null;
   versionMatch: VersionMatch;

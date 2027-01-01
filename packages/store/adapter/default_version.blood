@@ -1,0 +1,49 @@
+namespace store
+
+/// SQL projection of the indexed default policy: stable semantic precedence, then release date.
+/// Keep the numeric components as text (length, then binary order) to cover the full u64 range
+/// without a backend's signed-integer cast overflow. Only trusted SQL fragments enter this helper.
+/// Both adapters reuse it for lexical, vector and cache snapshot selection before pool limits.
+pub fn default_version_sql(keys: str, postgres: bool) -> str {
+    let pos = if postgres { "strpos" } else { "instr" }
+    let trim = if postgres { "btrim" } else { "trim" }
+    let collate = if postgres { "COLLATE \"C\"" } else { "COLLATE BINARY" }
+    let dash = "$pos(v2.normalized_version, '-')"
+    let input = "SELECT a2.version_id AS id, v2.is_prerelease, v2.release_date, CASE WHEN $dash > 0 THEN substr(v2.normalized_version, 1, $dash - 1) ELSE v2.normalized_version END AS label, CASE WHEN $dash > 0 THEN 1 ELSE 0 END AS has_pre, CASE WHEN $dash > 0 THEN substr(v2.normalized_version, $dash + 1) ELSE '' END AS pre FROM active_snapshots a2 JOIN library_versions v2 ON v2.id = a2.version_id WHERE a2.library_id = a.library_id AND a2.scope_key IN ($keys)"
+    let first = "$pos(label, '.')"
+    let second = "$pos(tail, '.')"
+    let head = "SELECT input.*, substr(label, 1, CASE WHEN $first > 0 THEN $first - 1 ELSE 0 END) AS major, substr(label, $first + 1) AS tail FROM input"
+    let parts = "SELECT head.*, substr(tail, 1, CASE WHEN $second > 0 THEN $second - 1 ELSE 0 END) AS minor, substr(tail, $second + 1) AS patch FROM head"
+    let digits = "$trim(label, '.0123456789')"
+    let valid: Vec<str> = ["$digits = ''", "length(label) - length(replace(label, '.', '')) = 2"]
+    let order: Vec<str> = ["semantic DESC"]
+    for part in ["major", "minor", "patch"] {
+        valid.push("(length($part) BETWEEN 1 AND 20 AND (length($part) = 1 OR substr($part, 1, 1) <> '0') AND (length($part) < 20 OR $part $collate <= '18446744073709551615'))")
+        order.push("CASE WHEN semantic = 1 THEN length($part) ELSE 0 END DESC")
+        order.push("CASE WHEN semantic = 1 THEN $part ELSE '' END $collate DESC")
+    }
+    order.push("COALESCE(release_date, '') $collate DESC")
+    order.push("id DESC")
+    let numeric = "SELECT parts.*, CASE WHEN ${std.text.join(valid, " AND ")} THEN 1 ELSE 0 END AS numeric_core FROM parts"
+    // Validate prerelease identifiers too: malformed semantic-looking labels remain non-semantic,
+    // while a valid prerelease is excluded even if its stored flag is missing. Date labels must
+    // remain non-semantic even when an older writer marked every hyphenated label prerelease.
+    let seed = pre_token_sql("pre", pos)
+    let next = pre_token_sql("rest", pos)
+    let tokens = "SELECT id, $seed FROM numeric WHERE numeric_core = 1 AND has_pre = 1 UNION ALL SELECT id, $next FROM tokens WHERE rest IS NOT NULL"
+    let numeric_token = "$trim(token, '0123456789')"
+    let illegal = "$trim(token, '0123456789abcdefghijklmnopqrstuvwxyz-')"
+    let invalid = "SELECT id FROM tokens WHERE token = '' OR $illegal <> '' OR ($numeric_token = '' AND length(token) > 1 AND substr(token, 1, 1) = '0')"
+    let ranked = "SELECT numeric.*, CASE WHEN numeric_core = 1 AND (has_pre = 0 OR NOT EXISTS (SELECT 1 FROM invalid WHERE invalid.id = numeric.id)) THEN 1 ELSE 0 END AS semantic FROM numeric"
+    "a.version_id = (WITH RECURSIVE input AS ($input), head AS ($head), parts AS ($parts), numeric AS ($numeric), tokens(id, token, rest) AS ($tokens), invalid AS ($invalid), ranked AS ($ranked) SELECT id FROM ranked WHERE semantic = 0 OR (has_pre = 0 AND is_prerelease = 0) ORDER BY ${std.text.join(order, ", ")} LIMIT 1)"
+}
+
+priv fn pre_token_sql(expr: str, pos: str) -> str {
+    let dot = "$pos($expr, '.')"
+    "substr($expr, 1, CASE WHEN $dot > 0 THEN $dot - 1 ELSE length($expr) END), CASE WHEN $dot > 0 THEN substr($expr, $dot + 1) ELSE NULL END"
+}
+
+test "default version SQL leaves room for bounded search filters in the FTS seam" {
+    assert default_version_sql("?1, ?2", false).len() < 6000
+    assert default_version_sql("?1, ?2", true).len() < 6000
+}

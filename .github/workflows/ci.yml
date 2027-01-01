@@ -1,0 +1,204 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: Quality gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BLOOD_CC: clang
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      - name: Cache Bun install cache
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Setup Blood
+        uses: ./.github/actions/setup-blood
+
+      - name: Generate Next.js route types
+        run: |
+          set -euo pipefail
+          bunx next typegen apps/web
+          bunx next typegen apps/admin
+
+      - name: Verify typegen did not modify tracked files
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- .
+
+      - name: Format check (tracked files only)
+        run: |
+          set -euo pipefail
+          git ls-files -z | while IFS= read -r -d '' f; do
+            if [ -L "$f" ]; then continue; fi
+            printf '%s\0' "$f"
+          done | xargs -0 -r bun fmt --check --ignore-unknown --log-level warn
+
+      - name: Whitespace check
+        run: git diff --check
+
+      - name: Validate workflow YAML (actionlint)
+        run: |
+          set -euo pipefail
+          ver=1.7.11
+          archive="actionlint_${ver}_linux_amd64.tar.gz"
+          base="https://github.com/rhysd/actionlint/releases/download/v${ver}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/actionlint_${ver}_checksums.txt" -o "${tmp}/checksums.txt"
+          (cd "${tmp}" && grep "  ${archive}\$" checksums.txt > archive.sha256 && sha256sum -c archive.sha256)
+          tar -xzf "${tmp}/${archive}" -C "${tmp}" actionlint
+          "${tmp}/actionlint" -color
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Typecheck
+        run: bun run check
+
+      - name: Tests
+        run: bun run test
+
+      - name: Build workspace
+        run: bun run build -- --concurrency=1
+
+  postgres-redis-parity:
+    name: Postgres 17 + Redis parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: [quality]
+    env:
+      BLOOD_CC: clang
+      VESSEL_PG_ADMIN_SOCKET: 127.0.0.1
+      VESSEL_PG_PORT: 5433
+      PGUSER: postgres
+      VESSEL_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+
+      - name: Cache Bun install cache
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+          if ! apt-cache show postgresql-client-17 >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
+            sudo install -d /usr/share/postgresql-common/pgdg
+            curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --batch --yes --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+            # shellcheck source=/dev/null
+            . /etc/os-release
+            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+            sudo apt-get update
+          fi
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          if [ -d /usr/lib/postgresql/17/bin ]; then
+            echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+            export PATH="/usr/lib/postgresql/17/bin:$PATH"
+          fi
+          psql --version
+          psql --version | grep -F 'psql (PostgreSQL) 17.'
+          pg_dump --version | grep -F 'pg_dump (PostgreSQL) 17.'
+          pg_restore --version | grep -F 'pg_restore (PostgreSQL) 17.'
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Setup Blood
+        uses: ./.github/actions/setup-blood
+
+      - name: Wait for Postgres
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            if pg_isready -h 127.0.0.1 -p 5433 -U postgres >/dev/null 2>&1; then
+              echo "postgres ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "postgres not ready" >&2
+          exit 1
+
+      - name: Run Postgres/Redis parity tests
+        run: bash scripts/test-pg.sh
+
+      - name: Verify cleanup (no leftover test databases)
+        run: |
+          set -euo pipefail
+          count=$(psql -h 127.0.0.1 -p 5433 -U postgres -d postgres -At -c "SELECT count(*) FROM pg_database WHERE datname LIKE 'vessel_t%';")
+          echo "leftover vessel_t databases: $count"
+          test "$count" = "0"

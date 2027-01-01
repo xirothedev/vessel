@@ -7,6 +7,7 @@ import type {
   ErrorEnvelope,
   NextStep,
   OutcomeStatus,
+  VersionMatch,
   Paging,
   TriState,
   WarningItem,
@@ -19,11 +20,19 @@ export interface VesselAnswer {
   requestId: string;
   libraryId?: string | null;
   version?: string | null;
+  aliases?: string[];
+  candidates?: string[];
+  availableVersions?: string[];
+  suffixVersion?: string | null;
+  requestedVersion?: string | null;
+  servedVersion?: string | null;
+  versionMatch?: VersionMatch;
+  retryAfterSeconds?: number;
   docs?: DocsSection | null;
   composition?: CompositionResult | null;
   upgrades?: {
     preview: PlanUpgradePreview | null;
-    guide?: Record<string, unknown> | null;
+    guide?: UpgradeGuide | null;
   } | null;
   code?: CodeSection | null;
   dependents?: DependentsResult | null;
@@ -44,6 +53,7 @@ export interface DependentsResult {
   dependents: Array<{
     libraryId: string;
     version: string | null;
+    resolvedVersion?: string | null;
     relationKind: string;
     specifier: string | null;
     citation: string;
@@ -66,6 +76,25 @@ export interface ReleaseEntry {
   links: string[];
   citations: string[];
   confidenceBp: number;
+}
+export interface UpgradeGuide {
+  libraryId: string;
+  fromVersion: string | null;
+  toVersion: string | null;
+  changeEvents: Pick<
+    ChangeEvent,
+    | "libraryId"
+    | "fromVersion"
+    | "toVersion"
+    | "changeKind"
+    | "breaking"
+    | "summary"
+    | "evidence"
+    | "citation"
+  >[];
+  warnings: string[];
+  citations: string[];
+  requirementsAndRecipes?: string[];
 }
 export interface ChangeEvent {
   releaseEntryId: number | null;
