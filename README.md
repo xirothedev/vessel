@@ -44,12 +44,16 @@ bun run build
 
 ## CI
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on pull requests, pushes to `main`, and manual dispatch:
+GitHub Actions (`.github/workflows/ci.yml`) runs on non-draft pull requests, pushes to `main`, and manual dispatch:
 
-- `Quality gates` (`quality`) — locked Bun install, pinned Blood CLI (SHA-256 verified), Next.js typegen with a clean-tree guard, tracked-file format/whitespace checks, actionlint workflow validation, lint, typecheck, tests, and full workspace build.
-- `Postgres 17 + Redis parity` (`postgres-redis-parity`, depends on `quality`) — `scripts/test-pg.sh` against a Postgres 17 service container and a Redis 7 service (`VESSEL_TEST_REDIS_URL`); no skipped parity tests and cleanup is verified. The Postgres service uses trust auth and is CI-isolated/ephemeral.
+- `Repository checks` (`checks`) — tracked-file format/whitespace checks, actionlint workflow validation, and dependency-free workflow regression tests (`bun test ./.github/tests`). Runs without installing workspace dependencies, including for documentation-only changes.
+- `Quality gates` (`quality`) — locked Bun install, pinned Blood CLI (SHA-256 verified), Next.js typegen with a clean-tree guard, lint, typecheck, tests, and full workspace build. Runs when application/package code or its build inputs change.
+- `Postgres 17 + Redis parity` (`postgres-redis-parity`) — runs independently of `quality` for Blood, native FFI, or parity setup changes. Uses `scripts/test-pg.sh` against Postgres 17 and Redis 7 service containers (`VESSEL_TEST_REDIS_URL`), without Bun or JavaScript dependencies. Cleanup is checked even after failure. The Postgres service uses trust auth and is CI-isolated/ephemeral.
+- `ci-success` — waits for change detection and all checks; rejects failures and cancellations while accepting gates skipped by path filters.
 
-Recommended branch-protection required checks: `Quality gates` and `Postgres 17 + Redis parity`.
+Use `ci-success` as the single branch-protection required check. Manual dispatch defaults `force_all` to `true` to run every gate regardless of changed paths.
+
+The local `setup-bun` action reads the pinned version from `package.json`, caches only install artifacts by OS/architecture/Bun version/lockfile, and always performs a frozen install when dependencies are requested. `setup-blood` owns the native toolchain and workspace package fetch.
 
 Optional manual/scheduled storage benchmarks live in `.github/workflows/bench.yml` (artifacts uploaded; not required for PRs). No deployment or release workflows are included here (tracked separately in #36).
 
