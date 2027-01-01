@@ -96,6 +96,9 @@ pub fn sqlite_migrations() -> Vec<Migration> {
             stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN version TEXT NOT NULL DEFAULT ''")
             stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN payload_json TEXT NOT NULL DEFAULT ''")
         }
+        if n == 9 {
+            stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN retry_of INTEGER")
+        }
         out.push(Migration { version: n, name: names[n - 1].clone(), statements: stmts })
     }
     out

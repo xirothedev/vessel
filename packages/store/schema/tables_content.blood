@@ -75,3 +75,12 @@ pub fn job_tables() -> Vec<Table> {
         ]).with_unique(["content_hash", "model_revision"]),
     ]
 }
+
+/// Migration 0008: queue control state and retry linkage (ADR-0005, ADR-0009).
+pub fn control_tables() -> Vec<Table> {
+    [
+        table("queue_control_state", 8, true, [
+            txt("state"), otxt("reason"), otxt("actor"), ts("updated_at"),
+        ]).with_unique(["scope_key"]),
+    ]
+}

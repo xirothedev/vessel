@@ -1,0 +1,128 @@
+namespace ingest
+
+priv fn read_text_file(path: str) -> str needs { std.sys.Fs } fails { IngestError } {
+    let bytes = std.sys.Fs.read(path) catch { _ => { fail IngestError.InvalidLocator { detail: "cannot read: $path" } } }
+    let text = std.text.from_utf8(bytes) catch { _ => { fail IngestError.InvalidLocator { detail: "not utf-8: $path" } } }
+    text
+}
+
+priv fn list_dir(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { IngestError } {
+    let entries = std.sys.Fs.list(path) catch { _ => { fail IngestError.InvalidLocator { detail: "cannot list: $path" } } }
+    entries
+}
+
+priv fn reject_symlink(path: str) needs { std.sys.Fs } fails { IngestError } {
+    let st = std.sys.Fs.stat(path) catch { _ => { fail IngestError.InvalidLocator { detail: "cannot stat: $path" } } }
+    if st.kind == std.sys.FileKind.Symlink { fail IngestError.DisallowedPath { path: path.clone() } }
+}
+
+/// Read local directory/file contents under allowed roots. Returns deterministic docs.
+pub fn read_local_dir(locator: str, allowed_roots: Vec<str>) -> Vec<LocalDoc> needs { std.sys.Fs } fails { IngestError } {
+    validate_local_path(locator, allowed_roots)?
+    let canon = normalize_path(locator)
+    reject_symlink(canon)?
+    let out: Vec<LocalDoc> = []
+    let listed = try { list_dir(canon)? }
+    match listed {
+        .Ok(entries) => {
+            let names: Vec<str> = []
+            for e in entries {
+                let name = e.name.clone()
+                if name == "." || name == ".." { continue }
+                if name.contains("/") || name.contains("\\") { fail IngestError.DisallowedPath { path: name.clone() } }
+                names.push(name)
+            }
+            names.sort()
+            for name in names {
+                let full = join_path(canon, name)
+                let norm = normalize_path(full)
+                if !is_allowed_root(norm, allowed_roots) { fail IngestError.DisallowedPath { path: norm.clone() } }
+                reject_symlink(norm)?
+                let content = read_text_file(norm)?
+                if !content.is_empty() && is_doc_file(norm) {
+                    out.push(LocalDoc { path: name.clone(), title: name.clone(), content })
+                }
+            }
+            if out.is_empty() { fail IngestError.InvalidLocator { detail: "no readable docs under: $canon" } }
+            return out
+        }
+        .Err(_) => {
+            let content = read_text_file(canon)?
+            if content.is_empty() { fail IngestError.InvalidLocator { detail: "local file is empty: $canon" } }
+            out.push(LocalDoc { path: path_title(canon), title: path_title(canon), content })
+            return out
+        }
+    }
+}
+
+@derive(Eq)
+pub struct LocalDoc {
+    pub path: str
+    pub title: str
+    pub content: str
+}
+
+priv fn is_doc_file(path: str) -> bool {
+    path.ends_with(".md") || path.ends_with(".txt") || path.ends_with(".mdx") || path.ends_with(".rst") || path.ends_with(".yaml") || path.ends_with(".yml") || path.ends_with(".json")
+}
+
+priv fn join_path(root: str, name: str) -> str {
+    if root.ends_with("/") { let s = root.clone(); s.push(name); return s }
+    let s = root.clone()
+    s.push("/")
+    s.push(name)
+    s
+}
+
+priv fn path_title(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() == 0 { return "doc" }
+    parts[parts.len() - 1].clone()
+}
+
+test "local_dir rejects disallowed root" {
+    provide { std.sys.Host } {
+        let roots: Vec<str> = ["/allowed"]
+        let r = try { read_local_dir("/etc/passwd", roots)? }
+        assert r is .Err(_)
+    }
+}
+
+test "local_dir fails on missing path" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-ld-miss")?
+        defer dir.close()?
+        let roots: Vec<str> = [dir.path()]
+        let r = try { read_local_dir(std.path.join(dir.path(), "nope"), roots)? }
+        assert r is .Err(_)
+    }
+}
+
+
+test "local_dir rejects symlink escape" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-ld-sym")?
+        defer dir.close()?
+        let roots: Vec<str> = [dir.path()]
+        let link = std.path.join(dir.path(), "leak.md")
+        std.sys.Fs.symlink("/etc/hosts", link)?
+        let r = try { read_local_dir(dir.path(), roots)? }
+        assert r is .Err(_)
+    }
+}
+
+test "local_dir read errors fail closed with actionable message" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-ld-bad")?
+        defer dir.close()?
+        let roots: Vec<str> = [dir.path()]
+        let bad = std.path.join(dir.path(), "bad.md")
+        std.sys.Fs.write(bad, [0xFF, 0xFE, 0x00, 0x01])?
+        let r = try { read_local_dir(dir.path(), roots)? }
+        assert r is .Err(_)
+        match r {
+            .Err(e) => { let msg = IngestError.message(e); assert msg.contains("not utf-8") || msg.contains("cannot") || msg.contains("no readable") }
+            .Ok(_) => { assert false }
+        }
+    }
+}

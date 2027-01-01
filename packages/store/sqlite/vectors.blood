@@ -127,3 +127,28 @@ test "vectors round-trip and compare by cosine" {
     assert cosine_micro([1.0f64, 0.0], [-1.0, 0.0]) <= -999999
     assert cosine_micro([], []) == 0
 }
+
+/// Mark a pending embedding as failed and schedule next retry.
+pub fn sq_defer_embedding(cfg: SqliteConfig, scope: core.TenantScope, pending_id: i64, error: str, next_retry_at: u64) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_write(cfg, scope)?
+    defer bsqlite.Database.close(move db)
+    sq_exec(mut db, "BEGIN IMMEDIATE")?
+    let rs = sq_query(mut db, "SELECT attempts FROM embedding_pending WHERE id = ?1 AND scope_key = ?2", [vi(pending_id), vt(scope.key())])?
+    if rs.len() == 0 { fail StoreError.NotFound { what: "embedding_pending $pending_id" } }
+    let attempts = cell_i64(rs, 0, 0).to_u64() + 1
+    let _ = sq_run(mut db, "UPDATE embedding_pending SET attempts = ?3, last_error = ?4, next_retry = ?5 WHERE id = ?1 AND scope_key = ?2", [vi(pending_id), vt(scope.key()), vu(attempts), vt(error), vt(pad_time(next_retry_at))])?
+    sq_exec(mut db, "COMMIT")?
+    attempts
+}
+
+/// Pending embeddings due for retry at or before now.
+pub fn sq_pending_embeddings_due(cfg: SqliteConfig, scope: core.TenantScope, model_revision: str, limit: u64, now: u64) -> Vec<PendingEmbedding> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let db = sq_open_read(cfg)?
+    defer bsqlite.Database.close(move db)
+    let now_s = pad_time(now)
+    let rs = sq_query(mut db, "SELECT id, chunk_id, content_hash, model_revision, attempts FROM embedding_pending WHERE scope_key = ?1 AND model_revision = ?2 AND (next_retry IS NULL OR next_retry <= ?3) ORDER BY id LIMIT ${limit}", [vt(scope.key()), vt(model_revision), vt(now_s)])?
+    [PendingEmbedding {
+        id: cell_i64(rs, k, 0), chunk_id: cell_i64(rs, k, 1), content_hash: cell_str(rs, k, 2), model_revision: cell_str(rs, k, 3),
+        attempts: cell_i64(rs, k, 4).to_u64(),
+    } for k in 0..rs.len()]
+}
