@@ -5,6 +5,8 @@ import sqlite3
 import subprocess
 from urllib.parse import urlencode
 
+from api_dependents import dependents
+
 
 def sql(c, statements, *, scalar=False):
     if os.getenv("VESSEL_TEST_PG_URL"):
@@ -200,6 +202,7 @@ def catalog(c):
         and "change 1" in str(plan["findings"])
     )
     assert len(call("/api/usage")["usage"]["tools"]) >= 3
+    dependents(c, sql)
 
 
 def jobs(c):

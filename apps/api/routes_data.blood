@@ -128,43 +128,22 @@ pub fn handle_dependents(cfg: ApiConfig, req: http.Request, rid: str) -> http.Re
     if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
     let canonical = library_param(req) ?? return err_code("invalid_id", "canonical library id required", rid)
     let pairs = query_pairs(req)
-    let requested = query_get(pairs, "version")
-    let result = try { indexed.catalog(auth.scope, canonical, requested)? } catch { err => return catalog_error(err, rid) }
-    let sel = match result { .Found(s) => s, .Ambiguous(ids) => return ambiguous_answer(rid, ids) }
-    if sel.missing { return version_error(sel, rid) }
-    let version: Option<str> = if sel.requested.is_some() { sel.served.clone() } else { Option.None }
-    canonical = sel.library.canonical_id.clone()
-    let cursor = query_get(pairs, "cursor")
-    let limit_raw = query_get(pairs, "limit")
-    let limit = parse_u64_text(limit_raw ?? "50") ?? 0u64
-    if limit < 1 || limit > 200 { return err_code("invalid_request", "limit must be 1..200", rid) }
-    let query = store.DependentQuery { scope: auth.scope.clone(), target: canonical.clone(), target_version: version.clone(), kinds: [], cursor: cursor.clone(), limit }
-    let page: store.DependentPage = if sel.snapshot.is_none() { store.DependentPage { rows: [], next_cursor: .None } } else { try { store.Store.dependents(query)? } catch {
-        store.StoreError.Conflict { detail } => if detail == "invalid cursor" { return err_code("invalid_cursor", "invalid dependents cursor", rid) } else { return err_code("internal", "dependents unavailable", rid) },
-        err => return err_code("internal", "dependents unavailable (${err.code()})", rid),
+    let input = DependentsInput {
+        library: canonical, version: query_get(pairs, "version"), kinds: [],
+        cursor: query_get(pairs, "cursor"), limit: parse_u64_text(query_get(pairs, "limit") ?? "50") ?? 0u64,
     }
-    }
-    let deps = "["
-    let cites = "["
-    let first_cite = true
-    for i in 0..page.rows.len() {
-        let row = page.rows[i].clone()
-        if i > 0u64 { deps.push(",") }
-        let cite = row.citation.clone().unwrap_or("")
-        deps.push("{\"libraryId\":${jq(row.dependent_canonical_id)},\"version\":${jq_opt(row.dependent_version)},\"resolvedVersion\":${jq_opt(row.resolved_version)},\"relationKind\":${jq(row.relation_kind)},\"specifier\":${jq(row.specifier)},\"citation\":${jq(cite)}}")
-        if !cite.is_empty() {
-            if !first_cite { cites.push(",") } else { first_cite = false }
-            cites.push("{\"id\":\"rel:${row.relation_id}\",\"libraryId\":${jq(row.dependent_canonical_id)},\"path\":${jq(cite)}}")
+    let outcome = try { read_dependents(auth.scope, input, rid)? } catch {
+        DependentsError.Catalog(err) => return catalog_error(err, rid),
+        DependentsError.VersionNotFound(sel) => return version_error(sel, rid),
+        DependentsError.InvalidLimit => return err_code("invalid_request", "limit must be 1..200", rid),
+        DependentsError.InvalidCursor => return err_code("invalid_cursor", "invalid dependents cursor", rid),
+        DependentsError.Unavailable { code } => {
+            let message = if code == "conflict" { "dependents unavailable" } else { "dependents unavailable ($code)" }
+            return err_code("internal", message, rid)
         }
     }
-    deps.push("]")
-    cites.push("]")
-    let cursor_json = jq_opt(cursor)
-    let next_json = match page.next_cursor.clone() { .Some(c) => jq(c), .None => "null" }
-    let truncated = page.next_cursor.is_some()
-    let version_json = jq_opt(version)
-    let paging = "{\"cursor\":$cursor_json,\"nextCursor\":$next_json,\"truncated\":${jbool(truncated)},\"limit\":$limit}"
-    let dependents = "{\"libraryId\":${jq(canonical)},\"version\":$version_json,\"dependents\":$deps,\"paging\":$paging}"
-    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",${catalog_metadata(sel, false)},\"requestId\":${jq(rid)},\"libraryId\":${jq(canonical)},\"version\":$version_json,\"dependents\":$dependents,\"citations\":$cites,\"paging\":$paging}"
-    json_ok(200u16, body)
+    match outcome {
+        .Answer(body) => json_ok(200u16, body),
+        .Ambiguous(ids) => ambiguous_answer(rid, ids),
+    }
 }
