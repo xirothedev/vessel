@@ -43,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang
+          sudo apt-get install -y --no-install-recommends clang libcurl4-openssl-dev libssl-dev libsqlite3-dev
 
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
@@ -154,7 +154,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang
+          sudo apt-get install -y --no-install-recommends clang libcurl4-openssl-dev libssl-dev libsqlite3-dev
           if ! apt-cache show postgresql-client-17 >/dev/null 2>&1; then
             sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
             sudo install -d /usr/share/postgresql-common/pgdg
