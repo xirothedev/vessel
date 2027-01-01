@@ -94,10 +94,10 @@ INSERT INTO ingestion_jobs(tenant_id,visibility,scope_key,coalescing_key,kind,co
 SQL
 run 5 "${restore[@]}"
 run 5 job retry --id 2 "${reason[@]}"
-[[ $output == *queue_paused* ]]
+[[ $output == *queue_paused* && $output == *'"retryAfterSeconds":30'* && $output == *'queue status'* ]]
 run 0 queue drain "${reason[@]}"
 run 5 job retry --id 2 "${reason[@]}"
-[[ $output == *queue_draining* ]]
+[[ $output == *queue_draining* && $output == *'"retryAfterSeconds":30'* && $output == *'queue status'* ]]
 run 0 queue resume "${reason[@]}"
 run 0 job retry --id 2 "${reason[@]}"
 [[ $(fixture <<<"SELECT count(*) FROM ingestion_jobs WHERE id<>2 AND retry_of=2 AND attempt=0 AND state='queued'") == 1 ]]
@@ -109,5 +109,5 @@ run 2 job bulk-cancel --state queued
 run 0 job bulk-cancel --state queued "${reason[@]}"
 [[ $output == *'"cancelled":2'* ]]
 [[ $(fixture <<<"SELECT count(*) FROM ingestion_jobs WHERE state='cancelled'") == 2 ]]
-[[ $(fixture <<<"SELECT count(*) FROM audit_events WHERE actor='local-owner' AND reason='maintenance' AND action='job.bulk_cancel' AND metadata_json::json->>'cancelled'='2'") == 1 ]]
+[[ $(fixture <<<"SELECT count(*) FROM audit_events WHERE actor='local-owner' AND reason='maintenance' AND action='bulk_cancel' AND metadata_json::json->>'queued_cancelled'='2'") == 1 ]]
 echo "Postgres: $count calls passed"

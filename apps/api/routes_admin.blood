@@ -1,29 +1,13 @@
 namespace vessel_api
 
-fn admin_job_status_filter_match(row: store.JobRow, status: str) -> bool {
-    let mapped = if row.state == "succeeded" { "done" } else { row.state.clone() }
-    mapped == status
-}
 
-pub fn handle_admin_jobs_list(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+pub fn handle_admin_jobs_list(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
     let auth = match check_admin(cfg, req) {
         AdminAuth.Allowed(p) => p,
         AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
         AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
     }
-    let pairs = query_pairs(req)
-    let status_filter = query_get(pairs, "status")
-    let jobs = store.Store.list_jobs(auth.scope) ?? return err_code("internal", "store unavailable", rid)
-    let out = "["
-    let first = true
-    for i in 0..jobs.len() {
-        let j = jobs[i].clone()
-        if status_filter is .Some(sf) { if !admin_job_status_filter_match(j, sf) { continue } }
-        if !first { out.push(",") } else { first = false }
-        out.push(job_row_json(j))
-    }
-    out.push("]")
-    json_ok(200u16, "{\"requestId\":${jq(rid)},\"jobs\":$out}")
+    jobs_page(req, rid, auth.scope, "routes_admin")
 }
 
 pub fn handle_admin_queue_state(cfg: ApiConfig, req: http.Request, rid: str, state: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
@@ -32,13 +16,14 @@ pub fn handle_admin_queue_state(cfg: ApiConfig, req: http.Request, rid: str, sta
         AdminAuth.Unauthorized => return err_code("unauthorized", "authentication required", rid),
         AdminAuth.Forbidden => return err_code("forbidden", "admin scope required", rid),
     }
+    if !is_json_content(req) { return err_code("invalid_request", "application/json required", rid) }
     let body = body_text(req) ?? ""
+    let _ = strict_json_object(body, ["reason", "csrf_token"]) ?? return err_code("invalid_request", "invalid queue control", rid)
+    let reason = control_reason(body) ?? return err_code("invalid_request", "explicit reason required", rid)
     if !admin_csrf(req, auth, doc_str(body, "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
     let target = if state == "paused" { "paused" } else if state == "draining" { "draining" } else { "running" }
-    let applied = store.Store.set_queue_control(auth.scope, target, auth.subject, "admin_api") ?? return err_code("internal", "queue control update failed", rid)
+    let applied = store.Store.set_queue_control(auth.scope, target, auth.subject, reason) ?? return err_code("internal", "queue control update failed", rid)
     let cur = if applied == "paused" || applied == "draining" || applied == "running" { applied } else { target.clone() }
-    let action = if cur == "paused" { "pause" } else if cur == "draining" { "drain" } else { "resume" }
-    if !admin_audit(auth, action, ("queue", "default"), "{\"state\":${jq(cur)}}") { return err_code("internal", "audit unavailable", rid) }
     let paused = cur == "paused"
     let draining = cur == "draining"
     json_ok(200u16, "{\"state\":${jq(cur)},\"paused\":${jbool(paused)},\"draining\":${jbool(draining)},\"requestId\":${jq(rid)}}")
@@ -55,48 +40,48 @@ pub fn handle_admin_jobs_cancel(cfg: ApiConfig, req: http.Request, rid: str) -> 
     if !admin_csrf(req, auth, doc_str(text, "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
     let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
     if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
-    let all = doc_bool(text, "all") ?? false
-    let reason = doc_str(text, "reason") ?? "admin_cancel"
-    if reason.len() > 512u64 { return err_code("invalid_request", "reason too long", rid) }
+    let _ = strict_json_object(text, ["ids", "all", "reason", "csrf_token"]) ?? return err_code("invalid_request", "invalid cancel fields", rid)
+    let all = if body_has_key(text, "all") { doc_bool(text, "all") ?? return err_code("invalid_request", "all must be boolean", rid) } else { false }
+    if all && body_has_key(text, "ids") { return err_code("invalid_request", "choose ids or all", rid) }
+    let reason = control_reason(text) ?? return err_code("invalid_request", "explicit reason required", rid)
     let ids: Vec<i64> = []
     let id_text: Vec<str> = []
     if all {
-        let jobs = store.Store.list_jobs(auth.scope) ?? return err_code("internal", "store unavailable", rid)
-        for i in 0..jobs.len() {
-            let j = jobs[i].clone()
-            if j.state == "queued" || j.state == "running" {
+        for status in ["queued", "running"] {
+            let jobs = store.Store.job_page(auth.scope, status, 0, 201) ?? return err_code("internal", "store unavailable", rid)
+            for j in jobs {
                 ids.push(j.id)
-                id_text.push("${j.id}".clone())
+                id_text.push("${j.id}")
             }
         }
     } else {
         let raw_ids = doc_strs(text, "ids") ?? return err_code("invalid_request", "ids or all is required", rid)
-        if raw_ids.len() == 0u64 { return err_code("invalid_request", "ids must not be empty", rid) }
+        if raw_ids.len() > 200 || raw_ids.len() == 0u64 { return err_code("invalid_request", "ids must not be empty", rid) }
         for i in 0..raw_ids.len() {
             let parsed = parse_u64_text(raw_ids[i].trim()) ?? return err_code("invalid_request", "invalid job id", rid)
             if parsed == 0u64 || parsed > 9223372036854775807u64 { return err_code("invalid_request", "invalid job id", rid) }
+            if ids.contains(parsed.to_i64()) { continue }
             ids.push(parsed.to_i64())
             id_text.push("${parsed}".clone())
         }
     }
+    if ids.len() > 200 { return err_code("payload_too_large", "cancel at most 200 jobs by id", rid) }
     let res = if ids.len() == 0u64 {
         store.BulkCancelResult { affected: 0u64, queued_cancelled: 0u64, running_requested: 0u64 }
     } else {
-        store.Store.bulk_cancel_jobs(auth.scope, ids, reason, auth.subject) ?? return err_code("not_found", "one or more jobs were not found", rid)
+        try { store.Store.bulk_cancel_jobs(auth.scope, ids, reason, auth.subject)? } catch {
+            store.StoreError.NotFound { .. } => return err_code("not_found", "job not found", rid),
+            store.StoreError.Conflict { .. } => return err_code("conflict", "cancellation rejected; refresh job state and check the reason", rid),
+            err => return err_code("internal", "cancellation unavailable (${err.code()}); restore the store before retrying", rid),
+        }
     }
-    let target = join_csv(id_text)
-    if !admin_audit(auth, "job.bulk_cancel", ("ingestion_job", target), "{}") { return err_code("internal", "audit unavailable", rid) }
-    let cancelled = res.affected
-    json_ok(200u16, "{\"cancelled\":${cancelled},\"jobIds\":${jstr_array(id_text)},\"requestId\":${jq(rid)}}")
+    json_ok(200u16, "{\"cancelled\":${res.queued_cancelled},\"affected\":${res.affected},\"queuedCancelled\":${res.queued_cancelled},\"runningRequested\":${res.running_requested},\"jobIds\":${jstr_array(id_text)},\"requestId\":${jq(rid)}}")
 }
 
-fn join_csv(items: Vec<str>) -> str {
-    let out = ""
-    for i in 0..items.len() {
-        if i > 0u64 { out.push(",") }
-        out.push(items[i].clone())
-    }
-    out
+fn control_reason(text: str) -> Option<str> {
+    let reason = (doc_str(text, "reason") ?? "").trim()
+    if reason.is_empty() || reason.len() > 512 || has_control_chars(reason) { return .None }
+    .Some(reason)
 }
 
 pub fn handle_admin_jobs_retry(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
@@ -113,24 +98,16 @@ pub fn handle_admin_jobs_retry(cfg: ApiConfig, req: http.Request, rid: str) -> h
     let raw_id = doc_str(text, "id") ?? return err_code("invalid_request", "id is required", rid)
     let parsed = parse_u64_text(raw_id.trim()) ?? return err_code("invalid_request", "invalid job id", rid)
     if parsed == 0u64 || parsed > 9223372036854775807u64 { return err_code("invalid_request", "invalid job id", rid) }
-    let orig = match store.Store.get_job(auth.scope, parsed.to_i64()) ?? return err_code("internal", "store unavailable", rid) {
-        .Some(v) => v, .None => return err_code("not_found", "job not found", rid),
+    let _ = strict_json_object(text, ["id", "reason", "csrf_token"]) ?? return err_code("invalid_request", "invalid retry fields", rid)
+    let reason = control_reason(text) ?? return err_code("invalid_request", "explicit reason required", rid)
+    let new_id = try { store.Store.retry_job(auth.scope, parsed.to_i64(), auth.subject, reason, cfg.queue_capacity)? } catch {
+        store.StoreError.NotFound { .. } => return err_code("not_found", "job not found", rid),
+        store.StoreError.Conflict { .. } => return err_code("conflict", "retry requires a failed or partial job without live work", rid),
+        err => return queue_error(err, rid),
     }
-    if orig.state != "failed" { return err_code("conflict", "only failed jobs can be retried", rid) }
-    let now = std.sys.Clock.now()
-    let input = store.JobInput {
-        coalescing_key: "retry:${orig.id}:${now}".clone(), kind: orig.kind.clone(), priority: orig.priority,
-        attempt_budget: orig.attempt_budget, library_id: orig.library_id, requested_by: auth.subject.clone(),
-        source_kind: orig.source_kind.clone(), source_locator: orig.source_locator.clone(),
-        profile: orig.profile.clone(), version: orig.version.clone(), payload_json: orig.payload_json.clone(),
-        retry_of: Option.Some(orig.id),
-    }
-    let enq = store.Store.enqueue_job(auth.scope, input) ?? return err_code("conflict", "retry job could not be enqueued", rid)
-    let new_id = match enq { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id }
     let row = match store.Store.get_job(auth.scope, new_id) ?? return err_code("internal", "store unavailable", rid) {
         .Some(v) => v, .None => return err_code("internal", "retry job not found", rid),
     }
-    if !admin_audit(auth, "job.retry", ("ingestion_job", "${orig.id}".clone()), "{}") { return err_code("internal", "audit unavailable", rid) }
     json_ok(200u16, job_row_json(row))
 }
 
@@ -257,6 +234,13 @@ pub fn handle_admin_settings_put(cfg: ApiConfig, req: http.Request, rid: str) ->
     if !admin_csrf(req, auth, doc_str(text, "csrf_token")) { return err_code("forbidden", "csrf token required", rid) }
     let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
     if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
+    let changed = false
+    for key in policy_keys() { if body_has_key(text, key) { changed = true } }
+    if doc.root().get("policy") is .Some(node) {
+        if node.len() == 0 { return err_code("invalid_request", "policy must include changes", rid) }
+        changed = true
+    }
+    if !changed || body_has_key(text, "updatedBy") || body_has_key(text, "updatedAt") || field_str_strict(text, "csrf_token").is_none() { return err_code("invalid_request", "expected settings changes", rid) }
     let existing = load_policy(auth.scope, cfg.dcr_enabled)
     let parsed = match parse_policy_doc_strict(text, existing) {
         .Some(v) => v,
@@ -273,6 +257,5 @@ pub fn handle_admin_settings_put(cfg: ApiConfig, req: http.Request, rid: str) ->
     let json = policy_to_json(parsed, updated_at, updated_by)
     let saved = store.Store.put_settings(auth.scope, "tenant_policy", json, now, auth.subject) ?? return err_code("internal", "settings could not be saved", rid)
     if !saved { return err_code("internal", "settings could not be saved", rid) }
-    if !admin_audit(auth, "settings.update", ("tenant_settings", "tenant_policy"), "{}") { return err_code("internal", "audit unavailable", rid) }
     json_ok(200u16, policy_to_json(parsed, updated_at, updated_by))
 }

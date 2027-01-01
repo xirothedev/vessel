@@ -1,0 +1,130 @@
+namespace indexed
+
+fn jq(s: str) -> str { std.json.encode(s) }
+fn jq_opt(s: Option<str>) -> str { std.json.encode(s) }
+fn jstr_array(items: Vec<str>) -> str { std.json.encode(items) }
+fn jbool(b: bool) -> str { std.json.encode(b) }
+
+fn bounded_evidence(text: str) -> str {
+    if text.len() <= store.EVIDENCE_LIMIT { return text.clone() }
+    text[0..text.floor_char_boundary(store.EVIDENCE_LIMIT)].clone()
+}
+
+fn verdict_text(v: resolver.Verdict) -> str {
+    match v {
+        resolver.Verdict.Compatible => "compatible",
+        resolver.Verdict.NeedsMigration => "needs_migration",
+        resolver.Verdict.Incompatible => "incompatible",
+        resolver.Verdict.Unknown => "unknown",
+    }
+}
+
+fn dependency_kind_text(k: resolver.DependencyKind) -> str {
+    match k {
+        resolver.DependencyKind.Dependency => "dependency",
+        resolver.DependencyKind.Dev => "dev",
+        resolver.DependencyKind.Optional => "optional",
+        resolver.DependencyKind.Peer => "peer",
+        resolver.DependencyKind.Workspace => "workspace",
+        resolver.DependencyKind.Override => "override",
+        resolver.DependencyKind.Runtime => "runtime",
+    }
+}
+
+fn constraint_eval_text(e: resolver.ConstraintEval) -> str {
+    match e {
+        resolver.ConstraintEval.Satisfied => "satisfied",
+        resolver.ConstraintEval.Unsatisfied => "unsatisfied",
+        resolver.ConstraintEval.Unknown => "unknown",
+    }
+}
+
+fn opt_u64_json(v: Option<u64>) -> str {
+    match v { .Some(n) => "$n".clone(), .None => "null" }
+}
+
+fn resolved_json(r: resolver.ResolvedPackage) -> str {
+    "{\"package\":${jq(r.package)},\"canonicalId\":${jq(r.canonical_id)},\"ecosystem\":${jq(r.ecosystem)},\"declaredSpecifier\":${jq(r.declared_specifier)},\"resolvedVersion\":${jq_opt(r.resolved_version)},\"lockfileResolved\":${jbool(r.lockfile_resolved)},\"confidenceBp\":${r.confidence_bp},\"documentationSnapshot\":${jq_opt(r.documentation_snapshot)},\"citations\":${jstr_array(r.citations)}}"
+}
+
+fn edge_json(e: resolver.CompositionEdge) -> str {
+    "{\"fromPackage\":${jq(e.from_package)},\"toPackage\":${jq(e.to_package)},\"ecosystem\":${jq(e.ecosystem)},\"rawSpecifier\":${jq(e.raw_specifier)},\"resolvedVersion\":${jq_opt(e.resolved_version)},\"dependencyKind\":${jq(dependency_kind_text(e.dependency_kind))},\"lockPath\":${jq_opt(e.lock_path)},\"sourcePath\":${jq(e.source_path)},\"sourceLine\":${opt_u64_json(e.source_line)},\"confidenceBp\":${e.confidence_bp}}"
+}
+
+fn constraint_json(c: resolver.SourcedConstraint) -> str {
+    "{\"libraryId\":${jq(c.library_id)},\"targetPackage\":${jq(c.target_package)},\"targetEcosystem\":${jq(c.target_ecosystem)},\"targetRange\":${jq(c.target_range)},\"constraintKind\":${jq(c.constraint_kind)},\"rawRequirement\":${jq(c.raw_requirement)},\"evaluation\":${jq(constraint_eval_text(c.evaluation))},\"citation\":${jq(c.citation)},\"source\":${jq(c.source)}}"
+}
+
+fn conflict_json(c: resolver.CompositionConflict) -> str {
+    "{\"left\":${jq(c.left)},\"right\":${jq(c.right)},\"reason\":${jq(c.reason)},\"citation\":${jq(c.citation)}}"
+}
+
+fn recipe_step_json(s: resolver.CompositionRecipeStep) -> str {
+    "{\"ordinal\":${s.ordinal},\"title\":${jq(s.title)},\"body\":${jq(s.body)},\"citation\":${jq(s.citation)}}"
+}
+
+fn recipe_json(r: resolver.CompositionRecipe) -> str {
+    let steps = "["
+    for i in 0..r.steps.len() {
+        if i > 0u64 { steps.push(",") }
+        steps.push(recipe_step_json(r.steps[i].clone()))
+    }
+    steps.push("]")
+    "{\"recipeKey\":${jq(r.recipe_key)},\"recipeVersion\":${r.recipe_version},\"title\":${jq(r.title)},\"description\":${jq(r.description)},\"libraries\":${jstr_array(r.libraries)},\"steps\":$steps,\"confidenceBp\":${r.confidence_bp},\"citations\":${jstr_array(r.citations)}}"
+}
+
+fn composition_body_json(c: resolver.CompositionResult) -> str {
+    let resolved = "["
+    for i in 0..c.resolved.len() { if i > 0u64 { resolved.push(",") }; resolved.push(resolved_json(c.resolved[i].clone())) }
+    resolved.push("]")
+    let edges = "["
+    for i in 0..c.edges.len() { if i > 0u64 { edges.push(",") }; edges.push(edge_json(c.edges[i].clone())) }
+    edges.push("]")
+    let constraints = "["
+    for i in 0..c.constraints.len() { if i > 0u64 { constraints.push(",") }; constraints.push(constraint_json(c.constraints[i].clone())) }
+    constraints.push("]")
+    let conflicts = "["
+    for i in 0..c.conflicts.len() { if i > 0u64 { conflicts.push(",") }; conflicts.push(conflict_json(c.conflicts[i].clone())) }
+    conflicts.push("]")
+    let recipes = "["
+    for i in 0..c.recipes.len() { if i > 0u64 { recipes.push(",") }; recipes.push(recipe_json(c.recipes[i].clone())) }
+    recipes.push("]")
+    "{\"requested\":${jstr_array(c.requested)},\"resolved\":$resolved,\"documentationSnapshots\":${jstr_array(c.documentation_snapshots)},\"edges\":$edges,\"constraints\":$constraints,\"conflicts\":$conflicts,\"verdict\":${jq(verdict_text(c.verdict))},\"recipes\":$recipes,\"confidenceBp\":${c.confidence_bp},\"warnings\":${jstr_array(c.warnings)},\"citations\":${jstr_array(c.citations)}}"
+}
+
+fn citation_objects(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("{\"id\":\"cite:${i}\",\"note\":${jq(items[i].clone())}}")
+    }
+    out.push("]")
+    out
+}
+
+fn warning_objects(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("{\"code\":\"warning\",\"message\":${jq(items[i].clone())}}")
+    }
+    out.push("]")
+    out
+}
+
+fn next_step_objects(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("{\"kind\":\"doc\",\"label\":\"Next step\",\"value\":${jq(items[i].clone())}}")
+    }
+    out.push("]")
+    out
+}
+
+pub fn answer_with_library(rid: str, status: str, c: resolver.CompositionResult) -> str {
+    let comp = composition_body_json(c)
+    let cites = citation_objects(c.citations)
+    let warns = warning_objects(c.warnings)
+    "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":${jq(status)},\"requestId\":${jq(rid)},\"composition\":$comp,\"citations\":$cites,\"warnings\":$warns,\"nextSteps\":[]}"
+}

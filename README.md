@@ -42,6 +42,17 @@ bun run build
 - `bun run format` — format files with Bun
 - `blood check`, `blood test`, `blood lint` — Blood workspace commands
 
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on pull requests, pushes to `main`, and manual dispatch:
+
+- `Quality gates` (`quality`) — locked Bun install, pinned Blood CLI (SHA-256 verified), Next.js typegen with a clean-tree guard, tracked-file format/whitespace checks, actionlint workflow validation, lint, typecheck, tests, and full workspace build.
+- `Postgres 17 + Redis parity` (`postgres-redis-parity`, depends on `quality`) — `scripts/test-pg.sh` against a Postgres 17 service container and a Redis 7 service (`VESSEL_TEST_REDIS_URL`); no skipped parity tests and cleanup is verified. The Postgres service uses trust auth and is CI-isolated/ephemeral.
+
+Recommended branch-protection required checks: `Quality gates` and `Postgres 17 + Redis parity`.
+
+Optional manual/scheduled storage benchmarks live in `.github/workflows/bench.yml` (artifacts uploaded; not required for PRs). No deployment or release workflows are included here (tracked separately in #36).
+
 ## License
 
 Vessel is source-available under the [Business Source License 1.1](./LICENSE).

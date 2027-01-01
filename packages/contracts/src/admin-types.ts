@@ -47,17 +47,22 @@ export interface QueueControl {
   draining?: boolean;
   requestId?: string;
 }
-export interface BulkCancel {
+export interface ControlReason {
+  reason: string;
+}
+export interface BulkCancel extends ControlReason {
   ids?: string[];
   all?: boolean;
-  reason?: string;
 }
 export interface BulkCancelResult {
   cancelled: number;
+  affected: number;
+  queuedCancelled: number;
+  runningRequested: number;
   jobIds?: string[];
   requestId?: string;
 }
-export interface JobRetry {
+export interface JobRetry extends ControlReason {
   id: string;
 }
 export interface Diagnostics {

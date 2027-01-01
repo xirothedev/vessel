@@ -3,18 +3,6 @@ namespace store
 pub const DEFAULT_PAGE: u64 = 50
 pub const MAX_PAGE: u64 = 200
 
-priv fn encode_after(id: i64) -> str {
-    std.text.to_hex(std.bytes.of_str("r1:$id"))
-}
-
-priv fn decode_after(token: str) -> i64 fails { StoreError } {
-    let bad = StoreError.Conflict { detail: "invalid cursor" }
-    let raw = std.text.from_hex(token) catch { std.Malformed => fail bad.clone() }
-    let text = std.text.from_utf8(raw) catch { std.Malformed => fail bad.clone() }
-    if !text.starts_with("r1:") { fail bad.clone() }
-    std.num.parse_i64(text[3..text.len()].clone()) catch { _ => fail bad.clone() }
-}
-
 /// Dependents of a library over `package_relations`. Rows are ordered by relation ID, so a cursor is
 /// the last ID returned and pages never repeat or skip. Both the edge and its dependent library must
 /// be visible to the scope: a public query never reads a private edge.
@@ -31,7 +19,7 @@ pub fn sq_dependents(cfg: SqliteConfig, q: DependentQuery) -> DependentPage need
     let empty = DependentPage { rows: [], next_cursor: .None }
     if target.len() == 0 { return empty }
     let after = match q.cursor {
-        .Some(t) => decode_after(t)?
+        .Some(t) => dependent_after(q, t)?
         .None => 0
     }
     let limit = if q.limit == 0 { DEFAULT_PAGE } else { std.num.min(q.limit, MAX_PAGE) }
@@ -44,7 +32,7 @@ pub fn sq_dependents(cfg: SqliteConfig, q: DependentQuery) -> DependentPage need
         for v in [vi(cell_i64(target, r, 0)), vt(cell_str(target, r, 1)), vt(cell_str(target, r, 2))] { p.push(v.clone()) }
         matches.push("pr.target_library_id = ?${n + 1} OR (pr.target_library_id IS NULL AND pr.target_ecosystem = ?${n + 2} AND pr.target_package = ?${n + 3})")
     }
-    let sql = "SELECT pr.id, pr.source_library_id, l.canonical_id, l.package_name, sv.raw_version, pr.relation_kind, pr.specifier, pr.resolved_version, pr.provenance, pr.citation, pr.visibility FROM package_relations pr JOIN libraries l ON l.id = pr.source_library_id LEFT JOIN library_versions sv ON sv.id = pr.source_version_id WHERE pr.id > ?1 AND pr.scope_key IN ($marks) AND l.scope_key IN ($marks) AND (${std.text.join(matches, " OR ")})"
+    let sql = "SELECT pr.id, pr.source_library_id, l.canonical_id, l.package_name, sv.raw_version, pr.relation_kind, pr.specifier, pr.resolved_version, pr.provenance, pr.citation, pr.visibility FROM package_relations pr JOIN libraries l ON l.id = pr.source_library_id LEFT JOIN library_versions sv ON sv.id = pr.source_version_id AND sv.library_id = l.id AND sv.scope_key IN ($marks) WHERE pr.id > ?1 AND pr.scope_key IN ($marks) AND l.scope_key IN ($marks) AND (${std.text.join(matches, " OR ")})"
     if q.target_version is .Some(v) {
         p.push(vt(core.normalize_version(v)))
         sql.push(" AND pr.resolved_version = ?${p.len()}")
@@ -63,6 +51,6 @@ pub fn sq_dependents(cfg: SqliteConfig, q: DependentQuery) -> DependentPage need
         specifier: cell_str(rs, k, 6), resolved_version: cell_opt_str(rs, k, 7), provenance: cell_str(rs, k, 8),
         citation: cell_opt_str(rs, k, 9), visibility: cell_str(rs, k, 10),
     } for k in 0..n]
-    let next: Option<str> = if rs.len() > limit { .Some(encode_after(rows[n - 1].relation_id)) } else { .None }
+    let next: Option<str> = if rs.len() > limit { .Some(dependent_cursor(q, rows[n - 1].relation_id)) } else { .None }
     DependentPage { rows, next_cursor: next }
 }

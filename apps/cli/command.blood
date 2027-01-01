@@ -77,7 +77,7 @@ pub fn exit_code_for_error(code: str) -> i32 {
     if code == "not_found" || code == "version_not_found" || code == "source_not_indexed" { return EXIT_NOT_FOUND }
     if code == "workspace_path_denied" || code == "insufficient_scope" || code == "unauthorized" || code == "forbidden" { return EXIT_DENIED }
     if code == "conflict" || code == "queue_paused" || code == "queue_draining" { return EXIT_CONFLICT }
-    if code == "temporarily_unavailable" || code == "preparing" || code == "code_search_unavailable" || code == "rate_limited" { return EXIT_UNAVAILABLE }
+    if code == "temporarily_unavailable" || code == "preparing" || code == "code_search_unavailable" || code == "rate_limited" || code == "queue_full" { return EXIT_UNAVAILABLE }
     EXIT_INTERNAL
 }
 

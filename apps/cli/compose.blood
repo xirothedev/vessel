@@ -1,11 +1,18 @@
 namespace vessel_cli
 
+// Preserve every path component for the no-follow reader. Only remove terminal separators.
+priv fn directory(path: str) -> str {
+    let n = path.len()
+    while n > 1 && path.byte(n - 1) == '/' { n -= 1 }
+    path[0..n].clone()
+}
+
 priv fn relative_label(path: str, roots: Vec<str>, mut base: str) -> str needs { std.sys.Host, std.sys.FsSys } fails { core.CoreError } {
     let cwd = std.sys.cwd() ?? fail core.CoreError.WorkspacePathDenied { path: "" }
     let absolute = std.path.normalize(std.path.join(cwd, path))
     let selected = ""
     for root in roots {
-        let r = std.path.normalize(root)
+        let r = root.clone()
         if r.starts_with("/") && (r == "/" || absolute.starts_with("$r/")) && r.len() > selected.len() { selected = r.clone() }
     }
     if selected.is_empty() { fail core.CoreError.WorkspacePathDenied { path: "" } }
@@ -33,11 +40,14 @@ priv fn inline_text(path: str, roots: Vec<str>) -> str needs { std.sys.Host, std
 priv fn collect(cfg: vessel_api.ApiConfig, files: Vec<str>, locks: Vec<str>, stdin: bool, workspace: Option<str>) -> resolver.CompositionResult needs { std.sys.Host, std.sys.FsSys, vessel_api.WorkspaceReader } fails { core.CoreError } {
     let manifests: Vec<resolver.ManifestInput> = []
     let lockfiles: Vec<resolver.LockfileInput> = []
-    let roots = cfg.allowed_roots.clone()
+    let checked = cfg.clone()
+    for root in mut checked.allowed_roots { root = directory(root) }
+    let roots = checked.allowed_roots.clone()
     if roots.is_empty() { roots.push(std.sys.cwd() ?? fail core.CoreError.WorkspacePathDenied { path: "" }) }
     let base = ""
-    if workspace is .Some(path) {
-        vessel_api.workspace_inputs(path, cfg, mut manifests, mut lockfiles)?
+    if workspace is .Some(raw) {
+        let path = directory(raw)
+        vessel_api.workspace_inputs(path, checked, mut manifests, mut lockfiles)?
         for m in mut manifests { m.path = relative_label(std.path.join(path, m.path), roots, mut base)? }
         for l in mut lockfiles { l.path = relative_label(std.path.join(path, l.path), roots, mut base)? }
     }
@@ -140,5 +150,5 @@ fn compose(cfg: vessel_api.ApiConfig, files: Vec<str>, locks: Vec<str>, stdin: b
         result.verdict = resolver.Verdict.Unknown
         result.warnings.push("No indexed compatibility constraints; review the resolved dependencies")
     }
-    (0, vessel_api.answer_with_library("cli", "ok", result))
+    (0, indexed.answer_with_library("cli", "ok", result))
 }

@@ -76,10 +76,7 @@ def call(path, data=None):
                 "temporarily_unavailable",
                 "Check the dependents Store and database health",
             )
-        if (
-            code == "internal"
-            and result.get("error", {}).get("message") == "store unavailable"
-        ):
+        if code == "internal":
             error("temporarily_unavailable", "Check API database health")
         error(code, "Check API permissions, job status and requested versions")
     return result
@@ -99,22 +96,9 @@ def request(args):
         query = {"libraryId": args[2], "fromVersion": option("--from")}
         if option("--to"):
             query["toVersion"] = option("--to")
-        guide = call("upgrade/guide?" + urlencode(query))
-        if not guide["upgrades"]["guide"]["changes"]:
-            encoded = base64.urlsafe_b64encode(args[2].encode()).decode().rstrip("=")
-            snapshot = call(
-                f"libraries/~{encoded}?" + urlencode({"version": query["fromVersion"]})
-            )
-            if snapshot["status"] == "ok":
-                error(
-                    "preparing",
-                    "No change evidence yet; check job status and retry after indexing",
-                )
-            error(
-                "source_not_indexed",
-                "Request indexing in Vessel, then retry the upgrade query",
-            )
-        return guide
+        if sub == "plan":
+            return call("upgrade/plan-preview", query)
+        return call("upgrade/guide?" + urlencode(query))
     if name == "job":
         if sub == "list":
             return call("admin/jobs")
@@ -148,7 +132,7 @@ def request(args):
         result["warnings"] = [
             {
                 "code": "audit_reason_unconfirmed",
-                "message": "This API revision uses a fixed queue audit reason",
+                "message": "Check the queue audit event; this helper does not verify the recorded reason",
             }
         ]
         return result

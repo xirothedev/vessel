@@ -1,0 +1,68 @@
+namespace vessel_api
+
+/// Transport inputs after authorization and protocol parsing. Cursor stays opaque;
+/// Store owns its scope/target/version/kinds binding and validation.
+pub struct DependentsInput {
+    pub library: str
+    pub version: Option<str>
+    pub kinds: Vec<str>
+    pub cursor: Option<str>
+    pub limit: u64
+}
+
+/// An answer body or an identity choice for the caller's protocol to present.
+pub enum DependentsRead {
+    Answer(str)
+    Ambiguous(Vec<str>)
+}
+
+/// No HTTP status or raw backend detail crosses this read boundary.
+pub enum DependentsError {
+    Catalog(core.CoreError)
+    VersionNotFound(indexed.Selection)
+    InvalidLimit
+    InvalidCursor
+    Unavailable { code: str }
+}
+
+/// Unmetered read for an already-authorized scope. No REST authentication,
+/// usage writes, cursor decoding, or relation-readiness claim from docs metadata.
+pub fn read_dependents(scope: core.TenantScope, input: DependentsInput, rid: str) -> DependentsRead needs { store.Store } fails { DependentsError } {
+    let result = try { indexed.catalog(scope, input.library, input.version)? } catch { err => fail DependentsError.Catalog(err) }
+    let sel = match result { .Found(s) => s, .Ambiguous(ids) => return .Ambiguous(ids) }
+    if sel.missing { fail DependentsError.VersionNotFound(sel) }
+    let version: Option<str> = if sel.requested.is_some() { sel.served.clone() } else { .None }
+    let canonical = sel.library.canonical_id.clone()
+    let cursor = input.cursor.clone()
+    let limit = input.limit
+    if limit < 1 || limit > 200 { fail DependentsError.InvalidLimit }
+    let query = store.DependentQuery { scope: scope.clone(), target: canonical.clone(), target_version: version.clone(), kinds: input.kinds.clone(), cursor: cursor.clone(), limit }
+    let page: store.DependentPage = if sel.snapshot.is_none() { store.DependentPage { rows: [], next_cursor: .None } } else { try { store.Store.dependents(query)? } catch {
+        store.StoreError.Conflict { detail } => if detail == "invalid cursor" { fail DependentsError.InvalidCursor } else { fail DependentsError.Unavailable { code: "conflict" } },
+        err => fail DependentsError.Unavailable { code: err.code() },
+    }
+    }
+    let deps = "["
+    let cites = "["
+    let first_cite = true
+    for i in 0..page.rows.len() {
+        let row = page.rows[i].clone()
+        if i > 0u64 { deps.push(",") }
+        let cite = row.citation.clone().unwrap_or("")
+        deps.push("{\"libraryId\":${jq(row.dependent_canonical_id)},\"version\":${jq_opt(row.dependent_version)},\"resolvedVersion\":${jq_opt(row.resolved_version)},\"relationKind\":${jq(row.relation_kind)},\"specifier\":${jq(row.specifier)},\"citation\":${jq(cite)}}")
+        if !cite.is_empty() {
+            if !first_cite { cites.push(",") } else { first_cite = false }
+            cites.push("{\"id\":\"rel:${row.relation_id}\",\"libraryId\":${jq(row.dependent_canonical_id)},\"path\":${jq(cite)}}")
+        }
+    }
+    deps.push("]")
+    cites.push("]")
+    let cursor_json = jq_opt(cursor)
+    let next_json = match page.next_cursor.clone() { .Some(c) => jq(c), .None => "null" }
+    let truncated = page.next_cursor.is_some()
+    let version_json = jq_opt(version)
+    let paging = "{\"cursor\":$cursor_json,\"nextCursor\":$next_json,\"truncated\":${jbool(truncated)},\"limit\":$limit}"
+    let dependents = "{\"libraryId\":${jq(canonical)},\"version\":$version_json,\"dependents\":$deps,\"paging\":$paging}"
+    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",${catalog_metadata(sel, false)},\"requestId\":${jq(rid)},\"libraryId\":${jq(canonical)},\"version\":$version_json,\"dependents\":$dependents,\"citations\":$cites,\"paging\":$paging}"
+    .Answer(body)
+}

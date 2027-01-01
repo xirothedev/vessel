@@ -12,7 +12,7 @@ export interface TenantSettingsPolicy {
   codeModeEnabled: boolean;
   experimentalEnabled: boolean;
   allowedTools: string[];
-  allowedExperimentalTools?: string[];
+  allowedExperimentalTools?: string[] | null;
   allowedScopes?: string[];
   allowedModes?: CredentialMode[];
   dcrEnabled?: boolean;
@@ -32,3 +32,11 @@ export interface TenantSettings extends TenantSettingsPolicy {
 }
 export type Settings = TenantSettings;
 export type AdminSettings = Settings;
+
+type PolicyUpdate = {
+  [K in keyof TenantSettingsPolicy]-?: Required<Pick<TenantSettingsPolicy, K>> &
+    Partial<TenantSettingsPolicy>;
+}[keyof TenantSettingsPolicy];
+export type SettingsUpdate = (PolicyUpdate | { policy: PolicyUpdate }) & {
+  csrf_token?: string;
+};

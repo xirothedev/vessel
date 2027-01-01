@@ -34,6 +34,7 @@ pub struct ApiConfig {
     pub pre_registered_clients_json: str
     pub request_max_body: u64
     pub local_tenant_id: str
+    pub queue_capacity: u64
     pub app_version: str
 }
 
@@ -63,6 +64,7 @@ pub fn default_pairs() -> Vec<(str, str)> {
         ("VESSEL_PRE_REGISTERED_CLIENTS", "[]"),
         ("VESSEL_REQUEST_MAX_BODY", "1048576"),
         ("VESSEL_LOCAL_TENANT_ID", "local"),
+        ("VESSEL_QUEUE_CAPACITY", "1000"),
         ("VESSEL_API_VERSION", "0.1.0"),
     ]
 }
@@ -85,6 +87,7 @@ fn env_keys() -> Vec<str> {
     out.push("VESSEL_PRE_REGISTERED_CLIENTS")
     out.push("VESSEL_REQUEST_MAX_BODY")
     out.push("VESSEL_LOCAL_TENANT_ID")
+    out.push("VESSEL_QUEUE_CAPACITY")
     out.push("VESSEL_API_VERSION")
     out
 }
@@ -220,6 +223,7 @@ pub fn parse_config_snapshot(s: config.Snapshot) -> ApiConfig fails { ConfigErro
     let resource = "${origin}/mcp"
     ApiConfig {
         profile,
+        queue_capacity: parse_u64(snapshot_get(s, "VESSEL_QUEUE_CAPACITY"), "VESSEL_QUEUE_CAPACITY")?,
         bind_addr: bind_addr.clone(),
         bind_port: port_u64.to_u16(),
         resource,

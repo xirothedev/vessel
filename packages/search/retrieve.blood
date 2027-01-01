@@ -29,6 +29,8 @@ pub struct SearchHit {
 
 @derive(Eq, std.Json)
 pub struct Page {
+    pub libraries: Vec<str>
+    pub snapshots: Vec<i64>
     pub hits: Vec<SearchHit>
     pub next_cursor: Option<str>
     pub used_vectors: bool
@@ -43,7 +45,7 @@ priv fn to_query(req: RetrieveRequest) -> store.SearchQuery {
     let f = req.filter.clone()
     store.SearchQuery {
         scope: f.scope.clone(), text: req.query.clone(), library_ids: f.library_ids.clone(), version: f.version.clone(),
-        language: f.language.clone(), page_kind: f.page_kind.clone(), source: f.source.clone(), ecosystem: f.ecosystem.clone(),
+        language: .None, page_kind: f.page_kind.clone(), source: f.source.clone(), ecosystem: f.ecosystem.clone(),
         include_globs: f.include_globs.clone(), exclude_globs: f.exclude_globs.clone(), pool: core.LEXICAL_POOL,
     }
 }
@@ -55,8 +57,7 @@ priv fn hit_of(c: store.Candidate) -> Hit {
     }
 }
 
-priv fn fingerprint(req: RetrieveRequest) -> str {
-    let body = "${normalize_query(req.query)}|${filter_key(req.filter)}"
+priv fn fingerprint(body: str) -> str {
     let d = std.hash.blake3(std.bytes.of_str(body))
     let v: Vec<u8> = []
     for i in 0..8 { v.push(d[i]) }
@@ -104,14 +105,21 @@ priv fn ranked(req: RetrieveRequest) -> Page needs { store.Store } fails { store
     for id in fused.ids {
         if by_key.lookup(id.clone()) is .Some(c) { out.push(SearchHit { score_bp: score_of.lookup(id.clone()) ?? 0, candidate: c }) }
     }
-    Page { hits: out, next_cursor: .None, used_vectors: fused.used_vectors, dropped_stale: fused.dropped_stale }
+    let libraries: Vec<str> = []
+    let snapshots: Vec<i64> = []
+    for hit in out {
+        let c = hit.candidate.clone()
+        if !libraries.contains(c.canonical_id) { libraries.push(c.canonical_id.clone()) }
+        if !snapshots.contains(c.snapshot_id) { snapshots.push(c.snapshot_id) }
+    }
+    Page { libraries, snapshots, hits: out, next_cursor: .None, used_vectors: fused.used_vectors, dropped_stale: fused.dropped_stale }
 }
 
 priv fn window(all: Page, offset: u64, limit: u64, scope: str, fp: str, key: str) -> Page {
     let end = std.num.min(offset + limit, all.hits.len())
     let start = std.num.min(offset, end)
     let next: Option<str> = if end < all.hits.len() { .Some(encode_cursor(Cursor { offset: end, scope: scope.clone(), query_fp: fp.clone() }, key)) } else { .None }
-    Page { hits: all.hits.slice(start, end), next_cursor: next, used_vectors: all.used_vectors, dropped_stale: all.dropped_stale }
+    Page { libraries: all.libraries.clone(), snapshots: all.snapshots.clone(), hits: all.hits.slice(start, end), next_cursor: next, used_vectors: all.used_vectors, dropped_stale: all.dropped_stale }
 }
 
 priv struct Prepared {
@@ -124,18 +132,18 @@ priv struct Prepared {
 
 priv fn prepare(req: RetrieveRequest) -> Prepared needs { store.Store } fails { store.StoreError, core.CoreError } {
     let scope = req.filter.scope.clone()
-    let fp = fingerprint(req)
-    let offset = match req.cursor.clone() {
-        .Some(t) => decode_cursor(t, req.cursor_key, Cursor { offset: 0, scope: scope.key(), query_fp: fp.clone() })?.offset
-        .None => 0
-    }
-    let limit = if req.limit == 0 { core.TOP_K } else { req.limit }
     let snaps = store.Store.active_snapshot_ids(to_query(req))?
     let rev = match req.vector.clone() {
         .Some(v) => "${v.model_revision}/${v.current_revision}"
         .None => "none"
     }
     let key = cache_key(scope.clone(), "${req.query}|vec:$rev", req.filter.clone(), ["$s" for s in snaps], "read")
+    let fp = fingerprint(key)
+    let offset = match req.cursor.clone() {
+        .Some(t) => decode_cursor(t, req.cursor_key, Cursor { offset: 0, scope: scope.key(), query_fp: fp.clone() })?.offset
+        .None => 0
+    }
+    let limit = if req.limit == 0 { core.TOP_K } else { req.limit }
     Prepared { scope, fp, offset, limit, key }
 }
 

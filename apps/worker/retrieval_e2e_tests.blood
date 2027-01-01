@@ -1,7 +1,7 @@
 namespace vessel_worker
 
 fn job3(key: str, kind: str, locator: str, version: str, payload: str) -> store.JobInput {
-    store.JobInput { coalescing_key: key.clone(), kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: payload.clone(), retry_of: .None }
+    store.JobInput { coalescing_key: key.clone(), kind: "fixture", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: kind.clone(), source_locator: locator.clone(), profile: "default", version: version.clone(), payload_json: "{\"schemaVersion\":1,\"fixtureContent\":${std.json.encode(payload)}}", retry_of: .None }
 }
 
 pub fn real_bm25_ids_pub(scope: core.TenantScope, query: str) -> Vec<str> needs { store.Store } fails { store.StoreError } {

@@ -8,6 +8,7 @@ Package {
         Dep { name: "core" }
         Dep { name: "ingest" }
         Dep { name: "resolver" }
+        Dep { name: "indexed", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }
         Dep { name: "vessel-api", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
         Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }
         Dep { name: "store", caps: [.Clock, .Fs, .Net, .Random, .Stdio], allow_ffi: true }

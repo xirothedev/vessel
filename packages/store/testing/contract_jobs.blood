@@ -39,6 +39,7 @@ priv fn error_of(scope: core.TenantScope, id: i64) -> Option<str> needs { Store 
 /// Queue schema behavior: coalescing, claims, leases, heartbeats, retries within the attempt budget,
 /// cancellation, attempt history and scope isolation. Times are explicit so the suite is deterministic.
 pub fn contract_queue() needs { Store } fails { StoreError, ContractFailure } {
+    contract_queue_gates()?
     let ps = core.TenantScope.Public
     let a = tenant("a")
     let b = tenant("b")
@@ -100,7 +101,12 @@ pub fn contract_queue() needs { Store } fails { StoreError, ContractFailure } {
     let js = created(Store.enqueue_job(ps, job("ingest:supersede", 99, 1))?)?
     let cjs = claim(ps, "w1", 900)? ?? fail ContractFailure { case: "supersede claim" }
     expect(cjs.id == js, "claimed supersede job")?
-    expect(Store.supersede_job(ps, js, "newer")? == "running", "running supersede requested")?
+    expect_code(try Store.transition_job(ps, js, "supersede", "op", " "), "conflict", "explicit reason")?
+    let changed = Store.transition_job(ps, js, "supersede", "op", "newer")?
+    expect(changed.state == "running" && changed.affected == 1, "running supersede requested")?
+    expect(Store.transition_job(ps, js, "cancel", "op", "stop")?.affected == 0, "no overwrite")?
+    let audit = Store.list_audit_events(ps, "ingestion_job", "$js")?
+    expect(audit.len() == 1 && audit[0].actor == "op" && audit[0].action == "supersede", "one scoped audit")?
     expect(Store.heartbeat_job(ps, js, "w1", 30, 910)? == Heartbeat.Superseded && state_of(ps, js)? == "superseded", "supersede becomes terminal")?
 
     let spec = JobInput { coalescing_key: "ingest:spec", kind: "ingest", priority: 1, attempt_budget: 1, library_id: .None, requested_by: "op", source_kind: "git", source_locator: "https://github.com/x/y#abc", profile: "default", version: "1.0.0", payload_json: "{\"fixture\":true}", retry_of: .None }

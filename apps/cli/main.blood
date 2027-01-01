@@ -36,13 +36,6 @@ priv fn positive(value: str) -> bool {
     n > 0 && "$n" == value
 }
 
-priv fn valid_cursor(token: str) -> bool {
-    if token.len() > 44 { return false }
-    let raw = std.text.from_hex(token) ?? return false
-    let text = std.text.from_utf8(raw) ?? return false
-    text.starts_with("r1:") && positive(text[3..text.len()].clone())
-}
-
 priv fn validate(args: Vec<str>, cmd: Command) -> Option<(i32, str)> {
     if cmd is .Operator { name, .. } {
         if name == "restore" && (!valid(args, cmd) || !has_flag(args, "--confirm") || !has_flag(args, "--quiesced") || !has_flag(args, "--reason")) {
@@ -52,9 +45,6 @@ priv fn validate(args: Vec<str>, cmd: Command) -> Option<(i32, str)> {
     if !valid(args, cmd) { return .Some(usage()) }
     if cmd is .LibraryDependents { .. } || cmd is .UpgradeGuide { .. } || cmd is .UpgradePlan { .. } {
         if (try core.parse_canonical_id(args[2])).is_err() { return .Some(problem("invalid_id", "Use a canonical library ID")) }
-    }
-    if flag_value(args, "--cursor") is .Some(c) {
-        if !valid_cursor(c) { return .Some(problem("invalid_cursor", "Restart pagination without --cursor")) }
     }
     if flag_value(args, "--limit") is .Some(n) {
         if !positive(n) || (std.num.parse_u64(n) ?? 0) > 200 { return .Some(problem("invalid_request", "Use --limit 1 through 200")) }

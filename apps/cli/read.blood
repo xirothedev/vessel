@@ -1,73 +1,26 @@
 namespace vessel_cli
 
 fn dependents(args: Vec<str>, target: str, version: Option<str>) -> (i32, str) needs { store.Store } {
-    if (try core.parse_canonical_id(target)).is_err() { return problem("invalid_id", "Use a canonical library ID") }
     let limit = std.num.parse_u64(flag_value(args, "--limit") ?? "50") ?? return usage()
-    if limit == 0 || limit > 200 { return usage() }
-    let scope = core.TenantScope.LocalOwner
-    let lib = store.Store.find_library(scope, target) ?? return unavailable()
-    if lib.is_none() { return problem("not_found", "Library not indexed; check the catalog") }
-    let query = store.DependentQuery { scope, target: target.clone(), target_version: version.clone(), kinds: [], cursor: flag_value(args, "--cursor"), limit }
-    let page = store.Store.dependents(query) ?? return unavailable()
-    (0, vessel_api.dependents_answer("cli", query, page))
+    let input = vessel_api.DependentsInput { library: target.clone(), version: version.clone(), kinds: [], cursor: flag_value(args, "--cursor"), limit }
+    let result = try { vessel_api.read_dependents(core.TenantScope.LocalOwner, input, "cli")? } catch {
+        vessel_api.DependentsError.Catalog(err) => return problem(err.code(), err.message()),
+        vessel_api.DependentsError.VersionNotFound(_) => return problem("version_not_found", "Choose an indexed version"),
+        vessel_api.DependentsError.InvalidLimit => return usage(),
+        vessel_api.DependentsError.InvalidCursor => return problem("invalid_cursor", "Restart pagination without --cursor"),
+        vessel_api.DependentsError.Unavailable { .. } => return unavailable(),
+    }
+    match result {
+        .Answer(body) => (0, body),
+        .Ambiguous(_) => problem("conflict", "Choose one canonical library ID"),
+    }
 }
 
 fn upgrade(target: str, from: str, to: Option<str>, preview: bool) -> (i32, str) needs { store.Store } {
     let scope = core.TenantScope.LocalOwner
-    let found = store.Store.find_library(scope, target) ?? return unavailable()
-    let lib = found ?? return problem("not_found", "Library not indexed; check the catalog")
-    let start = store.Store.find_library_version(scope, lib.id, from) ?? return unavailable()
-    let version = start ?? return problem("version_not_found", "Check --from against indexed versions")
-    if to is .Some(v) {
-        let end = store.Store.find_library_version(scope, lib.id, v) ?? return unavailable()
-        if end.is_none() { return problem("version_not_found", "Check --to against indexed versions") }
-    }
-    let events = store.Store.list_change_events(scope, lib.id) ?? return unavailable()
-    let guide = vessel_api.guide_answer("cli", lib, from, to, events)
-    if guide.contains("\"changes\":[]") {
-        let snap = store.Store.active_snapshot(scope, lib.id, version.id) ?? return unavailable()
-        if snap.is_none() { return problem("source_not_indexed", "Request indexing in Vessel, then retry the upgrade query") }
-        return problem("preparing", "No change evidence yet; check job status and retry after indexing")
-    }
-    if !preview { return (0, guide) }
-    return build_preview(guide, lib.ecosystem)
-}
-
-@derive(std.Json)
-priv struct Change {
-    id: str
-    citation: Option<str>
-    summary: Option<str>
-}
-
-// Both transports consume only authenticated/local catalog guide fields, never argv evidence.
-fn build_preview(answer: str, ecosystem: str) -> (i32, str) {
-    if ecosystem.trim().is_empty() { return problem("source_not_indexed", "Catalog ecosystem missing; check indexing") }
-    let guide = vessel_api.doc_raw(vessel_api.doc_raw(answer, "upgrades"), "guide")
-    let target = vessel_api.doc_str(guide, "libraryId") ?? return unavailable()
-    let from = vessel_api.doc_str(guide, "fromVersion") ?? return unavailable()
-    let to = vessel_api.doc_str(guide, "toVersion")
-    let changes = std.json.decode<Vec<Change>>(vessel_api.doc_raw(guide, "changes")) ?? return unavailable()
-    let refs: Vec<str> = []
-    let findings: Vec<str> = []
-    let cites: Vec<str> = []
-    for event in changes {
-        if event.citation is .Some(c) {
-            if c.trim().is_empty() { continue }
-            refs.push("change:${event.id}")
-            cites.push(c.clone())
-            if event.summary is .Some(summary) { findings.push(summary.clone()) }
-        }
-    }
-    if refs.is_empty() { return problem("source_not_indexed", "No cited changes in range; check release coverage") }
-    let plan = codemod.plan_upgrade_preview(ecosystem, target, .Some(from.clone()), to, refs, "Review the cited release changes before planning.", findings, [], [], cites)
-    let data = "{\"targetLibrary\":${std.json.encode(target)},\"targetEcosystem\":${std.json.encode(plan.target_ecosystem)},\"fromVersion\":${std.json.encode(from)},\"toVersion\":${vessel_api.jq_opt(to)},\"summary\":${std.json.encode(plan.summary)},\"findings\":${std.json.encode(plan.findings)},\"evidenceRefs\":${std.json.encode(plan.evidence_refs)},\"citations\":${std.json.encode(plan.citations)},\"warnings\":[],\"unknowns\":[],\"nextSteps\":${std.json.encode(plan.next_steps)},\"applyAvailable\":false}"
-    let fields: Vec<str> = []
-    for key in ["schemaVersion", "schemaId", "status", "requestId", "libraryId", "version", "citations", "warnings", "nextSteps"] {
-        let raw = vessel_api.doc_raw(answer, key)
-        if raw.is_empty() { return unavailable() }
-        fields.push("\"$key\":$raw")
-    }
-    fields.push("\"upgrades\":{\"guide\":$guide,\"preview\":$data}")
-    (0, "{${std.text.join(fields, ",")}}")
+    let result = try {
+        if preview { indexed.preview(scope, target, .Some(from.clone()), to, "cli")? }
+        else { indexed.guide(scope, target, from, to, "cli")? }
+    } catch { err => return problem(err.code(), err.message()) }
+    (0, result)
 }

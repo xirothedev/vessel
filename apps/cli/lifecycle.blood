@@ -93,5 +93,5 @@ fn operator(args: Vec<str>, name: str, cfg: vessel_api.ApiConfig) -> (i32, str) 
         }
         return success("\"operator\":\"$name\",\"applied\":${report.applied}")
     }
-    controls(args, name)
+    controls(args, name, cfg.queue_capacity)
 }

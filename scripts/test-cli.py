@@ -12,6 +12,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
+import cli_paths
 import cli_regressions as regression
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,11 +33,17 @@ def cli(*args, code=0, data="", **options):
         check=False,
         timeout=30,
     )
-    assert result.returncode == code, (args[:2], result.returncode, code)
     for name in ("VESSEL_API_TOKEN", "VESSEL_MCP_API_KEY"):
         if name in env:
             assert env[name] not in result.stdout + result.stderr
     body = json.loads(result.stdout)
+    assert result.returncode == code, (
+        args[:3],
+        bool(options.get("VESSEL_API_URL")),
+        result.returncode,
+        code,
+        body.get("error"),
+    )
     assert body["schemaVersion"] == "1"
     COUNT += 1
     return body
@@ -54,14 +61,20 @@ def seed():
           ('public','public',1,'1.0.0','1.0.0'),('public','public',1,'2.0.0','2.0.0'),('public','public',2,'1','1');
         INSERT INTO snapshots(visibility,scope_key,library_id,version_id,source_set_key,completeness) VALUES ('public','public',1,1,'fixture','complete');
         INSERT INTO active_snapshots(visibility,scope_key,library_id,version_id,snapshot_id) VALUES ('public','public',1,1,1);
-        INSERT INTO change_events(visibility,scope_key,library_id,from_version,to_version,change_kind,summary,citation)
-          VALUES ('public','public',1,'1.0.0','2.0.0','breaking','New widget API','notes.md');
+        INSERT INTO change_events(visibility,scope_key,library_id,from_version,to_version,change_kind,summary,evidence,citation)
+          VALUES ('public','public',1,'1.0.0','2.0.0','breaking','New widget API','New widget API','notes.md');
         INSERT INTO libraries(visibility,scope_key,canonical_id,ecosystem,package_name) VALUES ('public','public','/pypi/lib','pypi','lib');
-        INSERT INTO library_versions(visibility,scope_key,library_id,raw_version,normalized_version) VALUES ('public','public',5,'1','1'),('public','public',3,'1','1');
+        INSERT INTO library_versions(visibility,scope_key,library_id,raw_version,normalized_version) VALUES ('public','public',5,'1.0.0','1.0.0'),('public','public',3,'1.0.0','1.0.0');
         INSERT INTO snapshots(visibility,scope_key,library_id,version_id,source_set_key,completeness) VALUES ('public','public',3,5,'fixture','partial');
         INSERT INTO active_snapshots(visibility,scope_key,library_id,version_id,snapshot_id) VALUES ('public','public',3,5,2);
-        INSERT INTO change_events(visibility,scope_key,library_id,from_version,to_version,change_kind,summary,citation)
-          VALUES ('public','public',5,'1','2','breaking','Python library','changes.md');
+        INSERT INTO library_versions(visibility,scope_key,library_id,raw_version,normalized_version) VALUES ('public','public',5,'2.0.0','2.0.0'),('public','public',3,'2.0.0','2.0.0');
+        INSERT INTO snapshots(visibility,scope_key,library_id,version_id,source_set_key,completeness) VALUES
+          ('public','public',1,2,'fixture','complete'),('public','public',5,4,'fixture','complete'),
+          ('public','public',5,6,'fixture','complete'),('public','public',3,7,'fixture','partial');
+        INSERT INTO active_snapshots(visibility,scope_key,library_id,version_id,snapshot_id) VALUES
+          ('public','public',1,2,3),('public','public',5,4,4),('public','public',5,6,5),('public','public',3,7,6);
+        INSERT INTO change_events(visibility,scope_key,library_id,from_version,to_version,change_kind,summary,evidence,citation)
+          VALUES ('public','public',5,'1','2','breaking','Python library','Python library','changes.md');
         INSERT INTO ingestion_jobs(tenant_id,visibility,scope_key,coalescing_key,kind,control_state,state,attempt_budget) VALUES
           ('local','private','local','one','ingest','active','queued',2),('local','private','local','two','ingest','active','failed',2);
         """)
@@ -76,10 +89,11 @@ def composition():
     lock.write_text('{"packages":{"node_modules/widget":{"version":"1.0.0"}}}')
     files = ("--manifest", package, "--lockfile", lock)
     for options in (files, files[2:], ("--workspace", DIR)):
-        row = cli(*cmd, *options, VESSEL_ALLOWED_ROOTS=str(DIR))["composition"][
-            "resolved"
-        ][0]
+        expected = cli(*cmd, *options, VESSEL_ALLOWED_ROOTS=str(DIR))["composition"]
+        row = expected["resolved"][0]
         assert row["documentationSnapshot"] == "snapshot:1" and row["lockfileResolved"]
+        actual = cli(*cmd, *options, VESSEL_ALLOWED_ROOTS=f"{DIR}/")["composition"]
+        assert actual == expected
     assert cli(*cmd, "--stdin", data=text)["composition"]["edges"]
     for args, data, error in [
         ((), "", "invalid_manifest"),
@@ -154,6 +168,7 @@ def parity():
             "--version",
             "1.0.0",
         )
+        first = args
         for name in ("a", "b"):
             local = cli(*args)
             other = cli(*args, **remote)
@@ -162,10 +177,14 @@ def parity():
             assert local == other
             assert local["dependents"]["dependents"][0]["libraryId"] == "/npm/" + name
             cursor = local["paging"]["nextCursor"]
-            args += ("--cursor", cursor)
+            if name == "a":
+                assert cursor
+                args += ("--cursor", cursor)
         assert cursor is None
         cli("queue", "pause", *regression.REASON, code=4, **remote)
         regression.parity(cli, remote)
+        for env in ({}, remote):
+            cli(*first, "--cursor", "72313a30", code=2, **env)
         assert (
             cli("upgrade", "plan", "/npm/widget", "--from", "1.0.0", **remote)[
                 "upgrades"
@@ -174,8 +193,10 @@ def parity():
         )
         with closing(sqlite3.connect(DIR / "vessel.db")) as db:
             db.execute("DROP TABLE package_relations")
-        err = cli("library", "dependents", "/npm/widget", code=6, **remote)
-        assert err["error"]["code"] == "temporarily_unavailable"
+        for page in (first, args):
+            for env in ({}, remote):
+                err = cli(*page, code=6, **env)
+                assert err["error"]["code"] == "temporarily_unavailable"
     finally:
         proc.terminate()
         proc.wait(timeout=12)
@@ -199,7 +220,14 @@ def run():
         cli("upgrade", sub, "/npm/widget", code=2)
         cli("upgrade", sub, "/npm/widget", "--from", "0", code=3)
         result = cli("upgrade", sub, "/npm/widget", "--from", "1.0.0", "--to", "2.0.0")
-        assert result["upgrades"]["guide"]["changes"][0]["summary"] == "New widget API"
+        if sub == "guide":
+            assert (
+                result["upgrades"]["guide"]["changeEvents"][0]["summary"]
+                == "New widget API"
+            )
+        else:
+            assert result["upgrades"]["guide"] is None
+            assert "New widget API" in str(result["upgrades"]["preview"]["findings"])
     assert result["upgrades"]["preview"]["applyAvailable"] is False
     assert (
         cli("upgrade", "plan", "/npm/a", "--from", "1", code=3)["error"]["code"]
@@ -207,7 +235,7 @@ def run():
     )
     cli("upgrade", "plan", "/npm/widget", "--from", "1.0.0", "--apply", code=2)
     composition()
-    regression.provenance(cli, DIR)
+    cli_paths.provenance(cli, DIR)
     regression.controls(cli, DIR)
     regression.health(cli)
     parity()

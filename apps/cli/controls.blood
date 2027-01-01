@@ -1,6 +1,6 @@
 namespace vessel_cli
 
-// Replace these post-commit writes with #46 atomic audited Store operations at integration.
+// Restore is external to Store; queue and job operations own their atomic audit.
 fn audit(action: str, target: (str, str), reason: str, meta: str) -> bool needs { store.Store } {
     let (kind, id) = target
     let _ = store.Store.record_audit_event(core.TenantScope.LocalOwner, store.AuditInput {
@@ -38,8 +38,6 @@ priv fn bulk_cancel(args: Vec<str>, reason: str) -> (i32, str) needs { store.Sto
     let requested = result.running_requested
     let noop = matched - cancelled - requested
     let fields = "\"matched\":$matched,\"cancelled\":$cancelled,\"requested\":$requested,\"noop\":$noop"
-    let target = "local:$state:$source:$library"
-    if !audit("job.bulk_cancel", ("ingestion_job", target), reason, "{$fields}") { return problem("internal", "Check bulk cancellation state; audit failed") }
     success(fields)
 }
 
@@ -60,7 +58,17 @@ priv fn diagnostics() -> (i32, str) needs { store.Store } {
     let queue = vessel_api.doc_raw(body, "queue")
     success("\"queue\":$queue,\"readiness\":$body,\"jobCounts\":${std.json.encode(counts)},\"leased\":$leases,\"cancelRequested\":$pending,\"sidecars\":{\"checked\":false}")
 }
-priv fn job(args: Vec<str>, sub: str) -> (i32, str) needs { store.Store, std.sys.Clock } {
+priv fn job_error(err: store.StoreError) -> (i32, str) {
+    let code = err.code()
+    if code == "queue_paused" || code == "queue_draining" {
+        let message = "Check vessel queue status after the delay; retry only after an operator resumes the queue"
+        return (exit_code_for_error(code), "{\"schemaVersion\":\"1\",\"ok\":false,\"error\":{\"code\":\"$code\",\"message\":\"$message\",\"retryAfterSeconds\":30}}")
+    }
+    if code == "conflict" || code == "not_found" || code == "queue_full" { return problem(code, "Check job state and queue capacity") }
+    unavailable()
+}
+
+priv fn job(args: Vec<str>, sub: str, capacity: u64) -> (i32, str) needs { store.Store } {
     let scope = core.TenantScope.LocalOwner
     if sub == "bulk-cancel" { return bulk_cancel(args, flag_value(args, "--reason") ?? return usage()) }
     if sub == "list" && !has_flag(args, "--id") {
@@ -77,44 +85,31 @@ priv fn job(args: Vec<str>, sub: str) -> (i32, str) needs { store.Store, std.sys
     if sub == "status" { return success(job_fields(orig)) }
     let reason = flag_value(args, "--reason") ?? return usage()
     if sub == "cancel" {
-        let queued: u64 = 0
-        let requested: u64 = 0
-        if orig.state == "queued" || (orig.state == "running" && orig.control_state != "cancel_requested") {
-            let result = store.Store.bulk_cancel_jobs(scope, [id], reason, "local-owner") ?? return unavailable()
-            queued = result.queued_cancelled
-            requested = result.running_requested
-        }
+        let result = store.Store.transition_job(scope, id, "cancel", "local-owner", reason) catch { err => return job_error(err) }
+        let queued = if result.state == "cancelled" { result.affected } else { 0 }
+        let requested = if result.state == "running" { result.affected } else { 0 }
         let outcome = if queued > 0 { "cancelled" } else if requested > 0 { "cancel_requested" } else { "noop" }
         let fields = "\"cancelled\":$queued,\"requested\":$requested,\"outcome\":\"$outcome\""
-        if !audit("job.cancel", ("ingestion_job", "$id"), reason, "{$fields}") { return problem("internal", "Check job state; audit failed") }
         return success(fields)
     }
-    if orig.state != "failed" && orig.state != "partial" { return problem("conflict", "Only failed or partial jobs can be retried") }
-    let state = store.Store.get_queue_control(scope) ?? return unavailable()
-    if state == "paused" || state == "draining" { return problem("queue_$state", "Wait for an operator to resume the queue") }
-    if state != "running" { return unavailable() }
-    let input = store.JobInput {
-        coalescing_key: "retry:$id:${std.sys.Clock.now()}", kind: orig.kind.clone(), priority: orig.priority,
-        attempt_budget: orig.attempt_budget, library_id: orig.library_id, requested_by: "local-owner",
-        source_kind: orig.source_kind.clone(), source_locator: orig.source_locator.clone(),
-        profile: orig.profile.clone(), version: orig.version.clone(), payload_json: orig.payload_json.clone(), retry_of: .Some(id),
-    }
-    let enq = store.Store.enqueue_job(scope, input) ?? return unavailable()
-    let store.Enqueued.Created { id: new_id } = enq else { return problem("conflict", "Retry already submitted; inspect job list") }
-    let meta = "{\"outcome\":\"created\",\"id\":\"$new_id\",\"retryOf\":\"$id\"}"
-    if !audit("job.retry", ("ingestion_job", "$id"), reason, meta) { return problem("internal", "Check job state; audit failed") }
+    let new_id = store.Store.retry_job(scope, id, "local-owner", reason, capacity) catch { err => return job_error(err) }
     success("\"id\":\"$new_id\",\"retryOf\":\"$id\"")
 }
 
-fn controls(args: Vec<str>, name: str) -> (i32, str) needs { store.Store, std.sys.Clock } {
+fn controls(args: Vec<str>, name: str, capacity: u64) -> (i32, str) needs { store.Store } {
     let sub = args[1].clone()
     let scope = core.TenantScope.LocalOwner
-    if name == "job" { return job(args, sub) }
+    if name == "job" { return job(args, sub, capacity) }
     if name == "diagnostics" && sub == "audit" {
         let rows = store.Store.list_audit(scope, "") ?? return unavailable()
         let events: Vec<str> = []
-        for row in rows { events.push(std.json.encode(row.action)) }
-        return success("\"actions\":[${std.text.join(events, ",")}]")
+        let actions: Vec<str> = []
+        for row in rows {
+            actions.push(row.action.clone())
+            let has_reason = !row.reason.trim().is_empty()
+            events.push("{\"id\":\"${row.id}\",\"action\":${std.json.encode(row.action)},\"targetKind\":${std.json.encode(row.target_kind)},\"reasonPresent\":$has_reason,\"createdAt\":${std.json.encode(row.created_at)}}")
+        }
+        return success("\"actions\":${std.json.encode(actions)},\"events\":[${std.text.join(events, ",")}]")
     }
     if sub == "status" { return diagnostics() }
     if name != "queue" { return usage() }
@@ -132,7 +127,6 @@ fn controls(args: Vec<str>, name: str) -> (i32, str) needs { store.Store, std.sy
     let state = match sub { "pause" => "paused", "resume" => "running", "drain" => "draining", _ => return usage() }
     let reason = flag_value(args, "--reason") ?? return usage()
     let applied = store.Store.set_queue_control(scope, state, "local-owner", reason) ?? return unavailable()
-    if !audit("queue.$sub", ("queue", "local"), reason, "{\"state\":${std.json.encode(applied)}}") { return problem("internal", "Check queue state; audit failed") }
     success("\"queue\":${std.json.encode(applied)}")
 }
 

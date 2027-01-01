@@ -32,7 +32,7 @@ pub struct PlanPreviewRequest {
 /// deterministically by ecosystem/package today.
 pub fn resolve_composition_request(req: CompositionRequest) -> CompositionResult fails { core.CoreError } {
     if req.workspace_path.is_some() {
-        check_workspace_path(req.workspace_path.clone().unwrap_or(""), req.hosted, req.allowed_roots.clone())?
+        check_workspace_path(req.workspace_path.clone().unwrap_or(""), req.hosted, req.allowed_roots)?
     }
     resolve_composition(req.requested, req.manifests, req.lockfiles, [], [], [])?
 }
@@ -40,15 +40,15 @@ pub fn resolve_composition_request(req: CompositionRequest) -> CompositionResult
 /// Build a read-only plan-upgrade preview from a request (always applyAvailable:false).
 pub fn plan_upgrade_preview_request(req: PlanPreviewRequest) -> codemod.PlanUpgradePreview {
     codemod.plan_upgrade_preview(
-        req.target_ecosystem.clone(),
-        req.target_library.clone(),
-        req.from_version.clone(),
-        req.to_version.clone(),
-        req.evidence_refs.clone(),
-        req.summary.clone(),
-        req.findings.clone(),
-        req.warnings.clone(),
-        req.unknowns.clone(),
-        req.citations.clone(),
+        req.target_ecosystem,
+        req.target_library,
+        req.from_version,
+        req.to_version,
+        req.evidence_refs,
+        req.summary,
+        req.findings,
+        req.warnings,
+        req.unknowns,
+        req.citations,
     )
 }

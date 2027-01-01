@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Run `blood test` against a throwaway Postgres database (and, when redis-server exists, a throwaway
-# Redis on an ephemeral loopback port) and tear both down afterwards.
+# Run `blood test` against a throwaway Postgres database and Redis, then tear them down afterwards.
+# Redis: uses VESSEL_TEST_REDIS_URL when set (e.g. CI service); otherwise starts a throwaway local
+# redis-server on an ephemeral loopback port when redis-server is available.
 # Usage: scripts/test-pg.sh [blood test args...]
 # Env: VESSEL_PG_ADMIN_SOCKET (default /var/run/postgresql), VESSEL_PG_PORT (default 5433).
 # Creates one owner role (BYPASSRLS, runs migrations and pg_dump), one app role (non-superuser, no
@@ -32,7 +33,9 @@ export VESSEL_TEST_PG_URL="postgresql://${NAME}_own:${OWNER_PW}@127.0.0.1:${PORT
 export VESSEL_TEST_PG_APP_URL="postgresql://${NAME}_app:${APP_PW}@127.0.0.1:${PORT}/${NAME}?sslmode=disable"
 export VESSEL_TEST_PG_APP_ROLE="${NAME}_app"
 export VESSEL_TEST_PG_SOCKET="$SOCK"
-if command -v redis-server >/dev/null 2>&1; then
+if [ -n "${VESSEL_TEST_REDIS_URL:-}" ]; then
+  : # Use the caller-provided Redis (e.g. CI service); do not start a local server.
+elif command -v redis-server >/dev/null 2>&1; then
   RPORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
   redis-server --port "$RPORT" --bind 127.0.0.1 --save "" --appendonly no --daemonize no >/dev/null 2>&1 &
   REDIS_PID=$!

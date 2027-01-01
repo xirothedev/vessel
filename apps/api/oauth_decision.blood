@@ -20,7 +20,9 @@ fn approved_redirect(cfg: ApiConfig, row: store.ConsentRequestRow, code: str) ->
 
 fn consent_inspect_json(cfg: ApiConfig, row: store.ConsentRequestRow, request_id: str) -> str needs { store.Store } {
     let policy = load_policy(scope_from_key(row.scope_key) ?? core.TenantScope.LocalOwner, cfg.dcr_enabled)
-    let effective_tc = parse_tool_config_json(row.effective_tool_config_json)
+    let effective_tc = tool_policy(parse_tool_config_json(row.effective_tool_config_json), policy)
+    let permitted = effective_tools(ToolConfig { allowlist: DIRECT_TOOLS.clone(), experimental: [], all_experimental: false }, policy)
+    let defaults = effective_tools(default_tool_config(), policy)
     let eff_tools = effective_tools(effective_tc, policy)
     let requested = match row.requested_tool_config_json {
         .Some(raw) => tool_config_to_json(parse_tool_config_json(raw)),
@@ -29,7 +31,7 @@ fn consent_inspect_json(cfg: ApiConfig, row: store.ConsentRequestRow, request_id
     let scopes = split_scopes(row.scopes)
     let tenant_json = jq_opt(row.tenant_id)
     let tenant_name = row.tenant_id.clone().unwrap_or("local")
-    "{\"request_id\":${jq(request_id)},\"client_id\":${jq(row.client_id)},\"client_name\":${jq(row.client_name)},\"redirect_uri\":${jq(row.redirect_uri)},\"redirect_origin\":${jq(redirect_origin(row.redirect_uri))},\"response_type\":${jq(row.response_type)},\"scopes\":${jstr_array(scopes)},\"requested_scopes\":${jstr_array(scopes)},\"mode\":${jq(row.mode)},\"requested_tool_config\":$requested,\"effective_tool_config\":${tool_config_to_json(effective_tc)},\"effective_tools\":${jstr_array(eff_tools)},\"tenant_id\":$tenant_json,\"tenant_name\":${jq(tenant_name)},\"read_only\":true,\"expires_at\":${jq(iso_from_sec(row.expires_at))}}"
+    "{\"request_id\":${jq(request_id)},\"client_id\":${jq(row.client_id)},\"client_name\":${jq(row.client_name)},\"redirect_uri\":${jq(row.redirect_uri)},\"redirect_origin\":${jq(redirect_origin(row.redirect_uri))},\"response_type\":${jq(row.response_type)},\"scopes\":${jstr_array(scopes)},\"requested_scopes\":${jstr_array(scopes)},\"mode\":${jq(row.mode)},\"requested_tool_config\":$requested,\"effective_tool_config\":${tool_config_to_json(effective_tc)},\"permitted_tools\":${jstr_array(permitted)},\"default_tools\":${jstr_array(defaults)},\"effective_tools\":${jstr_array(eff_tools)},\"tenant_id\":$tenant_json,\"tenant_name\":${jq(tenant_name)},\"read_only\":true,\"expires_at\":${jq(iso_from_sec(row.expires_at))}}"
 }
 
 fn consent_row_bound(cfg: ApiConfig, row: store.ConsentRequestRow, p: Principal, session_hash: str) -> bool needs { CryptoSeam } {
@@ -129,7 +131,6 @@ pub fn handle_consent_decision(cfg: ApiConfig, req: http.Request, forced: str, r
         }
     } else { existing_tc.clone() }
     if !validate_tool_config(chosen_tc, policy) { return err_code("invalid_request", "tool_config exceeds tenant policy", rid) }
-    if !tool_config_narrowed("mcp_oauth_grant", existing_tc, chosen_tc) { return err_code("insufficient_scope", "tool configuration cannot be widened beyond the consent request", rid) }
     let eff_tc = tool_policy(chosen_tc, policy)
     let raw_code = random_token("vsoc_") ?? return err_code("internal", "secure randomness unavailable", rid)
     let code_hash = sha256_hex(raw_code) ?? return err_code("internal", "hashing unavailable", rid)

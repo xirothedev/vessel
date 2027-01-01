@@ -87,9 +87,13 @@ pub fn handle_admin_sources_create(cfg: ApiConfig, req: http.Request, rid: str) 
     if kind.trim().len() == 0u64 || kind.len() > 64u64 { return err_code("invalid_request", "kind must be 1..64 chars", rid) }
     let raw = doc_str(text, "rawLocator") ?? (doc_str(text, "locator") ?? "")
     if raw.trim().len() == 0u64 { return err_code("invalid_request", "rawLocator is required", rid) }
-    let canonical = doc_str(text, "canonicalLocator") ?? raw.clone()
+    let canonical = ingest.canonicalize_url(raw)
     let profile = doc_str(text, "crawlProfile") ?? "default"
+    let parsed = ingest.parse_source_kind(kind) ?? return err_code("invalid_request", "invalid source kind", rid)
+    if !valid_source_locator(cfg, parsed, raw) || ingest.parse_crawl_profile(profile).is_none() || (doc_str(text, "canonicalLocator") ?? canonical.clone()) != canonical { return err_code("invalid_request", "invalid locator or profile", rid) }
+    if field_bool_strict(text, "enabled").is_none() { return err_code("invalid_request", "enabled must be boolean", rid) }
     let meta_raw = doc_raw(text, "metadata")
+    if meta_raw.len() > 8192 { return err_code("invalid_request", "metadata exceeds limit", rid) }
     let meta = if meta_raw == "null" { "{}" } else if meta_raw.trim().starts_with("{") { meta_raw } else { return err_code("invalid_request", "metadata must be an object", rid) }
     let library_id: Option<i64> = Option.None
     match doc_str(text, "libraryId") {
@@ -102,20 +106,12 @@ pub fn handle_admin_sources_create(cfg: ApiConfig, req: http.Request, rid: str) 
         .None => (),
     }
     let input = store.AdminSourceInput {
+        actor: auth.subject.clone(), enabled: doc_bool(text, "enabled") ?? true,
         library_id, kind: kind.clone(), raw_locator: raw.clone(), canonical_locator: canonical,
         crawl_profile: profile, metadata_json: meta,
     }
     let row = store.Store.create_source(auth.scope, input) ?? return err_code("conflict", "source could not be created", rid)
-    let mut_row = row.clone()
-    if doc_bool(text, "enabled") is .Some(false) {
-        let disabled_opt: Option<store.SourceRow> = store.Store.set_source_enabled(auth.scope, row.id, false) ?? Option.None
-        match disabled_opt {
-            .Some(v) => mut_row = v,
-            .None => (),
-        }
-    }
-    if !admin_audit(auth, "source.create", ("source", "${row.id}"), "{}") { return err_code("internal", "audit unavailable", rid) }
-    json_ok(201u16, admin_source_json(mut_row))
+    json_ok(201u16, admin_source_json(row))
 }
 
 pub fn handle_admin_source_get(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
@@ -148,21 +144,22 @@ pub fn handle_admin_source_update(cfg: ApiConfig, req: http.Request, rid: str) -
     let existing = match store.Store.get_source(auth.scope, id.to_i64()) ?? return err_code("internal", "store unavailable", rid) {
         .Some(v) => v, .None => return err_code("not_found", "source not found", rid),
     }
+    if !node_keys_allowed(doc.root(), ["rawLocator", "canonicalLocator", "crawlProfile", "metadata", "enabled"]) || node_duplicate_keys(doc.root()) || doc.root().len() == 0 { return err_code("invalid_request", "expected source fields", rid) }
+    for key in ["rawLocator", "canonicalLocator", "crawlProfile"] { if field_str_strict(text, key).is_none() { return err_code("invalid_request", "invalid source field", rid) } }
+    if doc.root().get("metadata") is .Some(meta) { if !meta.is_object() { return err_code("invalid_request", "metadata must be an object", rid) } }
     let raw = doc_str(text, "rawLocator") ?? existing.raw_locator.clone()
-    let canonical = doc_str(text, "canonicalLocator") ?? existing.canonical_locator.clone()
+    let kind = existing.kind.clone()
+    let canonical = ingest.canonicalize_url(raw)
     let profile = doc_str(text, "crawlProfile") ?? (existing.crawl_profile.clone() ?? "default")
+    let parsed = ingest.parse_source_kind(kind) ?? return err_code("invalid_request", "invalid source kind", rid)
+    if !valid_source_locator(cfg, parsed, raw) || ingest.parse_crawl_profile(profile).is_none() || (doc_str(text, "canonicalLocator") ?? canonical.clone()) != canonical { return err_code("invalid_request", "invalid locator or profile", rid) }
+    if field_bool_strict(text, "enabled").is_none() { return err_code("invalid_request", "enabled must be boolean", rid) }
     let meta_raw = doc_raw(text, "metadata")
+    if meta_raw.len() > 8192 { return err_code("invalid_request", "metadata exceeds limit", rid) }
     let meta = if meta_raw == "null" { existing.metadata_json.clone() ?? "{}" } else if meta_raw.trim().starts_with("{") { meta_raw } else { return err_code("invalid_request", "metadata must be an object", rid) }
     if raw.trim().len() == 0u64 { return err_code("invalid_request", "rawLocator must not be empty", rid) }
-    let updated = store.Store.update_source(auth.scope, id.to_i64(), store.AdminSourceUpdate { raw_locator: raw, canonical_locator: canonical, crawl_profile: profile, metadata_json: meta }) ?? return err_code("internal", "store unavailable", rid)
+    let updated = store.Store.update_source(auth.scope, id.to_i64(), store.AdminSourceUpdate { actor: auth.subject.clone(), enabled: doc_bool(text, "enabled") ?? existing.enabled, raw_locator: raw, canonical_locator: canonical, crawl_profile: profile, metadata_json: meta }) ?? return err_code("internal", "store unavailable", rid)
     let mut_row = match updated { .Some(v) => v, .None => return err_code("not_found", "source not found", rid) }
-    if doc_bool(text, "enabled") is .Some(b) {
-        let en_opt: Option<store.SourceRow> = store.Store.set_source_enabled(auth.scope, id.to_i64(), b) ?? Option.None
-        match en_opt {
-            .Some(v) => mut_row = v, .None => (),
-        }
-    }
-    if !admin_audit(auth, "source.update", ("source", "$id"), "{}") { return err_code("internal", "audit unavailable", rid) }
     json_ok(200u16, admin_source_json(mut_row))
 }
 
@@ -176,10 +173,8 @@ pub fn handle_admin_source_enable(cfg: ApiConfig, req: http.Request, rid: str, e
     let raw = decode_path_param(req, 0u64) ?? return err_code("invalid_request", "invalid source id", rid)
     let id = parse_u64_text(raw.trim()) ?? return err_code("invalid_request", "invalid source id", rid)
     if id == 0u64 || id > 9223372036854775807u64 { return err_code("invalid_request", "invalid source id", rid) }
-    let row_opt = store.Store.set_source_enabled(auth.scope, id.to_i64(), enabled) ?? return err_code("internal", "store unavailable", rid)
+    let row_opt = store.Store.set_source_enabled(auth.scope, id.to_i64(), enabled, auth.subject) ?? return err_code("internal", "store unavailable", rid)
     let row = match row_opt { .Some(v) => v, .None => return err_code("not_found", "source not found", rid) }
-    let action = if enabled { "source.enable" } else { "source.disable" }
-    if !admin_audit(auth, action, ("source", "$id"), "{}") { return err_code("internal", "audit unavailable", rid) }
     json_ok(200u16, admin_source_json(row))
 }
 

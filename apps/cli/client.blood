@@ -10,7 +10,7 @@ priv fn install_dir() -> Option<str> needs { std.sys.Env } {
 // Do not pass unrelated credentials (including model keys) to client helpers.
 priv fn environment(keys: Vec<str>) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
-    for key in ["PATH", "HOME", "VESSEL_INSTALL_DIR"] {
+    for key in ["PATH", "HOME", "TMPDIR", "VESSEL_INSTALL_DIR"] {
         if std.sys.Env.var(key) is .Some(v) { out.push("$key=$v") }
     }
     for key in keys {
@@ -68,14 +68,6 @@ fn remote(args: Vec<str>) -> (i32, str) needs { std.sys.Host } {
         let queued = vessel_api.doc_u64(body, "queued") ?? return unavailable()
         let running = vessel_api.doc_u64(body, "running") ?? return unavailable()
         return success("$plan,\"queued\":$queued,\"running\":$running")
-    }
-    if args[0] == "upgrade" && args[1] == "plan" {
-        let canonical = vessel_api.doc_str(body, "libraryId") ?? return unavailable()
-        let id = core.parse_canonical_id(canonical) ?? return unavailable()
-        let eco = if !id.ecosystem.is_empty() { id.ecosystem.clone() } else {
-            match id.owner { "npm" | "pypi" | "cargo" | "go" => id.owner.clone(), _ => "" }
-        }
-        return build_preview(body, eco)
     }
     (code, body)
 }

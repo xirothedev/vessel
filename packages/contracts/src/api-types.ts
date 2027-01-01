@@ -69,12 +69,14 @@ export interface PlanPreviewRequest {
 export type JobStatus =
   | "queued"
   | "running"
-  | "paused"
-  | "draining"
+  | "partial"
+  | "superseded"
   | "done"
   | "failed"
   | "cancelled";
 export interface Job {
+  retryOf?: string | null;
+  coalesced?: boolean;
   id: string;
   kind: string;
   status: JobStatus;
@@ -95,15 +97,17 @@ export interface JobList {
   jobs: Job[];
   paging?: Paging;
 }
-export interface JobCreate {
-  kind: string;
-  sourceId?: string;
-  sourceKind?: string;
+type JobSourceKind = "registry" | "local_dir" | "docs_site" | "git" | "openapi";
+export type JobCreate = (
+  | { sourceId: string; sourceKind?: JobSourceKind; locator?: string }
+  | { sourceId?: string; sourceKind: JobSourceKind; locator: string }
+) & {
+  version?: string;
+  kind: "ingest" | "index";
   libraryId?: string;
-  locator?: string;
-  crawlProfile?: string;
+  crawlProfile?: "default" | "quick";
   metadata?: Record<string, unknown>;
-}
+};
 export interface McpRequest {
   jsonrpc: "2.0";
   id?: string | number | null;
@@ -117,6 +121,7 @@ export interface McpResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 export interface LibraryQuery {
+  limit?: number;
   version?: string;
   cursor?: string;
   include?: string;
@@ -132,6 +137,7 @@ export interface SearchQuery {
   query?: string;
   library?: string;
   libraries?: string;
+  pathGlob?: string;
   ecosystem?: string;
   version?: string;
   language?: string;

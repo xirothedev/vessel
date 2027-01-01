@@ -1,72 +1,112 @@
 namespace vessel_api
 
 pub fn job_row_json(row: store.JobRow) -> str {
-    let status = if row.state == "succeeded" { "done" } else if row.state == "done" || row.state == "failed" || row.state == "cancelled" || row.state == "queued" || row.state == "running" { row.state.clone() } else { "running" }
+    let status = if row.state == "succeeded" { "done" } else { row.state.clone() }
+    let retry = match row.retry_of { .Some(id) => jq("$id"), .None => "null" }
     let lib = match row.library_id { .Some(id) => jq("$id"), .None => "null" }
-    let err = if row.error.is_some() { jq("job failed; consult operator diagnostics") } else { "null" }
-    "{\"id\":\"${row.id}\",\"kind\":${jq(row.kind)},\"status\":${jq(status)},\"libraryId\":$lib,\"attempts\":${row.attempt},\"maxAttempts\":${row.attempt_budget},\"error\":$err}"
+    let err = match row.error {
+        .Some(code) => if code == "source_adapter_required" { jq("source_adapter_required: configure remote acquisition before retrying") } else if code == "invalid_source_job" { jq("invalid_source_job: check source identity and resubmit") } else { jq("job failed; consult operator diagnostics") },
+        .None => "null",
+    }
+    "{\"id\":\"${row.id}\",\"kind\":${jq(row.kind)},\"status\":${jq(status)},\"libraryId\":$lib,\"retryOf\":$retry,\"attempts\":${row.attempt},\"maxAttempts\":${row.attempt_budget},\"error\":$err}"
 }
 
-pub fn handle_jobs_list(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+pub fn handle_jobs_list(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
     let auth_opt = resolve_rest_auth(req, cfg)
     let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
     if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
-    let jobs = store.Store.list_jobs(auth.scope) ?? return err_code("internal", "store unavailable", rid)
-    let pairs = query_pairs(req)
-    let status_filter = query_get(pairs, "status")
-    let out = "["
-    let first = true
-    for i in 0..jobs.len() {
-        let j = jobs[i].clone()
-        let text = job_row_json(j)
-        if status_filter is .Some(sf) {
-            let mapped = if j.state == "succeeded" { "done" } else { j.state.clone() }
-            if mapped != sf { continue }
-        }
-        if !first { out.push(",") } else { first = false }
-        out.push(text)
-    }
-    out.push("]")
-    let body = "{\"requestId\":${jq(rid)},\"jobs\":$out}"
-    json_ok(200u16, body)
+    jobs_page(req, rid, auth.scope, "routes_jobs")
 }
 
-pub fn handle_jobs_create(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+pub fn handle_jobs_create(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { WorkspaceReader, store.Store, CryptoSeam, std.sys.Clock } {
     let auth_opt = resolve_rest_auth(req, cfg)
     let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
     if !allows_scope(auth, "api:write") { return err_code("insufficient_scope", "api:write scope required", rid) }
     if !is_json_content(req) { return err_code("invalid_request", "application/json content-type required", rid) }
     let text = body_text(req) ?? return err_code("invalid_request", "invalid body", rid)
     if !validate_csrf(req, auth, Option.None) { return err_code("forbidden", "csrf token required", rid) }
-    let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
-    if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
-    let kind = doc_str(text, "kind") ?? return err_code("invalid_request", "kind is required", rid)
-    if kind.trim().len() == 0u64 || kind.len() > 64u64 { return err_code("invalid_request", "kind must be 1..64 chars", rid) }
+    let fields: Vec<str> = ["kind", "sourceKind", "sourceId", "locator", "version", "libraryId", "crawlProfile", "metadata"]
+    let doc = strict_json_object(text, fields) ?? return err_code("invalid_request", "invalid job fields", rid)
+    for key in fields.clone() {
+        if key == "metadata" || !body_has_key(text, key) { continue }
+        let value = doc_str(text, key) ?? return err_code("invalid_request", "$key must be a string", rid)
+        if value.trim().is_empty() || value != value.trim() || value.len() > 2048 || value.contains("|") || has_control_chars(value) { return err_code("invalid_request", "invalid $key", rid) }
+    }
+    let kind = doc_str(text, "kind") ?? ""
+    if kind != "ingest" && kind != "index" { return err_code("invalid_request", "expected ingest or index job", rid) }
     let source_kind = doc_str(text, "sourceKind") ?? ""
     let locator = doc_str(text, "locator") ?? ""
-    let profile = doc_str(text, "crawlProfile") ?? "default"
-    let library_id_field = doc_str(text, "libraryId")
-    let library_id: Option<i64> = Option.None
-    match library_id_field.clone() {
-        .Some(cid) => {
-            let lib_opt: Option<store.LibraryRow> = store.Store.find_library(auth.scope, cid) ?? Option.None
-            match lib_opt { .Some(l) => { library_id = Option.Some(l.id) }, .None => return err_code("not_found", "libraryId not found", rid) }
-        },
-        .None => (),
+    let library_id: Option<i64> = .None
+    if doc_str(text, "libraryId") is .Some(cid) {
+        if (try core.parse_canonical_id(cid)).is_err() { return err_code("invalid_id", "invalid libraryId", rid) }
+        let found = store.Store.find_library(auth.scope, cid) ?? return err_code("internal", "catalog unavailable", rid)
+        let lib = found ?? return err_code("not_found", "library not found", rid)
+        library_id = .Some(lib.id)
     }
-    let meta_raw = doc_raw(text, "metadata")
-    let payload_json = if meta_raw == "null" { "{}" } else { meta_raw }
-    let coalescing = "api:${kind}:${source_kind}:${locator}:${profile}".clone()
+    let configured: Option<store.SourceRow> = .None
+    if doc_str(text, "sourceId") is .Some(raw) {
+        let id = parse_u64_text(raw) ?? 0u64
+        if id == 0 || id > 9223372036854775807u64 { return err_code("invalid_request", "invalid sourceId", rid) }
+        configured = store.Store.get_source(auth.scope, id.to_i64()) ?? return err_code("internal", "source unavailable", rid)
+        if configured.is_none() { return err_code("not_found", "source not found", rid) }
+    } else {
+        configured = store.Store.source_by_locator(auth.scope, source_kind, ingest.canonicalize_url(locator)) ?? return err_code("internal", "source unavailable", rid)
+    }
+    let profile = doc_str(text, "crawlProfile") ?? "default"
+    if configured is .Some(row) {
+        if !row.enabled || row.scope_key != auth.scope.key() { return err_code("forbidden", "source is disabled or read-only", rid) }
+        if (!source_kind.is_empty() && source_kind != row.kind) || (!locator.is_empty() && ingest.canonicalize_url(locator) != ingest.canonicalize_url(row.raw_locator)) { return err_code("invalid_request", "source does not match locator or kind", rid) }
+        if row.library_id.is_some() {
+            if library_id.is_some() && row.library_id != library_id { return err_code("invalid_request", "source does not match library", rid) }
+            library_id = row.library_id
+        }
+        locator = row.raw_locator.clone()
+        source_kind = row.kind.clone()
+        if !body_has_key(text, "crawlProfile") { profile = row.crawl_profile.clone() ?? "default" }
+    }
+    let parsed = ingest.parse_source_kind(source_kind) ?? return err_code("invalid_request", "unknown source kind", rid)
+    if !valid_source_locator(cfg, parsed, locator) { return err_code("invalid_request", "invalid source locator", rid) }
+    if source_kind == "local_dir" && (!allows_scope(auth, "admin") || cfg.profile == DeploymentProfile.Hosted) { return err_code("forbidden", "local source requires operator access", rid) }
+    if source_kind == "local_dir" {
+        let empty: Vec<u8> = []
+        if WorkspaceReader.read(std.bytes.of_str(ingest.normalize_path(locator)), mut empty) != 0 { return err_code("workspace_path_denied", "local directory unavailable", rid) }
+    }
+    let crawl = ingest.parse_crawl_profile(profile) ?? return err_code("invalid_request", "unknown crawl profile", rid)
+    if profile == "deep" { return err_code("forbidden", "deep requires operator override and reason", rid) }
+    let version = doc_str(text, "version") ?? "0.0.0"
+    if version.len() > 128 || version.contains(" ") || version.contains("..") || version.contains("?") || version.starts_with("/") { return err_code("invalid_request", "invalid version or ref", rid) }
+    if source_kind == "registry" && !resolver.is_version(version) { return err_code("invalid_request", "registry version must be an exact release", rid) }
+    if source_kind != "git" && resolver.is_version(version) { version = core.normalize_version(version) }
+    let payload_json = "{}"
+    if doc.root().get("metadata") is .Some(meta) {
+        payload_json = doc_raw(text, "metadata")
+        if !meta.is_object() || node_duplicate_keys(meta) || payload_json.len() > 8192 || meta.len() > 32 { return err_code("invalid_request", "expected bounded metadata object", rid) }
+        for key in ["pages", "maxPages", "maxDepth"] {
+            if meta.get(key).is_none() { continue }
+            let value = doc_u64(payload_json, key) ?? 0u64
+            let cap = if key == "maxDepth" { crawl.max_depth() } else { crawl.max_pages() }
+            if value == 0 || value > cap { return err_code("invalid_request", "metadata exceeds profile", rid) }
+        }
+    }
+    let canonical = ingest.canonicalize_url(locator)
+    let coalescing = ingest.coalescing_key(auth.scope.key(), library_id ?? 0i64, "$source_kind:$canonical", version, profile)
+    let source_id = match configured { .Some(row) => row.id, .None => 0i64 }
+    payload_json = "{\"schemaVersion\":1,\"sourceId\":$source_id,\"metadata\":$payload_json}"
     let input = store.JobInput {
         coalescing_key: coalescing, kind: kind.clone(), priority: 0i64, attempt_budget: 3u64,
         library_id, requested_by: auth.subject.clone(), source_kind, source_locator: locator,
-        profile, version: doc_str(text, "version") ?? "", payload_json, retry_of: Option.None,
+        profile, version, payload_json, retry_of: Option.None,
     }
-    let enq: store.Enqueued = store.Store.enqueue_job(auth.scope, input) ?? return err_code("conflict", "job could not be enqueued", rid)
+    let enq: store.Enqueued = try { store.Store.admit_job(auth.scope, input, cfg.queue_capacity)? } catch {
+        store.StoreError.Conflict { .. } => return err_code("conflict", "job conflicts with queued work", rid),
+        err => return queue_error(err, rid),
+    }
     let job_id = match enq { store.Enqueued.Created { id } => id, store.Enqueued.Coalesced { id } => id }
-    let row_opt: Option<store.JobRow> = store.Store.get_job(auth.scope, job_id) ?? Option.None
+    let row_opt: Option<store.JobRow> = store.Store.get_job(auth.scope, job_id) ?? return err_code("internal", "job unavailable", rid)
     let row = match row_opt { .Some(r) => r, .None => return err_code("internal", "job not found after enqueue", rid) }
-    json_ok(201u16, job_row_json(row))
+    let body = job_row_json(row)
+    let reused = enq is store.Enqueued.Coalesced { .. }
+    json_ok(201u16, "${body[0..body.len() - 1]},\"coalesced\":${jbool(reused)}}")
 }
 
 pub fn handle_job_get(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
@@ -79,4 +119,50 @@ pub fn handle_job_get(cfg: ApiConfig, req: http.Request, rid: str) -> http.Respo
     let row_opt: Option<store.JobRow> = store.Store.get_job(auth.scope, id.to_i64()) ?? return err_code("internal", "store unavailable", rid)
     let row = match row_opt { .Some(v) => v, .None => return err_code("not_found", "job not found", rid) }
     json_ok(200u16, job_row_json(row))
+}
+
+fn jobs_page(req: http.Request, rid: str, scope: core.TenantScope, route: str) -> http.Response needs { ApiState, store.Store } {
+    let pairs = query_pairs(req)
+    let status = query_get(pairs, "status") ?? ""
+    let limit = parse_u64_text(query_get(pairs, "limit") ?? "50") ?? 0u64
+    if limit < 1 || limit > 200 { return err_code("invalid_request", "limit must be 1..200", rid) }
+    let states: Vec<str> = ["", "done", "failed", "running", "queued", "cancelled", "partial", "superseded"]
+    if !states.contains(status) { return err_code("invalid_request", "invalid job status", rid) }
+    let cursor = query_get(pairs, "cursor")
+    let key = ApiState.cursor_key()
+    if key.is_empty() { return err_code("internal", "paging unavailable", rid) }
+    let page = search.Cursor { scope: scope.key(), query_fp: "$route:$status", offset: 0 }
+    if cursor is .Some(token) { page.offset = (search.decode_cursor(token, key, page) ?? return err_code("invalid_cursor", "invalid job cursor", rid)).offset }
+    let state = if status == "done" { "succeeded" } else { status }
+    let rows = store.Store.job_page(scope, state, page.offset.to_i64(), limit + 1) ?? return err_code("internal", "jobs unavailable", rid)
+    let items: Vec<str> = []
+    let next: Option<str> = .None
+    for row in rows {
+        if items.len() == limit { next = .Some(search.encode_cursor(page, key)); break }
+        items.push(job_row_json(row))
+        page.offset = row.id.to_u64()
+    }
+    let paging = "{\"cursor\":${jq_opt(cursor)},\"nextCursor\":${jq_opt(next)},\"limit\":$limit,\"truncated\":${jbool(next.is_some())}}"
+    json_ok(200u16, "{\"requestId\":${jq(rid)},\"jobs\":[${std.text.join(items, ",")}],\"paging\":$paging}")
+}
+fn valid_source_locator(cfg: ApiConfig, kind: ingest.SourceKind, locator: str) -> bool {
+    if locator.len() > 2048 || locator.contains("|") || locator.contains("?") || locator.contains("..") || has_control_chars(locator) || locator.contains(" ") { return false }
+    if (try ingest.validate_source(kind, locator, cfg.allowed_roots)).is_err() { return false }
+    if kind == .LocalDir { return locator.starts_with("/") && cfg.profile != .Hosted }
+    if locator.starts_with("https://") || locator.starts_with("http://") {
+        let parts = locator.split("/")
+        return kind != .Registry && parts.len() > 2 && !parts[2].is_empty() && !parts[2].contains("@")
+    }
+    let base = locator.split("#")[0].clone()
+    let cid = if base.starts_with("/") { base } else { "/$base" }
+    (kind == .Registry || kind == .Git) && (try core.parse_canonical_id(cid)).is_ok()
+}
+fn queue_error(err: store.StoreError, rid: str) -> http.Response {
+    let message = match err {
+        store.StoreError.QueueFull => "queue at capacity",
+        store.StoreError.QueuePaused => "queue paused; wait for operator resume",
+        store.StoreError.QueueDraining => "queue draining; wait for operator resume",
+        _ => return err_code("internal", "queue unavailable", rid),
+    }
+    json_response(429u16, "{\"requestId\":${jq(rid)},\"error\":{\"code\":${jq(err.code())},\"message\":${jq(message)},\"actionable\":\"Retry after five seconds.\",\"details\":{\"retryAfterSeconds\":5}}}").with_header("Retry-After", "5")
 }

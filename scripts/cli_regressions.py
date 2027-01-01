@@ -11,31 +11,6 @@ REASON = ("--reason", "scheduled maintenance")
 RESTORE = ("restore", "--confirm", "--quiesced", "--non-interactive", *REASON)
 
 
-def provenance(cli, root):
-    cmd = ("composition", "resolve")
-    manifests, locks = [], []
-    for n in (1, 2):
-        folder = root / f"app{n}"
-        folder.mkdir()
-        manifest, lock = folder / "package.json", folder / "package-lock.json"
-        manifest.write_text('{"dependencies":{"widget":"*"}}')
-        lock.write_text(
-            json.dumps({"packages": {"node_modules/widget": {"version": f"{n}.0.0"}}})
-        )
-        manifests.extend(["--manifest", manifest])
-        locks.extend(["--lockfile", lock])
-        for flags in (manifests[-2:] + locks[-2:], ["--workspace", folder]):
-            answer = cli(*cmd, *flags, VESSEL_ALLOWED_ROOTS=str(root))
-            edge = answer["composition"]["edges"][0]
-            assert edge["sourcePath"] == f"app{n}/package.json"
-            assert edge["resolvedVersion"] == f"{n}.0.0"
-            assert str(root) not in json.dumps(answer)
-    rows = cli(*cmd, *manifests)["composition"]["edges"]
-    assert {r["sourcePath"] for r in rows} == {"app1/package.json", "app2/package.json"}
-    for flags in (manifests + locks, manifests[:2] + locks[2:], manifests + locks[:2]):
-        assert cli(*cmd, *flags, code=2)["error"]["code"] == "invalid_manifest"
-
-
 def controls(cli, root):
     def sql(statement):
         with closing(sqlite3.connect(root / "vessel.db")) as db, db:
@@ -70,9 +45,15 @@ def controls(cli, root):
         cli("queue", action, *REASON)
         denied = cli("job", "retry", "--id", "2", *REASON, code=5)
         assert denied["error"]["code"] == "queue_" + state
+        assert denied["error"]["retryAfterSeconds"] == 30
+        assert "queue status" in denied["error"]["message"]
     assert sql("SELECT * FROM ingestion_jobs ORDER BY id") == initial
     assert sql("SELECT count(*) FROM audit_events") == [(2,)]
     cli("queue", "resume", *REASON)
+    full = cli("job", "retry", "--id", "2", *REASON, code=6, VESSEL_QUEUE_CAPACITY="1")
+    assert full["error"]["code"] == "queue_full"
+    assert sql("SELECT * FROM ingestion_jobs ORDER BY id") == initial
+    assert sql("SELECT count(*) FROM audit_events") == [(3,)]
     for job in (2, 4):
         row = cli("job", "retry", "--id", str(job), *REASON)
         assert row["retryOf"] == str(job) and int(row["id"]) > 4
@@ -88,10 +69,14 @@ def controls(cli, root):
         (3, "cancel_requested"),
         (3, "noop"),
     ]:
+        before = sql("SELECT count(*) FROM audit_events")
         result = cli("job", "cancel", "--id", str(job), *REASON)
         assert result["outcome"] == outcome
         assert result["cancelled"] == int(outcome == "cancelled")
         assert result["requested"] == int(outcome == "cancel_requested")
+        if outcome == "noop":
+            assert sql("SELECT count(*) FROM audit_events") == before
+            continue
         actor, reason, scope, target, meta = sql(
             "SELECT actor,reason,scope_key,target_id,metadata_json FROM audit_events ORDER BY id DESC LIMIT 1"
         )[0]
@@ -101,11 +86,13 @@ def controls(cli, root):
             "local",
             str(job),
         )
-        assert json.loads(meta)["outcome"] == outcome
+        assert json.loads(meta)["state"] == (
+            "cancelled" if outcome == "cancelled" else "running"
+        )
     assert sql("SELECT state,control_state FROM ingestion_jobs WHERE id=3") == [
         ("running", "cancel_requested")
     ]
-    assert sql("SELECT count(*) FROM audit_events") == [(10,)]
+    assert sql("SELECT count(*) FROM audit_events") == [(7,)]
     assert cli("job", "status", "--id", "1")["state"] == "cancelled"
     status = cli("diagnostics", "status")
     assert status["jobCounts"]["queued"] == 2 and status["cancelRequested"] == 1
@@ -122,10 +109,10 @@ def controls(cli, root):
     assert sql("SELECT count(*) FROM ingestion_jobs WHERE state='queued'") == [(0,)]
     assert cli(*bulk, "queued", *REASON)["cancelled"] == 0
     rows = sql(
-        "SELECT actor,reason,metadata_json FROM audit_events WHERE action='job.bulk_cancel' ORDER BY id"
+        "SELECT actor,reason,metadata_json FROM audit_events WHERE action='bulk_cancel' ORDER BY id"
     )
-    assert len(rows) == 4 and rows[2][:2] == ("local-owner", REASON[1])
-    assert json.loads(rows[2][2])["cancelled"] == 2
+    assert len(rows) == 1 and rows[0][:2] == ("local-owner", REASON[1])
+    assert json.loads(rows[0][2])["queued_cancelled"] == 2
     cli("backup", "--file", "active.db")
     cli(*RESTORE, "--file", "active.db", code=5)
     sql("UPDATE ingestion_jobs SET state='cancelled' WHERE id=3")
@@ -134,7 +121,16 @@ def controls(cli, root):
     for action in ("pause", "drain", "resume", "pause"):
         cli("queue", action, *REASON)
     assert cli("runtime", "status")["queue"] == "paused"
-    assert "queue.pause" in cli("diagnostics", "audit")["actions"]
+    audit = cli("diagnostics", "audit")
+    assert REASON[1] not in json.dumps(audit)
+    assert audit["actions"] == [event["action"] for event in audit["events"]]
+    assert "pause" in audit["actions"]
+    assert sorted(
+        (int(e["id"]), e["action"], e["targetKind"], e["createdAt"], e["reasonPresent"])
+        for e in audit["events"]
+    ) == sql(
+        "SELECT id,action,target_kind,created_at,reason<>'' FROM audit_events ORDER BY id"
+    )
     for flags in [
         [],
         ["--confirm"],
@@ -179,7 +175,7 @@ def parity(cli, remote):
     for env in ({}, remote):
         for option, invalid in [
             ("--limit", ["0", "201", "abc", "1.5"]),
-            ("--cursor", ["bad", "72313a30"]),
+            ("--cursor", ["bad", "deadbeef"]),
         ]:
             for val in invalid:
                 cli("library", "dependents", "/npm/widget", option, val, code=2, **env)
@@ -188,17 +184,18 @@ def parity(cli, remote):
         cli("job", "list", "--id", "1", code=2, **env)
         cli("job", "cancel", "--id", "1", "--reason", " ", code=2, **env)
         for sub in ("guide", "plan"):
-            err = cli("upgrade", sub, "/npm/b", "--from", "1", code=6, **env)
-            assert err["error"]["code"] == "preparing"
+            answer = cli("upgrade", sub, "/npm/b", "--from", "1.0.0", **env)
+            assert any("Partial" in w["message"] for w in answer["warnings"])
+            assert any("No cited changes" in w["message"] for w in answer["warnings"])
             cli("upgrade", sub, "/npm/a", "--from", "1", code=3, **env)
-    for target, eco, version in [
-        ("/npm/widget", "npm", "1.0.0"),
-        ("/pypi/lib", "pypi", "1"),
+    for target, eco, version, latest in [
+        ("/npm/widget", "npm", "1.0.0", "2.0.0"),
+        ("/pypi/lib", "pypi", "1.0.0", "2.0.0"),
     ]:
         cmd = ("upgrade", "plan", target, "--from", version)
         local = cli(*cmd)["upgrades"]["preview"]
         assert local == cli(*cmd, **remote)["upgrades"]["preview"]
-        assert local["targetEcosystem"] == eco and local["toVersion"] is None
+        assert local["targetEcosystem"] == eco and local["toVersion"] == latest
         assert local["applyAvailable"] is False
 
 

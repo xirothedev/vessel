@@ -74,12 +74,40 @@ release=$(awk 'NR==1 && $1=="#" && NF==2 {print $2}' "$tmp/SHA256SUMS.txt")
 [[ $version == latest || $release == "$version" ]] || fail 'release version mismatch'
 assets=("vessel-$os-$arch" "vessel-mcp-$os-$arch" vessel-setup.py vessel-remote.py vessel-client.py vessel-update)
 names=(vessel.native vessel-mcp.native vessel-setup.py vessel-remote.py vessel-client.py vessel-update)
+checksums=()
 for asset in "${assets[@]}"; do
   expected=$(awk -v name="$asset" '$2==name && NF==2 {print $1}' "$tmp/SHA256SUMS.txt")
   [[ $expected =~ ^[a-f0-9]{64}$ ]] || fail 'expected one checksum per asset'
-  fetch "$asset"
-  actual=$(openssl dgst -sha256 <"$tmp/$asset" | awk '{print $NF}')
-  [[ -s $tmp/$asset && $expected == "$actual" ]] || fail 'artifact checksum mismatch'
+  checksums+=("$expected")
+done
+cat >"$tmp/launcher" <<'SH'
+#!/bin/bash
+set -eu
+exec python3 -I "$(dirname "$0")/vessel-client.py" "${0##*/}" "$@"
+SH
+matches() {
+  [[ -s $1 && -f $1 && ! -L $1 && -r $1 ]] || return 1
+  local digest
+  digest=$(openssl dgst -sha256 <"$1" | awk '{print $NF}') || return 1
+  [[ $digest == "$2" ]]
+}
+current() {
+  local i dest
+  [[ ! -e $dir/.vessel-update ]] || return 1
+  for i in "${!names[@]}"; do
+    dest=$dir/${names[$i]}
+    [[ -x $dest ]] && matches "$dest" "${checksums[$i]}" || return 1
+  done
+  for dest in "$dir/vessel" "$dir/vessel-mcp"; do
+    [[ -f $dest && ! -L $dest && -x $dest ]] && cmp -s "$dest" "$tmp/launcher" || return 1
+  done
+}
+# Background checks hold .vessel-check. Recheck after taking the activation
+# lock in case a manual install completed while we were downloading.
+if [[ $background == 1 && $dry != 1 ]] && current; then exit 0; fi
+for i in "${!assets[@]}"; do
+  fetch "${assets[$i]}"
+  matches "$tmp/${assets[$i]}" "${checksums[$i]}" || fail 'artifact checksum mismatch'
 done
 if [[ $dry == 1 ]]; then echo verified; exit 0; fi
 ancestor=$dir
@@ -99,6 +127,7 @@ try:
 except BlockingIOError:
     sys.exit(1)
 PY
+if [[ $background == 1 ]] && current; then exit 0; fi
 mkdir "$dir/.vessel-update" 2>/dev/null || fail 'update in progress or interrupted; inspect .vessel-update'
 stage=$dir/.vessel-update
 for i in "${!names[@]}"; do
@@ -110,12 +139,7 @@ done
 for dest in vessel vessel-mcp; do
   [[ ! -L $dir/$dest && ( ! -e $dir/$dest || -f $dir/$dest ) ]] || fail 'invalid launcher'
   if [[ -f $dir/$dest ]]; then cp -p "$dir/$dest" "$stage/old-$dest"; fi
-  cat >"$stage/$dest" <<'SH'
-#!/bin/bash
-set -eu
-exec python3 -I "$(dirname "$0")/vessel-client.py" "${0##*/}" "$@"
-SH
-  chmod 0755 "$stage/$dest"
+  install -m 0755 "$tmp/launcher" "$stage/$dest"
   names+=("$dest")
 done
 for dest in "${names[@]}"; do

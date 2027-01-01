@@ -2,6 +2,11 @@
 set -eEuo pipefail
 trap 'echo "install assertion failed at line $LINENO" >&2' ERR
 umask 077
+# Only fixture agents may be available to setup.
+export PATH=/usr/bin:/bin
+for name in claude opencode agy; do
+  if command -v "$name" >/dev/null; then exit 1; fi
+done
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -55,9 +60,11 @@ bash vessel-update >/dev/null
 [[ $(grep -c 'Vessel CLI' "$HOME/.profile") == 1 ]]
 v=$VESSEL_INSTALL_DIR/vessel
 "$v" update --json | grep -q installed
+cp "$v.native" "$root/old-cli"
+cp "$VESSEL_INSTALL_DIR/vessel-mcp.native" "$root/old-mcp"
 printf '# changed' >>"vessel-mcp-$platform"
 reject 6 "$v" update --json
-! grep -q changed "$VESSEL_INSTALL_DIR/vessel-mcp.native"
+cmp "$root/old-mcp" "$VESSEL_INSTALL_DIR/vessel-mcp.native"
 manifest
 # A failed second rename must restore the previous executable.
 mkdir "$root/tools"
@@ -70,11 +77,14 @@ chmod +x "$root/tools/mv"
 printf 'new' >>"vessel-$platform"
 manifest
 reject 6 env PATH="$root/tools:$PATH" "$v" update --json
-! cmp -s "$v.native" "vessel-$platform"
+cmp "$v.native" "$root/old-cli"
+cmp "$root/old-mcp" "$VESSEL_INSTALL_DIR/vessel-mcp.native"
+[[ ! -e $VESSEL_INSTALL_DIR/.vessel-update ]]
 cp "$v.native" "vessel-$platform"
 manifest
 export VESSEL_MCP_API_KEY=$(openssl rand -hex 20)
 export OPENAI_API_KEY=$(openssl rand -hex 20)
+python3 -I "$repo/scripts/cli_install_checks.py" "$v" setup
 printf 'model = "existing"\n' >"$HOME/.codex/config.toml"
 echo '{"keep":true}' >"$HOME/.claude.json"
 echo 'broken' >"$HOME/.cursor/mcp.json"
@@ -147,7 +157,8 @@ config=$HOME/.config/vessel/client.json
 printf '{"autoUpdate":false}' >"$config"
 unset VESSEL_AUTO_UPDATE
 "$v" help --json >/dev/null
-! cmp -s "$VESSEL_INSTALL_DIR/vessel-mcp.native" "vessel-mcp-$platform"
+cmp "$root/old-mcp" "$VESSEL_INSTALL_DIR/vessel-mcp.native"
+[[ ! -e $VESSEL_INSTALL_DIR/.vessel-check ]]
 reject 6 env VESSEL_CHANNEL=unknown "$v" update --json
 reject 6 env VESSEL_VERSION=v1.2.4 "$v" update --json
 # A blocked stdin read keeps the actual CLI alive during the update attempt.
@@ -185,13 +196,21 @@ for _ in {1..100}; do [[ -f $root/active ]] && break; sleep 0.05; done
 reject 6 "$v" update --json
 printf '{"version":"v1.2.3","channel":"stable"}' >"$config"
 "$v" help --json >/dev/null
-! cmp -s "$VESSEL_INSTALL_DIR/vessel-mcp.native" "vessel-mcp-$platform"
+cmp "$root/old-mcp" "$VESSEL_INSTALL_DIR/vessel-mcp.native"
+python3 -I - "$VESSEL_INSTALL_DIR/.vessel-check" <<'PY'
+import fcntl,sys
+with open(sys.argv[1]) as lock:
+    try:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        raise AssertionError('missing pending background check')
+PY
 echo done >"$root/finish"
 wait "$pid"
 trap 'rm -rf "$root"' EXIT
-for _ in {1..100}; do
-  if cmp -s "$VESSEL_INSTALL_DIR/vessel-mcp.native" "vessel-mcp-$platform" && [[ ! -d $VESSEL_INSTALL_DIR/.vessel-update ]]; then break; fi
-  sleep 0.1
-done
-cmp -s "$VESSEL_INSTALL_DIR/vessel-mcp.native" "vessel-mcp-$platform"
+timeout 40 python3 -I "$repo/scripts/cli_install_checks.py" "$v" launches
+cmp "$VESSEL_INSTALL_DIR/vessel-mcp.native" "vessel-mcp-$platform"
+cmp "$v.native" "$root/old-cli"
 echo 'Setup, signed bootstrap, manual update, idle cutover and rollback checks passed'

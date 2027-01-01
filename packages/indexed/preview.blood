@@ -1,0 +1,10 @@
+namespace indexed
+
+fn preview_json(preview: codemod.PlanUpgradePreview, rid: str) -> str {
+    let plan = "{\"targetEcosystem\":${jq(preview.target_ecosystem)},\"targetLibrary\":${jq(preview.target_library)},\"fromVersion\":${jq_opt(preview.from_version)},\"toVersion\":${jq_opt(preview.to_version)},\"evidenceRefs\":${jstr_array(preview.evidence_refs)},\"summary\":${jq(preview.summary)},\"findings\":${jstr_array(preview.findings)},\"warnings\":${jstr_array(preview.warnings)},\"unknowns\":${jstr_array(preview.unknowns)},\"nextSteps\":${jstr_array(preview.next_steps)},\"citations\":${jstr_array(preview.citations)},\"applyAvailable\":false}"
+    let cites = citation_objects(preview.citations)
+    let warns = warning_objects(preview.warnings)
+    let steps = next_step_objects(preview.next_steps)
+    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"upgrades\":{\"preview\":$plan,\"guide\":null},\"citations\":$cites,\"warnings\":$warns,\"nextSteps\":$steps}"
+    body
+}

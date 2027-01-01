@@ -58,6 +58,7 @@ const compositionEdge = obj(
         "runtime",
       ],
     }),
+    lockPath: nullable(str()),
     sourcePath: str(),
     sourceLine: nullable(integer()),
     confidenceBp: integer(),
@@ -214,6 +215,7 @@ const dependentsResult = obj(
         {
           libraryId: str(),
           version: nullable(str()),
+          resolvedVersion: nullable(str()),
           relationKind: str(),
           specifier: nullable(str()),
           citation: str(),

@@ -44,14 +44,19 @@ pub fn sq_find_snapshot(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> 
     }
 }
 
-pub fn sq_snapshot_documents(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64) -> Vec<DocumentRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+pub fn sq_snapshot_documents(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64) -> Vec<DocumentRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    sq_ranked_documents(cfg, scope, snapshot_id, offset, limit, "")?
+}
+
+pub fn sq_ranked_documents(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64, language: str) -> Vec<DocumentRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     let keys = readable_params(scope)
     let p: Vec<bsqlite.OwnedVal> = [vi(snapshot_id)]
     for k in keys.clone() { p.push(k.clone()) }
     for k in keys.clone() { p.push(k.clone()) }
-    let sql = "SELECT d.id, d.url_or_path, d.title, d.language, d.page_kind, d.content FROM snapshot_documents sd JOIN documents d ON d.id = sd.document_id WHERE sd.snapshot_id = ?1 AND sd.scope_key IN (${placeholders(2, keys.len())}) AND d.scope_key IN (${placeholders(2 + keys.len(), keys.len())}) ORDER BY sd.ordinal, d.id"
+    p.push(vt(language))
+    let sql = "SELECT d.id, d.url_or_path, d.title, d.language, d.page_kind, substr(d.content, 1, 1201) FROM snapshot_documents sd JOIN documents d ON d.id = sd.document_id WHERE sd.snapshot_id = ?1 AND sd.scope_key IN (${placeholders(2, keys.len())}) AND d.scope_key IN (${placeholders(2 + keys.len(), keys.len())}) ORDER BY CASE WHEN d.language = ?${p.len()} THEN 0 ELSE 1 END, sd.ordinal, d.id LIMIT ${std.num.min(limit, 201u64)} OFFSET $offset"
     let rs = sq_query(mut db, sql, p)?
     [DocumentRow { id: cell_i64(rs, k, 0), url_or_path: cell_str(rs, k, 1), title: cell_opt_str(rs, k, 2), language: cell_opt_str(rs, k, 3), page_kind: cell_opt_str(rs, k, 4), content: cell_str(rs, k, 5) } for k in 0..rs.len()]
 }
@@ -71,7 +76,7 @@ pub fn sq_list_change_events(cfg: SqliteConfig, scope: core.TenantScope, library
     let keys = readable_params(scope)
     let p: Vec<bsqlite.OwnedVal> = [vi(library_id)]
     for k in keys { p.push(k.clone()) }
-    let sql = "SELECT id, library_id, from_version, to_version, change_kind, breaking, summary, evidence, citation, created_at FROM change_events WHERE library_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY id"
+    let sql = "SELECT id, library_id, from_version, to_version, change_kind, breaking, substr(summary, 1, ${EVIDENCE_LIMIT + 1}), substr(evidence, 1, ${EVIDENCE_LIMIT + 1}), citation, created_at FROM change_events WHERE library_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY id LIMIT 501"
     let rs = sq_query(mut db, sql, p)?
     [sq_change_event_at(rs, k) for k in 0..rs.len()]
 }
