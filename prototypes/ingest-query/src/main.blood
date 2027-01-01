@@ -1,0 +1,817 @@
+namespace ingest_query_prototype
+
+// THROWAWAY PROTOTYPE (Vessel ticket #15): ingest-query feasibility spike.
+// NOT production code. Uses a scratch/wipeable SQLite file and a narrow C shim.
+
+extern service Vdb {
+    fn vdb_open(path_ptr: [u8], path_len: u64) -> u64 = "vdb_open"
+    fn vdb_close(dbh: u64) = "vdb_close"
+    fn vdb_exec(dbh: u64, sql_ptr: [u8], sql_len: u64) -> i32 = "vdb_exec"
+    fn vdb_prepare(dbh: u64, sql_ptr: [u8], sql_len: u64) -> u64 = "vdb_prepare"
+    fn vdb_bind_text(sth: u64, idx: i32, ptr: [u8], len: u64) -> i32 = "vdb_bind_text"
+    fn vdb_bind_i64(sth: u64, idx: i32, val: i64) -> i32 = "vdb_bind_i64"
+    fn vdb_step(sth: u64) -> i32 = "vdb_step"
+    fn vdb_column_i64(sth: u64, col: i32) -> i64 = "vdb_column_i64"
+    fn vdb_column_double(sth: u64, col: i32) -> f64 = "vdb_column_double"
+    fn vdb_column_text_len(sth: u64, col: i32) -> i64 = "vdb_column_text_len"
+    fn vdb_column_text_copy(sth: u64, col: i32, mut out_ptr: [u8], out_cap: u64) -> i64 = "vdb_column_text_copy"
+    fn vdb_finalize(sth: u64) -> i32 = "vdb_finalize"
+    fn vdb_reset(sth: u64) -> i32 = "vdb_reset"
+    fn vdb_clear_bindings(sth: u64) -> i32 = "vdb_clear_bindings"
+    fn vdb_errmsg_copy(dbh: u64, mut out_ptr: [u8], out_cap: u64) -> i64 = "vdb_errmsg_copy"
+    fn vdb_changes(dbh: u64) -> i64 = "vdb_changes"
+    fn vdb_last_insert_rowid(dbh: u64) -> i64 = "vdb_last_insert_rowid"
+}
+
+fn bytes_of(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+fn out(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())?
+}
+
+fn outln(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    out(s)?
+    out("\n")?
+}
+
+fn errln(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+fn now_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    if ns <= 0 {
+        return 0
+    }
+    ns.to_u64() / 1000000
+}
+
+fn rss_kb() -> i64 needs { std.sys.Fs } {
+    let status = std.sys.Fs.read_text("/proc/self/status") catch { _ => "" }
+    if status.len() == 0 {
+        return -1
+    }
+    let lines = status.lines()
+    loop (i: u64 = 0) {
+        if i >= lines.len() {
+            return -1
+        }
+        let line = match lines.get_cloned(i) { .Some(v) => v, .None => return -1,
+        }
+        if line.starts_with("VmRSS:") {
+            return parse_kb_line(line)
+        }
+        continue(i + 1)
+    }
+}
+
+fn hwm_kb() -> i64 needs { std.sys.Fs } {
+    let status = std.sys.Fs.read_text("/proc/self/status") catch { _ => "" }
+    if status.len() == 0 {
+        return -1
+    }
+    let lines = status.lines()
+    loop (i: u64 = 0) {
+        if i >= lines.len() {
+            return -1
+        }
+        let line = match lines.get_cloned(i) { .Some(v) => v, .None => return -1,
+        }
+        if line.starts_with("VmHWM:") {
+            return parse_kb_line(line)
+        }
+        continue(i + 1)
+    }
+}
+
+fn parse_kb_line(line: str) -> i64 {
+    let parts = line.split(" ")
+    loop (i: u64 = 0) {
+        if i >= parts.len() {
+            return -1
+        }
+        let p = match parts.get_cloned(i) { .Some(v) => v, .None => return -1,
+        }
+        let t = p.trim()
+        if t.len() == 0 {
+            continue(i + 1)
+        }
+        if t == "VmRSS:" {
+            continue(i + 1)
+        }
+        if t == "VmHWM:" {
+            continue(i + 1)
+        }
+        if t == "kB" {
+            continue(i + 1)
+        }
+        let n = std.num.parse_i64(t) catch { _ => -2 }
+        if n >= 0 {
+            return n
+        }
+        continue(i + 1)
+    }
+}
+
+fn db_errmsg(db: u64) -> str needs { Vdb } {
+    let buf = Vec.filled<u8>(1024, 0)
+    let n = Vdb.vdb_errmsg_copy(db, mut buf.items.slice_mut(0, 1024), 1024)
+    if n <= 0 {
+        return "unknown sqlite error"
+    }
+    let take: u64 = if n.to_u64() > 1024 { 1024 } else { n.to_u64() }
+    let s = buf.slice(0, take)
+    s.to_str() catch { _ => "sqlite error (non-utf8)" }
+}
+
+fn exec_sql(db: u64, sql: str) -> bool needs { Vdb, std.sys.Stdio } {
+    let b = bytes_of(sql)
+    let rc = Vdb.vdb_exec(db, b.view_of(), b.len())
+    if rc != 0 {
+        let msg = db_errmsg(db)
+        errln("SQL error:")
+        errln(msg)
+        errln(sql)
+        return false
+    }
+    true
+}
+
+fn prepare(db: u64, sql: str) -> u64 needs { Vdb, std.sys.Stdio } {
+    let b = bytes_of(sql)
+    let st = Vdb.vdb_prepare(db, b.view_of(), b.len())
+    if st == 0 {
+        let msg = db_errmsg(db)
+        errln("prepare failed:")
+        errln(msg)
+        errln(sql)
+        return 0
+    }
+    st
+}
+
+fn bind_text(st: u64, idx: i32, s: str) -> bool needs { Vdb } {
+    let b = bytes_of(s)
+    let rc = Vdb.vdb_bind_text(st, idx, b.view_of(), b.len())
+    rc == 0
+}
+
+fn bind_i64(st: u64, idx: i32, v: i64) -> bool needs { Vdb } {
+    let rc = Vdb.vdb_bind_i64(st, idx, v)
+    rc == 0
+}
+
+fn col_text(st: u64, col: i32) -> str needs { Vdb } {
+    let len = Vdb.vdb_column_text_len(st, col)
+    if len < 0 {
+        return ""
+    }
+    let n: u64 = len.to_u64()
+    let cap: u64 = if n + 1 > 65536 { 65536 } else { n + 1 }
+    let buf = Vec.filled<u8>(cap, 0)
+    let copied = Vdb.vdb_column_text_copy(st, col, mut buf.items.slice_mut(0, cap), cap)
+    if copied < 0 {
+        return ""
+    }
+    let take: u64 = if copied.to_u64() > cap { cap } else { copied.to_u64() }
+    let s = buf.slice(0, take)
+    s.to_str() catch { _ => "" }
+}
+
+fn col_i64(st: u64, col: i32) -> i64 needs { Vdb } {
+    Vdb.vdb_column_i64(st, col)
+}
+
+fn col_f64(st: u64, col: i32) -> f64 needs { Vdb } {
+    Vdb.vdb_column_double(st, col)
+}
+
+fn step(st: u64) -> i32 needs { Vdb } {
+    Vdb.vdb_step(st)
+}
+
+fn finalize(st: u64) needs { Vdb } {
+    let _ = Vdb.vdb_finalize(st)
+}
+
+fn reset(st: u64) needs { Vdb } {
+    let _ = Vdb.vdb_reset(st)
+    let _ = Vdb.vdb_clear_bindings(st)
+}
+
+fn init_db(db: u64) -> bool needs { Vdb, std.sys.Stdio } {
+    // WAL mode is set by shim on open, but be explicit.
+    if !exec_sql(db, "PRAGMA journal_mode=WAL;") { return false }
+    if !exec_sql(db, "PRAGMA synchronous=NORMAL;") { return false }
+    if !exec_sql(db, "PRAGMA foreign_keys=ON;") { return false }
+    if !exec_sql(db, "CREATE TABLE IF NOT EXISTS libraries (id INTEGER PRIMARY KEY, library_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, ecosystem TEXT NOT NULL, version TEXT NOT NULL, docs_url TEXT NOT NULL)") { return false }
+    if !exec_sql(db, "CREATE TABLE IF NOT EXISTS library_aliases (alias TEXT NOT NULL, library_id TEXT NOT NULL, PRIMARY KEY(alias, library_id))") { return false }
+    if !exec_sql(db, "CREATE TABLE IF NOT EXISTS documents (id INTEGER PRIMARY KEY, library_id TEXT NOT NULL, title TEXT NOT NULL, section_path TEXT NOT NULL, source_url TEXT NOT NULL, content TEXT NOT NULL)") { return false }
+    if !exec_sql(db, "CREATE TABLE IF NOT EXISTS chunks (id INTEGER PRIMARY KEY, library_id TEXT NOT NULL, document_id INTEGER NOT NULL, section_path TEXT NOT NULL, heading TEXT NOT NULL, content TEXT NOT NULL, ordinal INTEGER NOT NULL)") { return false }
+    if !exec_sql(db, "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(heading, content, content='chunks', content_rowid='id', tokenize='porter unicode61')") { return false }
+    if !exec_sql(db, "CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN INSERT INTO chunks_fts(rowid, heading, content) VALUES (new.id, new.heading, new.content); END") { return false }
+    if !exec_sql(db, "CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN INSERT INTO chunks_fts(chunks_fts, rowid, heading, content) VALUES('delete', old.id, old.heading, old.content); END") { return false }
+    if !exec_sql(db, "CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE ON chunks BEGIN INSERT INTO chunks_fts(chunks_fts, rowid, heading, content) VALUES('delete', old.id, old.heading, old.content); INSERT INTO chunks_fts(rowid, heading, content) VALUES (new.id, new.heading, new.content); END") { return false }
+    if !exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_chunks_library ON chunks(library_id)") { return false }
+    if !exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_docs_library ON documents(library_id)") { return false }
+    if !exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_alias_alias ON library_aliases(alias)") { return false }
+    true
+}
+
+fn insert_library(db: u64, library_id: str, name: str, ecosystem: str, version: str, docs_url: str) -> bool needs { Vdb, std.sys.Stdio } {
+    let st = prepare(db, "INSERT OR REPLACE INTO libraries(library_id, name, ecosystem, version, docs_url) VALUES(?,?,?,?,?)")
+    if st == 0 { return false }
+    let _ = bind_text(st, 1, library_id)
+    let _ = bind_text(st, 2, name)
+    let _ = bind_text(st, 3, ecosystem)
+    let _ = bind_text(st, 4, version)
+    let _ = bind_text(st, 5, docs_url)
+    let rc = step(st)
+    finalize(st)
+    if rc != 101 && rc != 100 {
+        errln("insert_library step failed")
+        return false
+    }
+    true
+}
+
+fn insert_alias(db: u64, alias: str, library_id: str) -> bool needs { Vdb, std.sys.Stdio } {
+    let st = prepare(db, "INSERT OR REPLACE INTO library_aliases(alias, library_id) VALUES(?,?)")
+    if st == 0 { return false }
+    let _ = bind_text(st, 1, alias)
+    let _ = bind_text(st, 2, library_id)
+    let rc = step(st)
+    finalize(st)
+    rc == 101 || rc == 100
+}
+
+fn insert_document(db: u64, library_id: str, title: str, section_path: str, source_url: str, content: str) -> i64 needs { Vdb, std.sys.Stdio } {
+    let st = prepare(db, "INSERT INTO documents(library_id, title, section_path, source_url, content) VALUES(?,?,?,?,?)")
+    if st == 0 { return -1 }
+    let _ = bind_text(st, 1, library_id)
+    let _ = bind_text(st, 2, title)
+    let _ = bind_text(st, 3, section_path)
+    let _ = bind_text(st, 4, source_url)
+    let _ = bind_text(st, 5, content)
+    let rc = step(st)
+    finalize(st)
+    if rc != 101 && rc != 100 {
+        errln("insert_document step failed")
+        return -1
+    }
+    Vdb.vdb_last_insert_rowid(db)
+}
+
+fn insert_chunk(db: u64, library_id: str, document_id: i64, section_path: str, heading: str, content: str, ordinal: i64) -> bool needs { Vdb, std.sys.Stdio } {
+    let st = prepare(db, "INSERT INTO chunks(library_id, document_id, section_path, heading, content, ordinal) VALUES(?,?,?,?,?,?)")
+    if st == 0 { return false }
+    let _ = bind_text(st, 1, library_id)
+    let _ = bind_i64(st, 2, document_id)
+    let _ = bind_text(st, 3, section_path)
+    let _ = bind_text(st, 4, heading)
+    let _ = bind_text(st, 5, content)
+    let _ = bind_i64(st, 6, ordinal)
+    let rc = step(st)
+    finalize(st)
+    rc == 101 || rc == 100
+}
+
+fn ingest_small_fixture(db: u64) -> i64 needs { Vdb, std.sys.Stdio } {
+    // Deterministic small corpus: 3 libraries, multiple sections/chunks.
+    let n: i64 = 0
+
+    // Library 1: Next.js
+    if !insert_library(db, "/vercel/next.js", "Next.js", "npm", "15.0.0", "https://nextjs.org/docs") { return -1 }
+    let _ = insert_alias(db, "nextjs", "/vercel/next.js")
+    let _ = insert_alias(db, "next", "/vercel/next.js")
+    let _ = insert_alias(db, "next.js", "/vercel/next.js")
+    let d1 = insert_document(db, "/vercel/next.js", "Routing", "routing", "https://nextjs.org/docs/app/building-your-application/routing", "Next.js App Router uses the file system for routing. Folders define routes. A page.tsx file makes a route segment publicly accessible.")
+    if d1 >= 0 {
+        if insert_chunk(db, "/vercel/next.js", d1, "routing/basics", "App Router basics", "The App Router in Next.js uses a file-system based router where folders define routes. Each folder represents a route segment that maps to a URL segment. You create a page.tsx file to make a route public.", 0) { n = n + 1 }
+        if insert_chunk(db, "/vercel/next.js", d1, "routing/dynamic", "Dynamic Routes", "Next.js dynamic routes are created by wrapping a folder name in square brackets like [id]. The generateStaticParams function can be used to statically generate routes at build time.", 1) { n = n + 1 }
+        if insert_chunk(db, "/vercel/next.js", d1, "routing/middleware", "Middleware", "Middleware in Next.js runs before a request is completed. Use middleware.ts to modify the response, redirect, rewrite, or set headers and cookies based on the incoming request.", 2) { n = n + 1 }
+    }
+    let d2 = insert_document(db, "/vercel/next.js", "Data Fetching", "data-fetching", "https://nextjs.org/docs/app/building-your-application/data-fetching", "Next.js supports server-side data fetching with async Server Components, caching, and revalidation.")
+    if d2 >= 0 {
+        if insert_chunk(db, "/vercel/next.js", d2, "data-fetching/server", "Server Components fetching", "Server Components can fetch data using async and await directly. Next.js extends fetch with caching and revalidation options. Use cache: force-cache for static data or no-store for dynamic data.", 0) { n = n + 1 }
+        if insert_chunk(db, "/vercel/next.js", d2, "data-fetching/revalidate", "Revalidation", "Next.js revalidation refreshes cached data. Use revalidatePath or revalidateTag for on-demand revalidation, or set a revalidate time interval for time-based incremental static regeneration.", 1) { n = n + 1 }
+    }
+
+    // Library 2: React
+    if !insert_library(db, "/facebook/react", "React", "npm", "19.0.0", "https://react.dev/reference/react") { return -1 }
+    let _ = insert_alias(db, "react", "/facebook/react")
+    let _ = insert_alias(db, "reactjs", "/facebook/react")
+    let d3 = insert_document(db, "/facebook/react", "Hooks", "hooks", "https://react.dev/reference/react/hooks", "React Hooks let you use state and other React features from function components.")
+    if d3 >= 0 {
+        if insert_chunk(db, "/facebook/react", d3, "hooks/use-state", "useState", "useState is a React Hook that lets you add a state variable to your component. Call useState at the top level of your component to declare a state variable. It returns an array with the current state and a set function.", 0) { n = n + 1 }
+        if insert_chunk(db, "/facebook/react", d3, "hooks/use-effect", "useEffect", "useEffect is a React Hook that lets you synchronize a component with an external system. It runs after render. Pass a dependency array to control when the effect re-runs. Return a cleanup function when needed.", 1) { n = n + 1 }
+        if insert_chunk(db, "/facebook/react", d3, "hooks/use-memo", "useMemo", "useMemo is a React Hook that lets you cache the result of a calculation between re-renders. Use it to skip expensive recalculations when dependencies have not changed.", 2) { n = n + 1 }
+    }
+    let d4 = insert_document(db, "/facebook/react", "Components", "components", "https://react.dev/reference/react/components", "React components are functions that return markup.")
+    if d4 >= 0 {
+        if insert_chunk(db, "/facebook/react", d4, "components/suspense", "Suspense", "Suspense lets you display a fallback while child components are loading. Wrap async components or lazy loaded components with Suspense to show a loading UI.", 0) { n = n + 1 }
+    }
+
+    // Library 3: Webpack
+    if !insert_library(db, "/web/webpack", "webpack", "npm", "5.94.0", "https://webpack.js.org/concepts/") { return -1 }
+    let _ = insert_alias(db, "webpack", "/web/webpack")
+    let d5 = insert_document(db, "/web/webpack", "Concepts", "concepts", "https://webpack.js.org/concepts/", "Webpack is a static module bundler for modern JavaScript applications.")
+    if d5 >= 0 {
+        if insert_chunk(db, "/web/webpack", d5, "concepts/entry", "Entry", "The entry point tells webpack which module to use to begin building its internal dependency graph. Webpack figures out which other modules and libraries that entry point depends on.", 0) { n = n + 1 }
+        if insert_chunk(db, "/web/webpack", d5, "concepts/loaders", "Loaders", "Loaders allow webpack to process other types of files and convert them into valid modules. Loaders have test and use properties in the module rules configuration.", 1) { n = n + 1 }
+        if insert_chunk(db, "/web/webpack", d5, "concepts/plugins", "Plugins", "Plugins can be leveraged to perform a wider range of tasks like bundle optimization, asset management and injection of environment variables. Plugins hook into webpack compilation lifecycle.", 2) { n = n + 1 }
+    }
+
+    n
+}
+
+fn ingest_synthetic_library(db: u64, lib_num: u64) -> i64 needs { Vdb, std.sys.Stdio } {
+    // Generates a deterministic synthetic library with 4 docs * 3 chunks = 12 chunks.
+    let n = std.text.show<u64>(lib_num)
+    let lib_id = "/synthetic/lib-${n}"
+    let name = "SyntheticLib${n}"
+    let version = "1.0.${n}"
+    let docs_url = "https://docs.synthetic.example/lib-${n}"
+    if !insert_library(db, lib_id, name, "synthetic", version, docs_url) { return -1 }
+    let _ = insert_alias(db, "synth${n}", lib_id)
+    let _ = insert_alias(db, "lib-${n}", lib_id)
+
+    let topics = Vec.new<str>()
+    topics.push("install")
+    topics.push("config")
+    topics.push("api")
+    topics.push("errors")
+    let count: i64 = 0
+    loop (di: u64 = 0) {
+        if di >= 4 { return count }
+        let topic = match topics.get_cloned(di) { .Some(v) => v, .None => "topic" }
+        let title = "Guide ${topic} for ${name}"
+        let section = topic
+        let source = "${docs_url}/${topic}"
+        let doc_content = "${name} ${topic} documentation. This section explains ${topic} for ${name} version ${version}."
+        let doc_id = insert_document(db, lib_id, title, section, source, doc_content)
+        if doc_id >= 0 {
+            // 3 chunks per doc
+            let c0 = "${name} ${topic} overview. ${name} provides a stable ${topic} interface. Use the ${topic} command to get started with ${name}. Keyword alpha${n}."
+            let c1 = "${name} ${topic} details. Configure ${topic} by setting the ${topic} option in the config file. The default ${topic} mode is safe and deterministic. Keyword beta${n}."
+            let c2 = "${name} ${topic} troubleshooting. Common ${topic} errors include missing config and invalid version. Check the ${topic} reference for ${name}. Keyword gamma${n}."
+            if insert_chunk(db, lib_id, doc_id, "${topic}/overview", "${topic} overview", c0, 0) { count = count + 1 }
+            if insert_chunk(db, lib_id, doc_id, "${topic}/details", "${topic} details", c1, 1) { count = count + 1 }
+            if insert_chunk(db, lib_id, doc_id, "${topic}/troubleshooting", "${topic} troubleshooting", c2, 2) { count = count + 1 }
+        }
+        continue(di + 1)
+    }
+}
+
+fn sanitize_fts_query(input: str) -> str {
+    // Minimal sanitizer: keep letters/digits/spaces/hyphen/underscore, collapse spaces.
+    // This avoids raw FTS5 syntax injection for the prototype.
+    let bytes = std.bytes.of_str(input)
+    let out = Vec.new<u8>()
+    let last_space: bool = true
+    loop (i: u64 = 0) {
+        if i >= bytes.len() { break }
+        let b = bytes[i]
+        let is_alpha = (b >= 97 && b <= 122) || (b >= 65 && b <= 90)
+        let is_digit = b >= 48 && b <= 57
+        let is_ok = is_alpha || is_digit || b == 45 || b == 95
+        if is_ok {
+            // lowercase ASCII
+            let bb = if b >= 65 && b <= 90 { b + 32 } else { b }
+            out.push(bb)
+            last_space = false
+        } else {
+            if !last_space {
+                out.push(32)
+                last_space = true
+            }
+        }
+        continue(i + 1)
+    }
+    // trim trailing space
+    let n = out.len()
+    let end: u64 = if n > 0 && out[n - 1] == 32 { n - 1 } else { n }
+    let s = out.slice(0, end)
+    s.to_str() catch { _ => "" }
+}
+
+fn resolve_library(db: u64, name: str) -> str needs { Vdb, std.sys.Stdio } {
+    // 1) exact library_id
+    let st1 = prepare(db, "SELECT library_id, name FROM libraries WHERE library_id = ? LIMIT 1")
+    if st1 != 0 {
+        let _ = bind_text(st1, 1, name)
+        let rc = step(st1)
+        if rc == 100 {
+            let id = col_text(st1, 0)
+            let nm = col_text(st1, 1)
+            finalize(st1)
+            return "${id}	${nm}	(exact id)"
+        }
+        finalize(st1)
+    }
+
+    // 2) alias
+    let st2 = prepare(db, "SELECT a.library_id, l.name FROM library_aliases a JOIN libraries l ON l.library_id = a.library_id WHERE a.alias = ? LIMIT 1")
+    if st2 != 0 {
+        let _ = bind_text(st2, 1, name)
+        let rc = step(st2)
+        if rc == 100 {
+            let id = col_text(st2, 0)
+            let nm = col_text(st2, 1)
+            finalize(st2)
+            return "${id}	${nm}	(alias)"
+        }
+        finalize(st2)
+    }
+
+    // 3) case-insensitive name/id contains
+    let like = "%${name}%"
+    let st3 = prepare(db, "SELECT library_id, name FROM libraries WHERE lower(name) LIKE lower(?) OR lower(library_id) LIKE lower(?) ORDER BY library_id LIMIT 1")
+    if st3 != 0 {
+        let _ = bind_text(st3, 1, like)
+        let _ = bind_text(st3, 2, like)
+        let rc = step(st3)
+        if rc == 100 {
+            let id = col_text(st3, 0)
+            let nm = col_text(st3, 1)
+            finalize(st3)
+            return "${id}	${nm}	(fuzzy name/id)"
+        }
+        finalize(st3)
+    }
+    "NOT_FOUND		"
+}
+
+fn query_docs(db: u64, query: str, limit: i64) -> i64 needs { Vdb, std.sys.Stdio } {
+    let q = sanitize_fts_query(query)
+    if q.len() == 0 {
+        errln("empty query after sanitization")
+        return 0
+    }
+    let sql = "SELECT c.library_id, c.section_path, c.heading, snippet(chunks_fts, 1, '[', ']', '...', 16) as snip, bm25(chunks_fts) as score FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ? ORDER BY score LIMIT ?"
+    let st = prepare(db, sql)
+    if st == 0 { return -1 }
+    let _ = bind_text(st, 1, q)
+    let _ = bind_i64(st, 2, limit)
+    let found: i64 = 0
+    loop (i: u64 = 0) {
+        let rc = step(st)
+        if rc == 100 {
+            let lib = col_text(st, 0)
+            let section = col_text(st, 1)
+            let heading = col_text(st, 2)
+            let snip = col_text(st, 3)
+            let score = col_f64(st, 4)
+            let line = "RESULT	${lib}	${section}	${heading}	${std.text.show<f64>(score)}	${snip}"
+            let _ = outln(line) catch { _ => () }
+            found = found + 1
+            continue(i + 1)
+        }
+        if rc == 101 {
+            finalize(st)
+            return found
+        }
+        errln("query step error")
+        finalize(st)
+        return found
+    }
+}
+
+fn percentile(sorted: Vec<u64>, p: u64) -> u64 {
+    // p in 0..100
+    let n = sorted.len()
+    if n == 0 { return 0 }
+    let idx = (n * p + 99) / 100
+    let i: u64 = if idx == 0 { 0 } else { idx - 1 }
+    let j: u64 = if i >= n { n - 1 } else { i }
+    match sorted.get_cloned(j) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+fn run_query_bench(db: u64, queries: Vec<str>, iterations: u64) -> bool needs { Vdb, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    let latencies = Vec.new<u64>()
+    let total: u64 = 0
+    let _qi: u64 = 0
+    loop (qi: u64 = 0) {
+        if qi >= iterations { break }
+        // pick query round-robin
+        let qidx = qi % queries.len()
+        let q = match queries.get_cloned(qidx) { .Some(v) => v, .None => "test",
+        }
+        let t0 = now_ms()
+        // run query but suppress output by using a counting variant
+        let count = query_docs_count(db, q, 5)
+        let t1 = now_ms()
+        let dt = if t1 >= t0 { t1 - t0 } else { 0 }
+        latencies.push(dt)
+        total = total + dt
+        if count < 0 {
+            errln("query failed during bench")
+        }
+        continue(qi + 1)
+    }
+    // Sort latencies (bubble sort; N is small).
+    let sorted2 = Vec.new<u64>()
+    loop (k: u64 = 0) {
+        if k >= latencies.len() { break }
+        let v = match latencies.get_cloned(k) { .Some(x) => x, .None => 0 }
+        sorted2.push(v)
+        continue(k + 1)
+    }
+    let nn = sorted2.len()
+    loop (a: u64 = 0) {
+        if a >= nn { break }
+        let _b: u64 = 0
+        loop (b: u64 = 0) {
+            if b + 1 >= nn - a { break }
+            let va = match sorted2.get_cloned(b) { .Some(x) => x, .None => 0 }
+            let vb = match sorted2.get_cloned(b + 1) { .Some(x) => x, .None => 0 }
+            if va > vb {
+                let sm = sorted2.items.slice_mut(0, nn)
+                sm[b] = vb
+                sm[b + 1] = va
+            }
+            continue(b + 1)
+        }
+        continue(a + 1)
+    }
+
+    let p50 = percentile(sorted2, 50)
+    let p95 = percentile(sorted2, 95)
+    let p99 = percentile(sorted2, 99)
+    let minv = match sorted2.get_cloned(0) { .Some(v) => v, .None => 0 }
+    let maxv = match sorted2.get_cloned(if nn > 0 { nn - 1 } else { 0 }) { .Some(v) => v, .None => 0 }
+    let avg: u64 = if nn > 0 { total / nn } else { 0 }
+    let _ = outln("BENCH	queries=${std.text.show<u64>(nn)}	min_ms=${std.text.show<u64>(minv)}	p50_ms=${std.text.show<u64>(p50)}	p95_ms=${std.text.show<u64>(p95)}	p99_ms=${std.text.show<u64>(p99)}	max_ms=${std.text.show<u64>(maxv)}	avg_ms=${std.text.show<u64>(avg)}") catch { _ => () }
+    let _ = outln("BENCH_RSS	rss_kb=${std.text.show<i64>(rss_kb())}	hwm_kb=${std.text.show<i64>(hwm_kb())}") catch { _ => () }
+    true
+}
+
+fn query_docs_count(db: u64, query: str, limit: i64) -> i64 needs { Vdb } {
+    let q = sanitize_fts_query(query)
+    if q.len() == 0 { return 0 }
+    let sql = "SELECT c.library_id FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT ?"
+    let b = bytes_of(sql)
+    let st = Vdb.vdb_prepare(db, b.view_of(), b.len())
+    if st == 0 { return -1 }
+    let _ = bind_text(st, 1, q)
+    let _ = bind_i64(st, 2, limit)
+    let found: i64 = 0
+    loop (i: u64 = 0) {
+        let rc = step(st)
+        if rc == 100 {
+            found = found + 1
+            continue(i + 1)
+        }
+        if rc == 101 {
+            finalize(st)
+            return found
+        }
+        finalize(st)
+        return found
+    }
+}
+
+fn count_rows(db: u64, sql: str) -> i64 needs { Vdb } {
+    let b = bytes_of(sql)
+    let st = Vdb.vdb_prepare(db, b.view_of(), b.len())
+    if st == 0 { return -1 }
+    let rc = step(st)
+    if rc == 100 {
+        let v = col_i64(st, 0)
+        finalize(st)
+        return v
+    }
+    finalize(st)
+    -1
+}
+
+fn run_demo(db_path: str) -> i32 needs { Vdb, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    let t_start = now_ms()
+    let _ = outln("=== Vessel ingest-query prototype (THROWAWAY) ===") catch { _ => () }
+    let _ = outln("db_path	${db_path}") catch { _ => () }
+    let _ = outln("rss_kb_start	${std.text.show<i64>(rss_kb())}") catch { _ => () }
+    let _ = outln("hwm_kb_start	${std.text.show<i64>(hwm_kb())}") catch { _ => () }
+
+    // Scratch DB path is wipeable; caller/run.sh cleans old files.
+
+    let t0 = now_ms()
+    let db = Vdb.vdb_open(bytes_of(db_path).view_of(), bytes_of(db_path).len())
+    let t1 = now_ms()
+    if db == 0 {
+        errln("failed to open sqlite db")
+        return 2
+    }
+    let _ = outln("db_open_ms	${std.text.show<u64>(if t1 >= t0 { t1 - t0 } else { 0 })}") catch { _ => () }
+
+    if !init_db(db) {
+        errln("schema init failed")
+        Vdb.vdb_close(db)
+        return 2
+    }
+    let t2 = now_ms()
+    let _ = outln("schema_ms	${std.text.show<u64>(if t2 >= t1 { t2 - t1 } else { 0 })}") catch { _ => () }
+    let _ = outln("rss_kb_after_schema	${std.text.show<i64>(rss_kb())}") catch { _ => () }
+
+    // Ingest small deterministic fixture
+    let t_ing0 = now_ms()
+    let _ = exec_sql(db, "BEGIN;")
+    let small_n = ingest_small_fixture(db)
+    let _ = exec_sql(db, "COMMIT;")
+    let t_ing1 = now_ms()
+    let _ = outln("small_fixture_chunks	${std.text.show<i64>(small_n)}") catch { _ => () }
+    let _ = outln("small_ingest_ms	${std.text.show<u64>(if t_ing1 >= t_ing0 { t_ing1 - t_ing0 } else { 0 })}") catch { _ => () }
+
+    // Resolve examples
+    let _ = outln("--- resolve examples ---") catch { _ => () }
+    let r1 = resolve_library(db, "/vercel/next.js")
+    let _ = outln("RESOLVE	/vercel/next.js	${r1}") catch { _ => () }
+    let r2 = resolve_library(db, "react")
+    let _ = outln("RESOLVE	react	${r2}") catch { _ => () }
+    let r3 = resolve_library(db, "nextjs")
+    let _ = outln("RESOLVE	nextjs	${r3}") catch { _ => () }
+    let r4 = resolve_library(db, "webpack")
+    let _ = outln("RESOLVE	webpack	${r4}") catch { _ => () }
+    let r5 = resolve_library(db, "synth42")
+    let _ = outln("RESOLVE	synth42	${r5}") catch { _ => () }
+
+    // Query examples
+    let _ = outln("--- query examples ---") catch { _ => () }
+    let _ = outln("QUERY	how to use middleware in nextjs") catch { _ => () }
+    let _qn1 = query_docs(db, "middleware nextjs routing", 3)
+    let _ = outln("QUERY_COUNT	${std.text.show<i64>(_qn1)}") catch { _ => () }
+    let _ = outln("QUERY	react useEffect cleanup") catch { _ => () }
+    let _qn2 = query_docs(db, "useEffect cleanup dependency", 3)
+    let _ = outln("QUERY_COUNT	${std.text.show<i64>(_qn1)}") catch { _ => () }
+    let _ = outln("QUERY	webpack loaders config") catch { _ => () }
+    let _qn3 = query_docs(db, "webpack loaders module rules", 3)
+    let _ = outln("QUERY_COUNT	${std.text.show<i64>(_qn1)}") catch { _ => () }
+
+    let _ = outln("rss_kb_after_small	${std.text.show<i64>(rss_kb())}") catch { _ => () }
+    let _ = outln("hwm_kb_after_small	${std.text.show<i64>(hwm_kb())}") catch { _ => () }
+
+    // Generate 100 synthetic libraries (simulated 100-library corpus)
+    let _ = outln("--- synthetic 100-library corpus ---") catch { _ => () }
+    let t_syn0 = now_ms()
+    let _ = exec_sql(db, "BEGIN;")
+    let syn_chunks: i64 = 0
+    let syn_libs: u64 = 0
+    loop (li: u64 = 0) {
+        if li >= 100 { break }
+        let added = ingest_synthetic_library(db, li)
+        if added > 0 {
+            syn_chunks = syn_chunks + added
+            syn_libs = syn_libs + 1
+        }
+        // commit in batches
+        if (li + 1) % 25 == 0 {
+            let _ = exec_sql(db, "COMMIT;")
+            let _ = exec_sql(db, "BEGIN;")
+        }
+        continue(li + 1)
+    }
+    let _ = exec_sql(db, "COMMIT;")
+    let t_syn1 = now_ms()
+    let _ = outln("synthetic_libs	${std.text.show<u64>(syn_libs)}") catch { _ => () }
+    let _ = outln("synthetic_chunks	${std.text.show<i64>(syn_chunks)}") catch { _ => () }
+    let _ = outln("synthetic_ingest_ms	${std.text.show<u64>(if t_syn1 >= t_syn0 { t_syn1 - t_syn0 } else { 0 })}") catch { _ => () }
+    let _ = outln("rss_kb_after_synthetic_ingest	${std.text.show<i64>(rss_kb())}") catch { _ => () }
+    let _ = outln("hwm_kb_after_synthetic_ingest	${std.text.show<i64>(hwm_kb())}") catch { _ => () }
+
+    // Counts
+    let lib_count = count_rows(db, "SELECT COUNT(*) FROM libraries")
+    let doc_count = count_rows(db, "SELECT COUNT(*) FROM documents")
+    let chunk_count = count_rows(db, "SELECT COUNT(*) FROM chunks")
+    let _ = outln("total_libraries	${std.text.show<i64>(lib_count)}") catch { _ => () }
+    let _ = outln("total_documents	${std.text.show<i64>(doc_count)}") catch { _ => () }
+    let _ = outln("total_chunks	${std.text.show<i64>(chunk_count)}") catch { _ => () }
+
+    // Resolve synthetic
+    let r6 = resolve_library(db, "synth42")
+    let _ = outln("RESOLVE	synth42	${r6}") catch { _ => () }
+    let r7 = resolve_library(db, "/synthetic/lib-99")
+    let _ = outln("RESOLVE	/synthetic/lib-99	${r7}") catch { _ => () }
+
+    // Query after synthetic ingest
+    let _ = outln("QUERY	synthetic config default") catch { _ => () }
+    let _qn4 = query_docs(db, "config default safe deterministic", 3)
+    let _ = outln("QUERY_COUNT	${std.text.show<i64>(_qn1)}") catch { _ => () }
+    let _ = outln("QUERY	SyntheticLib42 troubleshooting") catch { _ => () }
+    let _qn5 = query_docs(db, "SyntheticLib42 troubleshooting errors missing config", 3)
+    let _ = outln("QUERY_COUNT	${std.text.show<i64>(_qn1)}") catch { _ => () }
+
+    // Query latency benchmark
+    let _ = outln("--- query latency bench (200 iterations, mixed queries) ---") catch { _ => () }
+    let queries = Vec.new<str>()
+    queries.push("middleware nextjs routing")
+    queries.push("useEffect cleanup dependency")
+    queries.push("webpack loaders module rules")
+    queries.push("config default safe deterministic")
+    queries.push("SyntheticLib42 troubleshooting errors")
+    queries.push("routing dynamic params")
+    queries.push("suspense fallback loading")
+    queries.push("alpha42 keyword")
+    queries.push("revalidation cache static")
+    queries.push("plugins compilation lifecycle")
+    let _ = run_query_bench(db, queries, 200)
+
+    let _ = outln("rss_kb_after_bench	${std.text.show<i64>(rss_kb())}") catch { _ => () }
+    let _ = outln("hwm_kb_after_bench	${std.text.show<i64>(hwm_kb())}") catch { _ => () }
+
+    // DB size
+    Vdb.vdb_close(db)
+    let t_end = now_ms()
+    let _ = outln("total_wall_ms	${std.text.show<u64>(if t_end >= t_start { t_end - t_start } else { 0 })}") catch { _ => () }
+
+    // report db file size
+    let db_bytes = std.sys.Fs.read(db_path) catch { _ => Vec.new<u8>() }
+    let _ = outln("db_file_bytes	${std.text.show<u64>(db_bytes.len())}") catch { _ => () }
+    let _ = outln("=== done ===") catch { _ => () }
+    0
+}
+
+fn run() -> i32 needs { Vdb, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    // args[0] = command (demo/query/resolve/ingest), args[1..] = params
+    if args.len() == 0 {
+        outln("usage: ingest_query_prototype demo <db_path>")?
+        outln("       ingest_query_prototype query <db_path> <query...>")?
+        outln("       ingest_query_prototype resolve <db_path> <name>")?
+        outln("       ingest_query_prototype ingest-small <db_path>")?
+        return 1
+    }
+    let cmd = match args.get_cloned(0) { .Some(v) => v, .None => "" }
+    if cmd == "demo" {
+        let db_path = if args.len() > 1 {
+            match args.get_cloned(1) { .Some(v) => v, .None => "/tmp/opencode/vessel-prototype.sqlite" }
+        } else {
+            "/tmp/opencode/vessel-prototype.sqlite"
+        }
+        return run_demo(db_path)
+    }
+    if cmd == "ingest-small" {
+        let db_path = if args.len() > 1 { match args.get_cloned(1) { .Some(v) => v, .None => "/tmp/opencode/vessel-prototype.sqlite" } } else { "/tmp/opencode/vessel-prototype.sqlite" }
+        let db = Vdb.vdb_open(bytes_of(db_path).view_of(), bytes_of(db_path).len())
+        if db == 0 { errln("open failed"); return 2 }
+        if !init_db(db) { Vdb.vdb_close(db); return 2 }
+        let _ = exec_sql(db, "BEGIN;")
+        let n = ingest_small_fixture(db)
+        let _ = exec_sql(db, "COMMIT;")
+        outln("inserted_chunks	${std.text.show<i64>(n)}")?
+        Vdb.vdb_close(db)
+        return 0
+    }
+    if cmd == "resolve" {
+        if args.len() < 3 {
+            outln("usage: resolve <db_path> <name>")?
+            return 1
+        }
+        let db_path = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        let name = match args.get_cloned(2) { .Some(v) => v, .None => "" }
+        let db = Vdb.vdb_open(bytes_of(db_path).view_of(), bytes_of(db_path).len())
+        if db == 0 { errln("open failed"); return 2 }
+        let r = resolve_library(db, name)
+        outln("RESOLVE	${name}	${r}")?
+        Vdb.vdb_close(db)
+        return 0
+    }
+    if cmd == "query" {
+        if args.len() < 3 {
+            outln("usage: query <db_path> <query...>")?
+            return 1
+        }
+        let db_path = match args.get_cloned(1) { .Some(v) => v, .None => "" }
+        // join remaining args as query
+        let q = Vec.new<str>()
+        loop (i: u64 = 2) {
+            if i >= args.len() { break }
+            let part = match args.get_cloned(i) { .Some(v) => v, .None => "" }
+            q.push(part)
+            continue(i + 1)
+        }
+        let query = std.text.join(q, " ")
+        let db = Vdb.vdb_open(bytes_of(db_path).view_of(), bytes_of(db_path).len())
+        if db == 0 { errln("open failed"); return 2 }
+        let n = query_docs(db, query, 5)
+        outln("QUERY_COUNT	${std.text.show<i64>(n)}")?
+        Vdb.vdb_close(db)
+        return 0
+    }
+
+    outln("unknown command: ${cmd}")?
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { Vdb } {
+            let rc = run() catch { std.sys.IoError { .. } => 2 }
+            if rc == 0 { return 0 }
+            return 1
+        }
+    }
+}
