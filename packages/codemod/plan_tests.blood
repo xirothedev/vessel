@@ -48,8 +48,8 @@ test "render and validate plan text" {
     }
     let text = render_plan_file(pf)
     assert text.starts_with("---\n")
-    assert validate_plan_text(text.clone())
-    assert plan_text_valid(text.clone())
+    assert validate_plan_text(text)
+    assert plan_text_valid(text)
 }
 
 test "invalid plan text rejected" {
@@ -77,7 +77,7 @@ test "tri-state and change event" {
         confidence_bp: 9000,
     }
     assert e.api_names.len() == 2
-    let ce = change_event_from_entry(e.clone(), .Some("17.0.0"))
+    let ce = change_event_from_entry(e, .Some("17.0.0"))
     assert ce.breaking == TriState.Yes
     assert ce.breaking_basis == "explicit_note"
     assert ce.to_version == "18.0.0"
@@ -142,7 +142,7 @@ test "plan text round trip all groups" {
         body_markdown: "body2",
     }
     let text = render_plan_file(pf)
-    assert validate_plan_text(text.clone())
+    assert validate_plan_text(text)
     assert text.contains("evidenceRefs:")
     assert text.contains("analysisSummary:")
     assert text.contains("prerequisites:")

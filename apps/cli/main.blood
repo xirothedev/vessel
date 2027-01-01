@@ -13,7 +13,7 @@ pub fn run(args: Vec<str>) -> (i32, str) {
     let cmd = parse_command(args)
     match cmd {
         Command.Help => (EXIT_OK, help_text())
-        Command.Unknown { name } => (EXIT_USAGE, err_json("invalid_manifest", "unknown command: $name"))
+        Command.Unknown { name } => (exit_code_for_error("invalid_manifest"), err_json("invalid_manifest", "unknown command: $name"))
         Command.LibraryDependents { library_id, version, json } => {
             if library_id.len() == 0 { return (EXIT_USAGE, err_json("invalid_id", "library id required")) }
             let ver = match version { .Some(v) => "\"$v\"", .None => "null" }
