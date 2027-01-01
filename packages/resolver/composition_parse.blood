@@ -27,7 +27,7 @@ priv struct NpmLockJson {
 
 /// Canonical library id for an npm package name.
 pub fn canonical_id_for(ecosystem: str, package: str) -> str {
-    let eco = normalize_ecosystem(ecosystem.clone())
+    let eco = normalize_ecosystem(ecosystem)
     "/$eco/$package"
 }
 

@@ -9,14 +9,14 @@ pub fn resolve_composition(
     sourced_constraints: Vec<SourcedConstraint>,
     available_snapshots: Vec<str>,
 ) -> CompositionResult fails { core.CoreError } {
-    validate_inline_batch(manifests.clone(), lockfiles.clone())?
-    for m in manifests.clone() { validate_manifest_input(m.clone())? }
-    for l in lockfiles.clone() { validate_lockfile_input(l.clone())? }
+    validate_inline_batch(manifests, lockfiles)?
+    for m in manifests.clone() { validate_manifest_input(m)? }
+    for l in lockfiles.clone() { validate_lockfile_input(l)? }
 
     let warnings: Vec<str> = []
     let versions: Map<str, str> = Map.new()
     for l in lockfiles.clone() {
-        let v = lockfile_versions(l.path.clone(), l.content.clone())
+        let v = lockfile_versions(l.path, l.content)
         for k in v.keys() {
             let val = v.lookup_str(k.clone()).unwrap_or("")
             if !val.is_empty() { versions.insert(k.clone(), val.clone()) }
@@ -41,10 +41,10 @@ pub fn resolve_composition(
             let mm: NpmManifestJson = (try { std.json.decode<NpmManifestJson>(m.content.clone())? } catch { std.json.Bad { .. } => NpmManifestJson { name: .None, version: .None, dependencies: .None, devDependencies: .None, optionalDependencies: .None, peerDependencies: .None, overrides: .None, engines: .None, workspaces: .None } } )
             mm.name.clone().unwrap_or(m.path.clone())
         }
-        let deps = parse_manifest_deps(m.content.clone())
+        let deps = parse_manifest_deps(m.content)
         for (name, spec, section) in deps {
-            let kind = kind_from_section(section.clone())
-            let (ver, from_lock) = resolve_version(name.clone(), spec.clone(), versions.clone())
+            let kind = kind_from_section(section)
+            let (ver, from_lock) = resolve_version(name, spec, versions)
             let cid = "/${eco}/${name}"
             let conf: u64 = if from_lock { 9000 } else { 4000 }
             let edge = CompositionEdge {
@@ -81,7 +81,7 @@ pub fn resolve_composition(
             }
         }
         // workspace member discovery: record members as warning (globs, not concrete packages)
-        let members = parse_workspaces(m.content.clone())
+        let members = parse_workspaces(m.content)
         if members.len() > 0 {
             warnings.push("workspace members declared: ${members.len()} (globs not expanded in v1)")
         }
@@ -132,7 +132,7 @@ pub fn resolve_composition(
         let target_ver = cid_to_version.lookup_str(c.library_id.clone()).unwrap_or("")
         let has_resolved = !target_ver.is_empty()
         let ev2 = if has_resolved && !c.target_range.is_empty() {
-            eval_range(c.target_range.clone(), target_ver)
+            eval_range(c.target_range, target_ver)
         } else {
             ConstraintEval.Unknown
         }
