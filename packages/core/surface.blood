@@ -5,6 +5,7 @@ pub const ANSWER_SCHEMA_ID: str = "vessel.answer/v1"
 
 @derive(Copy, Eq)
 pub enum ApiErrorCode {
+    InvalidArguments
     InvalidId
     InvalidLibraryId
     InvalidCursor
@@ -47,6 +48,7 @@ pub enum ApiErrorCode {
 
 pub fn ApiErrorCode.code(e: ApiErrorCode) -> str {
     match e {
+        ApiErrorCode.InvalidArguments => "invalid_arguments"
         ApiErrorCode.InvalidId => "invalid_id"
         ApiErrorCode.InvalidLibraryId => "invalid_library_id"
         ApiErrorCode.InvalidCursor => "invalid_cursor"
@@ -90,6 +92,7 @@ pub fn ApiErrorCode.code(e: ApiErrorCode) -> str {
 
 pub fn ApiErrorCode.default_message(e: ApiErrorCode) -> str {
     match e {
+        ApiErrorCode.InvalidArguments => "invalid tool arguments"
         ApiErrorCode.InvalidId => "invalid canonical id"
         ApiErrorCode.InvalidLibraryId => "invalid library id"
         ApiErrorCode.InvalidCursor => "invalid cursor"

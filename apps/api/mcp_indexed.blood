@@ -1,0 +1,58 @@
+namespace vessel_api
+
+fn mcp_composition(p: Principal, cfg: ApiConfig, rid: str, args: str) -> http.Response needs { WorkspaceReader, store.Store } {
+    let manifests = std.json.decode<Vec<resolver.ManifestInput>>(if body_has_key(args, "manifests") { doc_raw(args, "manifests") } else { "[]" }) ?? return err_code("invalid_manifest", "Invalid manifests", rid)
+    let locks = std.json.decode<Vec<resolver.LockfileInput>>(if body_has_key(args, "lockfiles") { doc_raw(args, "lockfiles") } else { "[]" }) ?? return err_code("invalid_manifest", "Invalid lockfiles", rid)
+    let workspace = doc_str(args, "workspace")
+    if workspace is .Some(path) {
+        workspace_inputs(path, cfg, mut manifests, mut locks) catch { e => return err_code(e.code(), "Workspace unavailable", rid) }
+    }
+    let requested = doc_strs(args, "requested") ?? []
+    if requested.is_empty() && manifests.is_empty() && locks.is_empty() { return err_code("invalid_manifest", "No package input", rid) }
+    let request = resolver.CompositionRequest { requested, manifests, lockfiles: locks, hosted: cfg.profile == .Hosted, allowed_roots: cfg.allowed_roots.clone(), workspace_path: workspace }
+    let body = indexed.composition(p.scope, request, rid) catch { err => return err_code(err.code(), err.message(), rid) }
+    json_ok(200u16, body)
+}
+
+fn mcp_upgrade(p: Principal, rid: str, pairs: Vec<(str, str)>, args: str, preview: bool) -> http.Response needs { store.Store } {
+    let library = query_get(pairs, "library") ?? ""
+    let from = query_get(pairs, "fromVersion") ?? ""
+    let to = query_get(pairs, "toVersion")
+    let body = try {
+        if preview { indexed.preview(p.scope, library, .Some(from), to, rid)? }
+        else { indexed.guide_page(p.scope, library, from, to, doc_u64(args, "page") ?? 1, rid)? }
+    } catch { err => return err_code(err.code(), err.message(), rid) }
+    let section = doc_raw(doc_raw(body, "upgrades"), if preview { "preview" } else { "guide" })
+    let served = doc_str(section, "toVersion")
+    let how = if to.is_some() { "exact" } else { "latest" }
+    let metadata = "\"requestedVersion\":${jq_opt(to)},\"servedVersion\":${jq_opt(served)},\"versionMatch\":${jq(how)}"
+    json_ok(200u16, "${body[0..body.len() - 1]},$metadata}")
+}
+
+fn mcp_dependents(p: Principal, rid: str, library: str, pairs: Vec<(str, str)>) -> http.Response needs { store.Store } {
+    let input = DependentsInput { library: library.clone(), version: query_get(pairs, "version"), kinds: [], cursor: query_get(pairs, "cursor"), limit: parse_u64_text(query_get(pairs, "limit") ?? "50") ?? 0 }
+    let result = try { read_dependents(p.scope, input, rid)? } catch {
+        DependentsError.Catalog(err) => return catalog_error(err, rid),
+        DependentsError.VersionNotFound(sel) => return version_error(sel, rid),
+        DependentsError.InvalidLimit => return err_code("invalid_arguments", "limit must be 1..200", rid),
+        DependentsError.InvalidCursor => return err_code("invalid_cursor", "Invalid dependents cursor", rid),
+        DependentsError.Unavailable { .. } => return err_code("temporarily_unavailable", "Dependents unavailable", rid),
+    }
+    match result { .Answer(body) => json_ok(200u16, body), .Ambiguous(ids) => ambiguous_answer(rid, ids) }
+}
+
+// Keep the Store cursor aligned with the last delivered hit when a large page is reduced.
+fn search_window(p: Principal, rid: str, pairs: Vec<(str, str)>) -> http.Response needs { ApiState, store.Store, std.sys.Clock } {
+    let limit = std.num.min(50u64, parse_u64_text(query_get(pairs, "limit") ?? "10") ?? 10u64)
+    let filters = [(k.clone(), v.clone()) for (k, v) in pairs if k != "limit"]
+    let cap = if p.mode == "code" { OUTPUT_BYTES } else { DIRECT_BYTES }
+    loop {
+        let request = filters.clone()
+        request.push(("limit", "$limit"))
+        let response = read_search(p, rid, request)
+        if response.status != 200 { return response }
+        let .Text(body) = response.body else { return response }
+        if body.len() + 2048 <= cap || limit <= 1 { return response }
+        limit /= 2
+    }
+}

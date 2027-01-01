@@ -57,7 +57,7 @@ pub fn main() needs { std.sys.Host, store.PgHost } fails { std.sys.IoError, stor
             DbBackend.Sqlite => {
                 let state_cfg: ApiConfig = cfg.clone()
                 let scfg = store.SqliteConfig { path: cfg.sqlite_path.clone(), read_only: false }
-                provide { store.FtsSeam, store.Store.Sqlite(move scfg), CryptoSeam, WorkspaceReader, CimdTransport, CimdFetcher.Https, ApiState.Runtime(move state_cfg, move shared), VesselApp } {
+                provide { store.FtsSeam, store.Store.Sqlite(move scfg), CryptoSeam, WorkspaceReader, Sandbox, CimdTransport, CimdFetcher.Https, ApiState.Runtime(move state_cfg, move shared), VesselApp } {
                     let _ = store.Store.migrate(store.Store.migrations())?
                     run_server(cfg)?
                 }
@@ -68,7 +68,7 @@ pub fn main() needs { std.sys.Host, store.PgHost } fails { std.sys.IoError, stor
                     url: cfg.pg_url.clone(), schema: cfg.pg_schema.clone(),
                     app_role: cfg.pg_app_role.clone(), migrate_url: cfg.pg_migrate_url.clone(),
                 }
-                provide { store.Store.Pg(move pc), CryptoSeam, WorkspaceReader, CimdTransport, CimdFetcher.Https, ApiState.Runtime(move state_cfg, move shared), VesselApp } {
+                provide { store.Store.Pg(move pc), CryptoSeam, WorkspaceReader, Sandbox, CimdTransport, CimdFetcher.Https, ApiState.Runtime(move state_cfg, move shared), VesselApp } {
                     let _ = store.Store.migrate(store.Store.migrations())?
                     run_server(cfg)?
                 }

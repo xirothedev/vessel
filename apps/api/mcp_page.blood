@@ -1,0 +1,235 @@
+namespace vessel_api
+
+struct SourcePage {
+    rev: Revision
+    key: str
+    repo: str
+    read: bool = false
+    skip: u64
+    limit: u64
+    first: u64 = 1
+    entries: Vec<str> = []
+    citations: Vec<str> = []
+    more: bool = false
+    ambiguous: bool = false
+    fallback: bool = false
+    clipped: bool = false
+    bytes: u64 = 0
+}
+
+fn clean_source(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if (b >= 32 && b != 127) || b == 9 || b == 10 { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+fn add_entry(mut page: SourcePage, path: str, line: u64, fields: str) {
+    if page.more { return }
+    if page.skip > 0 { page.skip -= 1; return }
+    let rev = page.rev.clone()
+    let id = "code:${rev.id}:${ingest.content_hash(path)}:$line"
+    let entry = "{\"path\":${jq(path)},\"line\":$line,\"citation\":${jq(id)},$fields}"
+    let cite = "{\"repo\":${jq(page.repo)},\"versionMatch\":${jq(rev.how)},\"libraryId\":${jq(page.key)},\"version\":${jq(rev.version)},\"snapshotId\":\"${rev.id}\",\"commit\":${jq(rev.commit)},\"id\":${jq(id)},\"path\":${jq(path)},\"pageKind\":\"source_code\",\"startLine\":$line,\"endLine\":$line}"
+    let bytes = entry.len() + cite.len()
+    if page.entries.len() >= page.limit || page.bytes + bytes > 40000 { page.more = true; return }
+    page.bytes += bytes
+    page.entries.push(entry)
+    if !page.citations.contains(cite) { page.citations.push(cite) }
+}
+
+fn matches_path(a: str, path: str) -> bool {
+    if doc_str(a, "path") is .Some(prefix) {
+        let found = false
+        for part in prefix.lines() { if path == part || path.starts_with("$part/") { found = true } }
+        if !found { return false }
+    }
+    if doc_str(a, "glob") is .Some(glob) { if glob.starts_with("!") { if search.glob_match(glob[1..glob.len()], path) { return false } }
+        else if !search.glob_match(glob, path) { return false } }
+    if doc_str(a, "type") is .Some(t) { if !path.ends_with(".$t") && ingest.language_of(path) != t { return false } }
+    true
+}
+
+fn anchor_number(part: str) -> Option<u64> {
+    let pieces = part.split("C")
+    if pieces.len() > 2 { return .None }
+    if pieces.len() == 2 { if (std.num.parse_u64(pieces[1]) ?? 0u64) == 0 { return .None } }
+    .Some(std.num.parse_u64(pieces[0]) ?? return .None)
+}
+
+fn line_range(file: str, offset: Option<u64>) -> Option<(str, u64, u64)> {
+    let parts = file.replace("#L", ":").split(":")
+    if parts.len() > 2 || parts[0].is_empty() { return .None }
+    let first = std.num.max(1u64, offset ?? 1u64)
+    if parts.len() == 1 { return .Some((parts[0].clone(), first, std.u64.MAX)) }
+    let range = parts[1].replace("-L", "-").split("-")
+    if range.len() > 2 { return .None }
+    let start = anchor_number(range[0]) ?? return .None
+    let end = if range.len() == 2 { anchor_number(range[1]) ?? return .None } else { std.u64.MAX }
+    let next = if offset.is_some() { first } else { start }
+    if start == 0 || next < start || next > end { return .None }
+    .Some((parts[0].clone(), next, end))
+}
+
+fn owner_of(chunks: Vec<ingest.CodeChunk>, line: u64) -> str {
+    for c in chunks { if line >= c.start_line && line <= c.end_line { return c.symbol.clone() } }
+    ""
+}
+
+fn source_documents(p: Principal, rev: Revision, mut docs: Vec<store.DocumentRow>) -> Option<str> needs { store.Store } {
+    let offset: u64 = 0
+    let bytes: u64 = 0
+    loop {
+        let rows = store.Store.snapshot_documents(p.scope, rev.id, offset, 16) ?? return .Some("code_search_unavailable")
+        if offset + rows.len() > 200 { return .Some("payload_too_large") }
+        for row in rows {
+            bytes += row.content.len()
+            if bytes > 4194304 { return .Some("payload_too_large") }
+            docs.push(row.clone())
+        }
+        if rows.len() < 16 { return .None }
+        offset += rows.len()
+    }
+}
+
+fn source_page(p: Principal, rev: Revision, name: str, a: str, mut page: SourcePage) -> Option<str> needs { store.Store } {
+    let docs: Vec<store.DocumentRow> = []
+    if source_documents(p, rev, mut docs) is .Some(code) { return .Some(code.clone()) }
+    let pattern = doc_str(a, "pattern") ?? ""
+    let mode = doc_str(a, "output_mode") ?? "content"
+    if mode != "content" && mode != "files_with_matches" && mode != "count" { return .Some("invalid_arguments") }
+    if (doc_bool(a, "-o") ?? false) && (doc_bool(a, "-v") ?? false) { return .Some("invalid_arguments") }
+    if mode != "content" && (body_has_key(a, "include_owner") || body_has_key(a, "-o") || body_has_key(a, "-A") || body_has_key(a, "-B") || body_has_key(a, "-C")) { return .Some("invalid_arguments") }
+    if doc_str(a, "path") is .Some(prefix) { if prefix.contains("#L") || prefix.contains(":") || prefix.lines().len() > 4 { return .Some("invalid_arguments") } }
+    let file = doc_str(a, "file_path") ?? "-"
+    let multiline = doc_bool(a, "multiline") ?? false
+    if name == "grep-code" {
+        for d in docs { if d.page_kind == .Some("source_code") && (pattern == d.url_or_path || pattern.starts_with("${d.url_or_path}#L") || pattern.starts_with("${d.url_or_path}:")) { file = pattern.clone(); break } }
+    }
+    let read = name == "read-code" || file != "-"
+    let (target, start, end) = line_range(file, doc_u64(a, "offset")) ?? return .Some("invalid_arguments")
+    if read && (mode != "content" || multiline || body_has_key(a, "-A") || body_has_key(a, "-B") || body_has_key(a, "-C") || body_has_key(a, "-o")) { return .Some("invalid_arguments") }
+    if read { page.read = true; page.skip = 0; page.first = start; page.limit = std.num.min(page.limit, 200u64) }
+    let op = doc_str(a, "operation") ?? "outline"
+    let symbol = doc_str(a, "symbol") ?? ""
+    if name == "find-symbol" {
+        if !(op == "definition" || op == "references" || op == "outline") || (op != "outline" && symbol.is_empty()) { return .Some("invalid_arguments") }
+        if op == "references" { return symbol_sites(docs, symbol, a, mut page) }
+        if mode != "content" { return .Some("invalid_arguments") }
+        if op == "definition" { return symbol_sites(docs, symbol, a, mut page) }
+        if body_has_key(a, "at") || body_has_key(a, "target") { return .Some("invalid_arguments") }
+    }
+    let expr = if name == "grep-code" && !read { pattern.clone() } else { "." }
+    if doc_bool(a, "-F") ?? false { expr = regex_literal(expr) }
+    if doc_bool(a, "-w") ?? false { expr = "\\b($expr)\\b" }
+    if doc_bool(a, "-i") ?? false { expr = "(?i)$expr" }
+    let matcher = regex.Matcher.compile(expr, regex.CompileOptions {}) ?? return .Some("invalid_arguments")
+    let found = false
+    let matched = false
+    for d in docs {
+        if page.more { break }
+        if d.page_kind != .Some("source_code") { continue }
+        let path = d.url_or_path.clone()
+        if !matches_path(a, path) || (read && path != target) { continue }
+        if doc_str(a, "scope") is .Some(scope) { if path != scope && !path.starts_with("$scope/") { continue } }
+        found = true
+        if name == "glob-code" {
+            if pattern.is_empty() || search.glob_match(pattern, path) { add_entry(mut page, path, 1, "\"indexed\":true") }
+            continue
+        }
+        let chunks = ingest.chunk_code(path, d.content)
+        if name == "find-symbol" {
+            for chunk in chunks {
+                if chunk.symbol.is_empty() || (!symbol.is_empty() && chunk.symbol != symbol) { continue }
+                add_entry(mut page, path, declaration_line(chunk), "\"symbol\":${jq(chunk.symbol)},\"endLine\":${chunk.end_line},\"confidence\":\"declaration\"")
+            }
+            continue
+        }
+        let context = doc_u64(a, "-C") ?? 0u64
+        let preceding = doc_u64(a, "-B") ?? context
+        let following = doc_u64(a, "-A") ?? context
+        let invert = doc_bool(a, "-v") ?? false
+        let only = doc_bool(a, "-o") ?? false
+        let include_owner = doc_bool(a, "include_owner") ?? false
+        let context_until: u64 = 0
+        let last: u64 = 0
+        let lines = d.content.lines()
+        let hits = if multiline { multiline_hits(d.content, matcher) } else { [] }
+        let text_bytes: u64 = 0
+        let count: u64 = 0
+        let first: u64 = 0
+        for i in 0..lines.len() {
+            if page.more || (read && i + 1 > end) { break }
+            if read && i + 1 < start { continue }
+            let matching = if multiline { hits[i].matched } else { matcher.is_match_bytes_at(std.bytes.of_str(lines[i]), 0) }
+            let hit = read || (matching != invert)
+            if !hit && i >= context_until { continue }
+            if hit && preceding > 0 {
+                let begin = std.num.max(last, i - std.num.min(i, preceding))
+                for j in begin..i {
+                    let text = clean_source(lines[j])
+                    let n = text.floor_char_boundary(std.num.min(4000u64, text.len()))
+                    if n < text.len() { page.clipped = true }
+                    add_entry(mut page, path, j + 1, "\"context\":true,\"text\":${jq(text[0..n])}")
+                }
+            }
+            last = i + 1
+            if hit { context_until = i + following + 1 }
+            let owner = if include_owner { owner_of(chunks, i + 1) } else { "" }
+            matched = true
+            count += 1
+            if first == 0 { first = i + 1 }
+            if mode != "content" { continue }
+            let line = clean_source(lines[i])
+            if only && hit && multiline {
+                line = hits[i].text.clone()
+                if hits[i].clipped { page.clipped = true }
+            } else if only && hit {
+                let bytes = std.bytes.of_str(lines[i])
+                let cursor: u64 = 0
+                let matches: Vec<str> = []
+                while cursor < bytes.len() {
+                    let span = matcher.find_bytes_at(bytes, cursor) ?? break
+                    if span.hi <= cursor || span.hi <= span.lo { break }
+                    if matches.len() >= 128 { page.clipped = true; break }
+                    matches.push(clean_source(std.text.from_utf8_slice(bytes.view_of()[span.lo..span.hi]) ?? ""))
+                    cursor = span.hi
+                }
+                line = std.text.join(matches, " ")
+            }
+            if read && text_bytes >= 8000 { page.more = true; break }
+            let stop = line.floor_char_boundary(std.num.min(line.len(), if read { 8000 - text_bytes } else { 4000u64 }))
+            if read && stop < line.len() && text_bytes > 0 { page.more = true; break }
+            if read { text_bytes += stop }
+            if stop < line.len() { page.clipped = true }
+            let fields = "\"text\":${jq(line[0..stop])},\"clipped\":${jbool(stop < line.len())}"
+            if !hit { fields.push(",\"context\":true") }
+            if include_owner { fields.push(",\"enclosingSymbol\":${jq(owner)}") }
+            add_entry(mut page, path, i + 1, fields)
+        }
+        if count > 0 && mode != "content" { add_entry(mut page, path, first, "\"count\":$count,\"outputMode\":${jq(mode)}") }
+    }
+    if !found && read { return .Some("source_not_searchable") }
+    if name == "glob-code" {
+        let excluded = store.Store.unindexed_files(p.scope, rev.id) ?? return .Some("code_search_unavailable")
+        for f in excluded {
+            if matches_path(a, f.path) && (pattern.is_empty() || search.glob_match(pattern, f.path)) { add_entry(mut page, f.path, 1, "\"indexed\":false,\"reason\":${jq(f.reason)}") }
+        }
+    }
+    if name == "grep-code" && !read && !matched && !page.fallback && pattern.contains(" ") && regex_literal(pattern) == pattern && !(doc_bool(a, "-F") ?? false) {
+        page.fallback = true
+        let words: Vec<str> = []
+        for word in pattern.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+        let retry = a.replace("\"pattern\":${jq(pattern)}", "\"pattern\":${jq(std.text.join(words, "|"))}")
+        return source_page(p, rev, name, retry, mut page)
+    }
+    .None
+}
+
+fn regex_literal(value: str) -> str {
+    let result = value.clone()
+    for k in ["\\", ".", "*", "+", "?", "[", "]", "(", ")", "{", "}", "^", "$", "|"] { result = result.replace(k, "\\$k") }
+    result
+}

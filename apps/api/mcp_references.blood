@@ -1,0 +1,94 @@
+namespace vessel_api
+
+struct Binding {
+    path: str
+    line: u64
+    id: str
+}
+
+fn bindings(docs: Vec<store.DocumentRow>, symbol: str, a: str, rev: Revision) -> Vec<Binding> {
+    let rows: Vec<Binding> = []
+    for d in docs {
+        if d.page_kind != .Some("source_code") { continue }
+        if doc_str(a, "operation") == .Some("definition") {
+            if !matches_path(a, d.url_or_path) { continue }
+            if doc_str(a, "scope") is .Some(scope) { if d.url_or_path != scope && !d.url_or_path.starts_with("$scope/") { continue } }
+        }
+        for chunk in ingest.chunk_code(d.url_or_path, d.content) {
+            if chunk.symbol != symbol { continue }
+            let id = ingest.content_hash("${rev.id}:${d.url_or_path}:${declaration_line(chunk)}:$symbol")
+            if doc_str(a, "target") is .Some(target) { if target != id { continue } }
+            rows.push(Binding { path: d.url_or_path.clone(), line: declaration_line(chunk), id })
+        }
+    }
+    rows
+}
+
+// The current Store has no reference-edge reader. Keep textual uses explicitly unresolved.
+fn symbol_sites(docs: Vec<store.DocumentRow>, symbol: str, a: str, mut page: SourcePage) -> Option<str> {
+    let mode = doc_str(a, "output_mode") ?? "content"
+    let matcher = regex.Matcher.compile(regex_literal(symbol), regex.CompileOptions { word: true }) ?? return .Some("invalid_arguments")
+    let choices = bindings(docs, symbol, a, page.rev)
+    let at = doc_str(a, "at")
+    if at.is_some() && (body_has_key(a, "target") || body_has_key(a, "path")) { return .Some("invalid_arguments") }
+    if at is .Some(site) {
+        let (path, n, _) = line_range(site, .None) ?? return .Some("invalid_arguments")
+        let lines = file_body(docs, path).lines()
+        if !site.contains("#L") || n > lines.len() || !matcher.is_match_bytes_at(std.bytes.of_str(lines[n - 1]), 0) { return .Some("invalid_arguments") }
+        for c in choices { if c.path == path && c.line == n { choices = [c.clone()]; break } }
+    }
+    if choices.is_empty() && body_has_key(a, "target") { return .Some("invalid_arguments") }
+    if doc_str(a, "operation") == .Some("definition") || choices.len() > 1 {
+        page.ambiguous = choices.len() > 1
+        let confidence = if page.ambiguous { "ambiguous" } else { "declaration" }
+        for choice in choices {
+            add_entry(mut page, choice.path, choice.line, "\"candidate\":${jbool(page.ambiguous)},\"symbol\":${jq(symbol)},\"target\":${jq(choice.id)},\"confidence\":${jq(confidence)}")
+        }
+        return .None
+    }
+    for d in docs {
+        if page.more { break }
+        let path = d.url_or_path.clone()
+        if d.page_kind != .Some("source_code") || !matches_path(a, path) { continue }
+        if doc_str(a, "scope") is .Some(scope) { if path != scope && !path.starts_with("$scope/") { continue } }
+        let chunks = ingest.chunk_code(path, d.content)
+        let lines = d.content.lines()
+        let count: u64 = 0
+        let first: u64 = 0
+        for chunk in chunks {
+            let uses: Vec<str> = []
+            let line: u64 = 0
+            for n in chunk.start_line..=std.num.min(chunk.end_line, lines.len()) {
+                if chunk.symbol == symbol && n == declaration_line(chunk) { continue }
+                if !matcher.is_match_bytes_at(std.bytes.of_str(lines[n - 1]), 0) { continue }
+                count += 1
+                if first == 0 { first = n }
+                if mode != "content" { continue }
+                if line == 0 { line = n }
+                uses.push("$n")
+                if uses.len() == 100 {
+                    reference_group(mut page, path, line, chunk.symbol, uses)
+                    uses.clear()
+                    line = 0
+                }
+            }
+            if !uses.is_empty() { reference_group(mut page, path, line, chunk.symbol, uses) }
+        }
+        if mode != "content" && count > 0 { add_entry(mut page, path, first, "\"count\":$count,\"confidence\":\"location_only\"") }
+    }
+    .None
+}
+
+fn reference_group(mut page: SourcePage, path: str, first: u64, owner: str, lines: Vec<str>) {
+    add_entry(mut page, path, first, "\"enclosingSymbol\":${jq(owner)},\"lines\":[${std.text.join(lines, ",")}],\"confidence\":\"location_only\",\"resolution\":\"unresolved\"")
+}
+
+fn declaration_line(chunk: ingest.CodeChunk) -> u64 {
+    let n = chunk.start_line
+    for line in chunk.text.lines() {
+        let text = line.trim()
+        if !text.starts_with("//") && !text.starts_with("#") && !text.starts_with("@") && !text.starts_with("*") { return n }
+        n += 1
+    }
+    chunk.start_line
+}

@@ -45,10 +45,14 @@ pub fn sq_find_snapshot(cfg: SqliteConfig, scope: core.TenantScope, id: i64) -> 
 }
 
 pub fn sq_snapshot_documents(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64) -> Vec<DocumentRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
-    sq_ranked_documents(cfg, scope, snapshot_id, offset, limit, "")?
+    sq_document_page(cfg, scope, snapshot_id, offset, limit, "", false)?
 }
 
 pub fn sq_ranked_documents(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64, language: str) -> Vec<DocumentRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    sq_document_page(cfg, scope, snapshot_id, offset, limit, language, true)?
+}
+
+fn sq_document_page(cfg: SqliteConfig, scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64, language: str, excerpt: bool) -> Vec<DocumentRow> needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = sq_open_read(cfg)?
     defer bsqlite.Database.close(move db)
     let keys = readable_params(scope)
@@ -56,7 +60,8 @@ pub fn sq_ranked_documents(cfg: SqliteConfig, scope: core.TenantScope, snapshot_
     for k in keys.clone() { p.push(k.clone()) }
     for k in keys.clone() { p.push(k.clone()) }
     p.push(vt(language))
-    let sql = "SELECT d.id, d.url_or_path, d.title, d.language, d.page_kind, substr(d.content, 1, 1201) FROM snapshot_documents sd JOIN documents d ON d.id = sd.document_id WHERE sd.snapshot_id = ?1 AND sd.scope_key IN (${placeholders(2, keys.len())}) AND d.scope_key IN (${placeholders(2 + keys.len(), keys.len())}) ORDER BY CASE WHEN d.language = ?${p.len()} THEN 0 ELSE 1 END, sd.ordinal, d.id LIMIT ${std.num.min(limit, 201u64)} OFFSET $offset"
+    let content = if excerpt { "substr(d.content, 1, 1201)" } else { "d.content" }
+    let sql = "SELECT d.id, d.url_or_path, d.title, d.language, d.page_kind, $content FROM snapshot_documents sd JOIN documents d ON d.id = sd.document_id WHERE sd.snapshot_id = ?1 AND sd.scope_key IN (${placeholders(2, keys.len())}) AND d.scope_key IN (${placeholders(2 + keys.len(), keys.len())}) ORDER BY CASE WHEN d.language = ?${p.len()} THEN 0 ELSE 1 END, sd.ordinal, d.id LIMIT ${std.num.min(limit, 201u64)} OFFSET $offset"
     let rs = sq_query(mut db, sql, p)?
     [DocumentRow { id: cell_i64(rs, k, 0), url_or_path: cell_str(rs, k, 1), title: cell_opt_str(rs, k, 2), language: cell_opt_str(rs, k, 3), page_kind: cell_opt_str(rs, k, 4), content: cell_str(rs, k, 5) } for k in 0..rs.len()]
 }

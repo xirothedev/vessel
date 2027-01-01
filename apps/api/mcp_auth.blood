@@ -1,8 +1,6 @@
 namespace vessel_api
 
 // Bearer-only authentication and scope enforcement for the /mcp protected resource.
-// Stage 3A validates credentials and returns a protocol-level method error; tool execution
-// belongs to Stage 3B and is never faked here.
 pub fn mcp_auth_failure(cfg: ApiConfig, rid: str) -> http.Response {
     let challenge = challenge_header(cfg, "mcp:read mcp:code", "invalid_token")
     api_error(401u16, "invalid_token", "invalid or expired bearer credential", rid)
@@ -26,21 +24,11 @@ pub fn mcp_principal(req: http.Request, cfg: ApiConfig) -> Option<Principal> nee
 }
 
 pub fn mcp_requires_code(body: str) -> bool {
-    let d = decode_doc(body) ?? return false
-    let root = d.root()
-    let method = match root.get("method") {
-        .Some(n) => n.as_str() ?? return false,
-        .None => return false,
-    }
-    let low = method.lower()
-    if low.contains("code") { return true }
-    let params = root.get("params") ?? return false
-    if !params.is_object() { return false }
-    let mode = match params.get("mode") {
-        .Some(n) => n.as_str() ?? return false,
-        .None => return false,
-    }
-    mode == "code"
+    let method = doc_str(body, "method") ?? return false
+    if method == "code" { return true }
+    if method != "tools/call" { return false }
+    let tool = doc_str(doc_raw(body, "params"), "name") ?? ""
+    tool == "execute" || tool == "docs"
 }
 
 pub fn mcp_jsonrpc_error(id_raw: str, code: i64, message: str) -> str {
@@ -59,8 +47,8 @@ pub fn mcp_id_raw(body: str) -> str {
     }
 }
 
-pub fn handle_mcp(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
-    if has_query_token(req) {
+pub fn handle_mcp(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, WorkspaceReader, Sandbox, store.Store, CryptoSeam, std.sys.Clock } {
+    if has_query_token(req) || !query_pairs(req).is_empty() {
         return mcp_auth_failure(cfg, rid)
     }
     let p = match mcp_principal(req, cfg) {
@@ -70,7 +58,7 @@ pub fn handle_mcp(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response 
     if !p.scopes.contains("mcp:read") {
         return mcp_scope_failure(cfg, rid, "mcp:read")
     }
-    if !is_json_content(req) {
+    if req.header("content-type").is_none() || !is_json_content(req) {
         return api_error(415u16, "invalid_request", "application/json content-type required", rid)
     }
     let body = match body_text(req) {
@@ -96,7 +84,33 @@ pub fn handle_mcp(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response 
     if mcp_requires_code(body) && !p.scopes.contains("mcp:code") {
         return mcp_scope_failure(cfg, rid, "mcp:code")
     }
-    let msg = "Method not available in the HTTP MCP auth surface: tool execution is handled by the Stage 3B MCP runtime"
-    let out = mcp_jsonrpc_error(id_raw, -32601i64, msg)
-    json_no_store(200u16, out)
+    if p.mode == "code" && !p.scopes.contains("mcp:code") { return mcp_scope_failure(cfg, rid, "mcp:code") }
+    if body.len() > 4194304 { return err_code("payload_too_large", "MCP request exceeds 4 MiB", rid) }
+    if req.header("origin") is .Some(origin) { if origin != cfg.public_origin { return err_code("forbidden", "Unexpected origin", rid) } }
+    let s = new_session(p) ?? return err_code("internal", "MCP configuration unavailable", rid)
+    let protocol = req.header("mcp-protocol-version") ?? "2025-06-18"
+    if protocol != "2025-06-18" && protocol != "2025-11-25" && protocol != "2026-07-28" {
+        return api_error(400u16, "invalid_request", "Unsupported MCP protocol version", rid)
+    }
+    // No session ID is issued. Reconstruct the negotiated legacy phase from the protocol header.
+    let meta = doc_raw(doc_raw(body, "params"), "_meta")
+    if method != "initialize" && method != "server/discover" && !body_has_key(meta, "io.modelcontextprotocol/protocolVersion") && protocol != "2026-07-28" {
+        let init = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":${jq(protocol)},\"capabilities\":{},\"clientInfo\":{\"name\":\"http\",\"version\":\"1\"}}}"
+        let _ = s.feed(std.bytes.of_str(init))
+        let _ = s.take_outbound()
+    }
+    if s.feed(std.bytes.of_str(body)) is .Some(event) { handle_event(mut s, event, cfg, p, rid) }
+    let frames = s.take_outbound()
+    if frames.is_empty() { return http.Response.text(202u16, "") }
+    let out = frames[0].bytes.to_str() ?? return err_code("internal", "Invalid MCP response", rid)
+    json_no_store(200u16, map_disabled(out))
+}
+
+fn map_disabled(frame: str) -> str {
+    let error = doc_raw(frame, "error")
+    if (doc_str(error, "message") ?? "").starts_with("unknown tool:") {
+        let body = mcp_failure("mcp", "tool_disabled", "Enable this tool on the credential or choose one from tools/list.")
+        return "{\"jsonrpc\":\"2.0\",\"id\":${mcp_id_raw(frame)},\"result\":{\"isError\":true,\"structuredContent\":$body,\"content\":[{\"type\":\"text\",\"text\":\"tool_disabled: Check tools/list and credential settings.\"}]}}"
+    }
+    frame.clone()
 }

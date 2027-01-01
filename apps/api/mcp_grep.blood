@@ -1,0 +1,42 @@
+namespace vessel_api
+
+struct GrepLine {
+    matched: bool = false
+    text: str = ""
+    clipped: bool = false
+}
+
+// Match the immutable file once, then project spans onto numbered source lines.
+fn multiline_hits(text: str, matcher: regex.Matcher) -> Vec<GrepLine> {
+    let spans: Vec<(u64, u64)> = []
+    let bytes = std.bytes.of_str(text)
+    let cursor: u64 = 0
+    loop {
+        let span = matcher.find_bytes_at(bytes, cursor) ?? break
+        spans.push((span.lo, span.hi))
+        if span.hi >= text.len() { break }
+        cursor = if span.hi > span.lo { span.hi } else { span.hi + 1 }
+        while cursor < text.len() && !text.is_char_boundary(cursor) { cursor += 1 }
+    }
+    let result: Vec<GrepLine> = []
+    let start: u64 = 0
+    let first: u64 = 0
+    for line in text.lines() {
+        let end = start + line.len()
+        while first < spans.len() && spans[first].1 < start { first += 1 }
+        let hit = GrepLine {}
+        let pieces: Vec<str> = []
+        for i in first..spans.len() {
+            let (lo, hi) = spans[i]
+            if lo > end { break }
+            if hi < start || (hi == start && hi != lo) { continue }
+            hit.matched = true
+            if pieces.len() == 128 { hit.clipped = true; break }
+            pieces.push(clean_source(text[std.num.max(lo, start)..std.num.min(hi, end)]))
+        }
+        hit.text = std.text.join(pieces, " ")
+        result.push(hit)
+        start = end + 1
+    }
+    result
+}

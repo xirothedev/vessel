@@ -154,7 +154,9 @@ pub service Store {
     fn list_library_versions(scope: core.TenantScope, library_id: i64) -> Vec<VersionRow> fails { StoreError };
     fn find_library_version(scope: core.TenantScope, library_id: i64, normalized_version: str) -> Option<VersionRow> fails { StoreError };
     fn find_snapshot(scope: core.TenantScope, id: i64) -> Option<SnapshotRow> fails { StoreError };
+    /// Full immutable document bodies, at most 201 rows; callers bound aggregate content bytes.
     fn snapshot_documents(scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64) -> Vec<DocumentRow> fails { StoreError };
+    /// Documentation excerpts (1,201 characters), ranked by preferred language.
     fn ranked_documents(scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64, language: str) -> Vec<DocumentRow> fails { StoreError };
     /// Change events visible to `scope` for one library, oldest first.
     fn list_change_events(scope: core.TenantScope, library_id: i64) -> Vec<ChangeEventRow> fails { StoreError };

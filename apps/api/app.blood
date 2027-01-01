@@ -68,7 +68,7 @@ fn trusted_browser_request(req: http.Request, cfg: ApiConfig, id: u32) -> bool {
     true
 }
 
-fn dispatch_route(req: http.Request, cfg: ApiConfig, rid: str, id: u32) -> http.Response needs { ApiState, store.Store, CryptoSeam, WorkspaceReader, CimdFetcher, std.sys.Clock } {
+fn dispatch_route(req: http.Request, cfg: ApiConfig, rid: str, id: u32) -> http.Response needs { ApiState, store.Store, CryptoSeam, WorkspaceReader, Sandbox, CimdFetcher, std.sys.Clock } {
     match id {
         1u32 | 2u32 => handle_healthz(cfg, req, rid),
         3u32 | 4u32 => handle_readyz(cfg, req, rid),
@@ -126,7 +126,7 @@ fn dispatch_route(req: http.Request, cfg: ApiConfig, rid: str, id: u32) -> http.
     }
 }
 
-pub layer VesselApp: http.App needs { ApiState, store.Store, CryptoSeam, WorkspaceReader, CimdFetcher, std.sys.Clock } {
+pub layer VesselApp: http.App needs { ApiState, store.Store, CryptoSeam, WorkspaceReader, Sandbox, CimdFetcher, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(http.Method.Get, "/api/healthz", 1u32)?
         b.add(http.Method.Get, "/healthz", 2u32)?
@@ -201,7 +201,8 @@ pub layer VesselApp: http.App needs { ApiState, store.Store, CryptoSeam, Workspa
                 return finalize(req, cfg, rid, started, limited)
             }
         }
-        if req.body_bytes().len() > cfg.request_max_body {
+        let body_cap = if path == "/mcp" { 4194304u64 } else { cfg.request_max_body }
+        if req.body_bytes().len() > body_cap {
             let too_big = err_code("payload_too_large", "request body exceeds configured cap", rid)
             return finalize(req, cfg, rid, started, too_big)
         }

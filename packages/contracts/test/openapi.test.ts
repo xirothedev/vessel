@@ -200,6 +200,15 @@ describe("openapi generation", () => {
         for (const status of OPENAPI_ERROR_STATUSES) {
           const response = operation.responses[String(status)];
           expect(response).toBeTruthy();
+          if (path === "/mcp" && status === 400) {
+            expect(response.content["application/json"].schema.oneOf).toEqual([
+              { $ref: "#/components/schemas/McpResponse" },
+              { $ref: "#/components/schemas/ErrorResponse" },
+            ]);
+            expect(operation.responses["202"].content).toBeUndefined();
+            expect(operation.parameters[0].name).toBe("MCP-Protocol-Version");
+            continue;
+          }
           expect(response.content["application/json"].schema.$ref).toBe(
             path === "/api/readyz" && status === 503
               ? "#/components/schemas/Ready"

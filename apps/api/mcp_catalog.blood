@@ -1,0 +1,209 @@
+namespace vessel_api
+
+const META_TOOLS: Vec<str> = ["docs", "search", "execute"]
+fn method_name(tool: str) -> str {
+    match tool {
+        "resolve-library-id" => "resolveLibraryId",
+        "query-docs" => "queryDocs",
+        "search" => "search",
+        "get-dependents" => "getDependents",
+        "resolve-composition" => "resolveComposition",
+        "get-upgrade-guide" => "getUpgradeGuide",
+        "plan-upgrade" => "planUpgrade",
+        "grep-code" => "grepCode",
+        "glob-code" => "globCode",
+        "read-code" => "readCode",
+        "find-symbol" => "findSymbol",
+        "diff-code" => "diffCode",
+        _ => "",
+    }
+}
+
+fn allowed(p: Principal, name: str) -> bool {
+    core.is_core_tool(name) || (tool_known(name) && p.tool_config.allowlist.contains(name) && core.tool_allowed(name, p.tool_config.allowlist, [], false))
+}
+
+fn description(name: str, meta: bool) -> str {
+    if meta && name != "execute" { return "Discover enabled vessel methods and their input schemas without executing code." }
+    match name {
+        "execute" => "Run one JavaScript async arrow, e.g. async () => 42. Return JSON. Call vessel methods with one argument object.",
+        "resolve-library-id" => "Resolve a package name or alias to a canonical Vessel library ID.",
+        "query-docs" => "Search indexed documentation for one library with citations.",
+        "search" => "Search visible indexed docs; include defaults to docs. Shared composition/upgrade aggregation is pending.",
+        "get-dependents" => "List indexed reverse dependencies and their evidence.",
+        "resolve-composition" => "Resolve packages, bounded inline files or an allowed local workspace.",
+        "get-upgrade-guide" => "Read indexed change events between versions.",
+        "plan-upgrade" => "Preview a deterministic read-only upgrade plan.",
+        "grep-code" => "Search indexed source lines by pattern.",
+        "glob-code" => "List matching indexed source paths.",
+        "find-symbol" => "Locate symbols in indexed source.",
+        "diff-code" => "Compare two indexed revisions.",
+        _ => "Read numbered lines from an indexed file.",
+    }
+}
+
+// Required fields precede optional fields. Both listing and execution use this table.
+fn fields_for(name: str, meta: bool) -> (Vec<str>, Vec<str>) {
+    if meta {
+        if name == "execute" { return (["code"], []) }
+        return ([], ["method", "query"])
+    }
+    if name == "resolve-library-id" { return (["libraryName", "query"], ["version", "ecosystem", "question", "userQuery"]) }
+    if name == "query-docs" { return (["libraryId", "query"], ["version", "language", "cursor", "limit", "context7CompatibleLibraryID", "libraryID", "libraryName", "question", "userQuery"]) }
+    if name == "search" { return (["query"], ["libraries", "version", "language", "cursor", "limit", "include", "workspace"]) }
+    if name == "get-dependents" { return (["libraryId"], ["version", "cursor", "limit"]) }
+    if name == "resolve-composition" { return ([], ["packages", "manifests", "lockfiles", "workspace", "workspacePath", "query", "ecosystem", "language", "include"]) }
+    if name == "get-upgrade-guide" { return (["libraryId", "fromVersion"], ["toVersion", "language", "page"]) }
+    if name == "plan-upgrade" { return (["libraryId", "fromVersion"], ["toVersion", "languages", "workspace"]) }
+    let opts: Vec<str> = ["libraryId", "version", "tag", "libraryVersion", "revision", "ref", "sha", "commit", "offset"]
+    if name != "read-code" { opts.push("head_limit"); opts.push("path"); opts.push("glob") }
+    if name == "grep-code" { for k in ["type", "output_mode", "include_owner", "multiline", "-F", "-i", "-v", "-w", "-A", "-B", "-C", "-o"] { opts.push(k.clone()) }; return (["repo", "pattern"], opts) }
+    if name == "glob-code" { opts.push("pattern") }
+    if name == "read-code" { opts.push("limit"); return (["repo", "file_path"], opts) }
+    if name == "find-symbol" { opts.push("symbol"); opts.push("scope"); opts.push("target"); opts.push("at"); opts.push("output_mode"); return (["repo", "operation"], opts) }
+    if name == "diff-code" {
+        for key in ["view", "only_breaking", "symbol", "grep", "scope"] { opts.push(key.clone()) }
+        return (["repo", "base"], opts)
+    }
+    (["repo"], opts)
+}
+
+fn field_schema(key: str) -> str {
+    if key == "libraries" { return r#"{"type":"array","minItems":1,"maxItems":4,"items":{"type":"string","minLength":1}}"# }
+    if key == "output_mode" { return r#"{"type":"string","enum":["content","files_with_matches","count"]}"# }
+    if key == "view" { return r#"{"type":"string","enum":["api","name-status","stat","patch"]}"# }
+    if key == "operation" { return r#"{"type":"string","enum":["outline","definition","references"]}"# }
+    if key == "head_limit" { return r#"{"type":"integer","minimum":1,"maximum":500}"# }
+    if key == "-A" || key == "-B" || key == "-C" { return r#"{"type":"integer","minimum":0,"maximum":100}"# }
+    if key == "limit" || key == "page" { return r#"{"type":"integer","minimum":1,"maximum":1000000}"# }
+    if key == "offset" { return r#"{"type":"integer","minimum":0,"maximum":1000000}"# }
+    if key == "only_breaking" || key == "include_owner" || key == "multiline" || key.starts_with("-") { return r#"{"type":"boolean"}"# }
+    if (key == "packages" || key == "libraries" || key == "languages" || key == "include") { return r#"{"type":"array","minItems":1,"items":{"type":"string","minLength":1}}"# }
+    if key == "manifests" || key == "lockfiles" {
+        return r#"{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["path","ecosystem","content"],"properties":{"path":{"type":"string"},"ecosystem":{"type":"string"},"content":{"type":"string"}}}}"#
+    }
+    r#"{"type":"string","minLength":1}"#
+}
+
+fn include_schema(name: str) -> str {
+    let section = if name == "search" { "docs" } else { "composition" }
+    "{\"type\":\"array\",\"minItems\":1,\"maxItems\":1,\"items\":{\"enum\":[${jq(section)}]},\"default\":[${jq(section)}]}"
+}
+
+fn alternatives(group: Vec<str>, exclusive: bool) -> str {
+    let kind = if exclusive { "oneOf" } else { "anyOf" }
+    let choices: Vec<str> = []
+    for key in group { choices.push("{\"required\":[${jq(key)}]}") }
+    "{\"$kind\":[${std.text.join(choices, ",")}] }"
+}
+
+const ANSWER_OUTPUT: str = r#"{"type":"object","required":["schemaVersion","schemaId","requestId","status","citations","warnings","nextSteps","credits"],"properties":{"schemaVersion":{"const":"1"},"schemaId":{"const":"vessel.answer/v1"},"requestId":{"type":"string"},"status":{"enum":["ok","not_found","ambiguous","preparing","error","unknown","partial","ambiguous_library","source_not_indexed","version_not_found"]},"citations":{"type":"array"},"warnings":{"type":"array"},"nextSteps":{"type":"array"},"credits":{"type":"object","required":["used","remaining"],"properties":{"used":{"type":"integer","minimum":0},"remaining":{"type":["number","null"]},"breakdown":{"type":"array","items":{"type":"object","required":["method","credits"],"properties":{"method":{"type":"string"},"credits":{"type":"integer","minimum":0}}}}}},"error":{"type":"object","required":["code","message","actionable"],"properties":{"code":{"type":"string"},"message":{"type":"string"},"actionable":{"type":"string"}}},"code":{"type":"object"},"docs":{"type":"object"},"upgrades":{"type":"object"},"composition":{"type":"object"}},"allOf":[{"if":{"properties":{"status":{"const":"error"}}},"then":{"required":["error"]}}]}"#
+
+priv fn tool_schema(name: str, meta: bool, guest: bool = false) -> str {
+    let (required, optional) = fields_for(name, meta)
+    let props: Vec<str> = []
+    let rules: Vec<str> = []
+    let plain: Vec<str> = []
+    for keys in [required.clone(), optional] {
+        for k in keys {
+            if guest && (k == "workspace" || k == "workspacePath") { continue }
+            let schema = if name == "diff-code" && k == "scope" { r#"{"type":"string","enum":["package","repo"]}"# } else { field_schema(k) }
+            if k == "include" { schema = include_schema(name) }
+            props.push("${jq(k)}:$schema")
+        }
+    }
+    for k in required {
+        if k == "query" && core.is_core_tool(name) { rules.push(alternatives(["query", "question", "userQuery"], true)) }
+        else if k == "libraryId" && name == "query-docs" { rules.push(alternatives(["libraryId", "libraryID", "libraryName", "context7CompatibleLibraryID"], true)) }
+        else if k == "repo" { rules.push(alternatives(["repo", "libraryId"], true)) }
+        else { plain.push(k.clone()) }
+    }
+    if name == "resolve-composition" {
+        let inputs: Vec<str> = ["packages", "manifests", "lockfiles"]
+        if !guest { inputs.push("workspace"); inputs.push("workspacePath"); rules.push(r#"{"not":{"required":["workspace","workspacePath"]}}"#) }
+        rules.push(alternatives(inputs, false))
+    }
+    if name == "find-symbol" { rules.push(r#"{"if":{"properties":{"operation":{"enum":["definition","references"]}}},"then":{"required":["symbol"]}}"#) }
+    let extra = if rules.is_empty() { "" } else { ",\"allOf\":[${std.text.join(rules, ",")}]" }
+    "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{${std.text.join(props, ",")}},\"required\":${jstr_array(plain)}$extra}"
+}
+
+fn normalized(name: str, meta: bool, raw: str) -> Option<str> {
+    let (required, optional) = fields_for(name, meta)
+    let keys = required.clone()
+    for k in optional { keys.push(k.clone()) }
+    let _ = strict_json_object(raw, keys) ?? return .None
+    let props: Vec<str> = []
+    let seen: Vec<str> = []
+    for k in keys {
+        if !body_has_key(raw, k) { continue }
+        let value = doc_raw(raw, k)
+        if value == "null" { return .None }
+        if k == "manifests" || k == "lockfiles" {
+            let nested = decode_doc(value) ?? return .None
+            if !nested.root().is_array() || nested.root().len() == 0 || nested.root().len() > resolver.MAX_INLINE_FILES { return .None }
+            for i in 0..nested.root().len() {
+                let entry = nested.root().at(i) ?? return .None
+                if !node_keys_allowed(entry, ["path", "ecosystem", "content"]) || node_duplicate_keys(entry) { return .None }
+            }
+            let files = std.json.decode<Vec<resolver.ManifestInput>>(value) ?? return .None
+            for f in files { if f.path.trim().is_empty() || f.ecosystem.is_empty() { return .None } }
+        } else if field_schema(k).contains("\"array\"") {
+            let list = doc_strs(raw, k) ?? return .None
+            if list.is_empty() || (k == "libraries" && list.len() > 4) { return .None }
+            for item in list { if item.trim().is_empty() { return .None } }
+            if k == "include" && list != [if name == "search" { "docs" } else { "composition" }] { return .None }
+        } else if field_schema(k).contains("boolean") {
+            if doc_bool(raw, k).is_none() { return .None }
+        } else if field_schema(k).contains("\"integer\"") {
+            let n = doc_u64(raw, k) ?? return .None
+            if n > 1000000 || (k == "head_limit" && n > 500) || (k.starts_with("-") && n > 100) || (!k.starts_with("-") && k != "offset" && n == 0) { return .None }
+        } else {
+            let text = doc_str(raw, k) ?? return .None
+            if text.trim().is_empty() { return .None }
+            if k == "glob" || k == "pattern" { if text.len() > 512 || text.split("*").len() > 9 { return .None } }
+        }
+        let key = if is_source(name) && k == "libraryId" { "repo" } else if k == "question" || k == "userQuery" { "query" }
+            else if name == "query-docs" && (k == "libraryName" || k == "libraryID" || k == "context7CompatibleLibraryID") { "libraryId" }
+            else if k == "packages" { "requested" } else if k == "workspacePath" { "workspace" } else { k.clone() }
+        if seen.contains(key) { return .None }
+        seen.push(key.clone())
+        props.push("${jq(key)}:$value")
+    }
+    for k in required { if !seen.contains(k) { return .None } }
+    if name == "resolve-composition" && !seen.contains("requested") && !seen.contains("workspace") && !seen.contains("manifests") && !seen.contains("lockfiles") { return .None }
+    .Some("{${std.text.join(props, ",")}}")
+}
+
+fn new_session(p: Principal) -> mcp.Session fails { mcp.Error } {
+    let meta = p.mode == "code"
+    let tools: Vec<mcp.Tool> = []
+    let names = if meta { META_TOOLS.clone() } else { DIRECT_TOOLS.clone() }
+    for n in names {
+        if !meta && !allowed(p, n) { continue }
+        let schema = mcp.Schema.parse(tool_schema(n, meta))?
+        let tool = mcp.Tool.new(n.clone(), description(n, meta), move schema)
+        if !meta && !core.is_core_tool(n) { tool.output_schema = .Some(mcp.Schema.parse(ANSWER_OUTPUT)?) }
+        tools.push(tool)
+    }
+    let catalog = mcp.Catalog.new(tools: move tools)?
+    let conf = mcp.Session.Config.new("vessel", "0.1.0")
+    conf.max_message_bytes = 4194304
+    mcp.Session.new(move conf, move catalog)?
+}
+
+fn method_example(name: str) -> str {
+    match name {
+        "resolve-library-id" => r#"{"libraryName":"React","query":"hooks"}"#,
+        "query-docs" => r#"{"libraryId":"/npm/react","query":"hooks"}"#,
+        "search" => r#"{"query":"hooks"}"#,
+        "get-dependents" => r#"{"libraryId":"/npm/react"}"#,
+        "resolve-composition" => r#"{"packages":["react"]}"#,
+        "get-upgrade-guide" | "plan-upgrade" => r#"{"libraryId":"/npm/react","fromVersion":"18.0.0"}"#,
+        "grep-code" => r#"{"repo":"owner/project","pattern":"export"}"#,
+        "read-code" => r#"{"repo":"owner/project","file_path":"src/index.ts"}"#,
+        "find-symbol" => r#"{"repo":"owner/project","operation":"outline"}"#,
+        "diff-code" => r#"{"repo":"owner/project","base":"1.0.0"}"#,
+        _ => r#"{"repo":"owner/project"}"#,
+    }
+}

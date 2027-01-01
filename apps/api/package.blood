@@ -15,13 +15,18 @@ Package {
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "metrics", source: .Blood }
         Dep { name: "ratelimit", source: .Blood }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "diff", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }
     ]
     ffi: Ffi {
         symbols: [
-            "vessel_manifest", "vessel_cimd", "vessel_crypto_random", "vessel_crypto_sha256", "vessel_crypto_ct_equal",
+            "vessel_js_budget", "vessel_js_open", "vessel_js_turn", "vessel_js_close", "vessel_manifest", "vessel_cimd", "vessel_crypto_random", "vessel_crypto_sha256", "vessel_crypto_ct_equal",
             "vessel_crypto_b64url_encode", "vessel_crypto_b64url_decode",
         ]
-        linux: Link { c_sources: ["ffi/vessel_crypto.c", "ffi/vessel_cimd.c", "ffi/workspace.c"], libs: ["crypto", "curl"] }
-        macos: Link { c_sources: ["ffi/vessel_crypto.c", "ffi/vessel_cimd.c", "ffi/workspace.c"], libs: ["crypto", "curl"] }
+        linux: Link { c_sources: ["ffi/vessel_crypto.c", "ffi/vessel_cimd.c", "ffi/workspace.c", "ffi/sandbox.c"], libs: ["crypto", "curl"] }
+        macos: Link { c_sources: ["ffi/vessel_crypto.c", "ffi/vessel_cimd.c", "ffi/workspace.c", "ffi/sandbox.c"], libs: ["crypto", "curl"] }
     }
 }

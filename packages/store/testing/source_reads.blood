@@ -1,0 +1,31 @@
+namespace store
+
+/// Source reads preserve full bodies; documentation reads keep their excerpt budget.
+pub fn contract_source_reads() needs { Store } fails { StoreError, ContractFailure } {
+    let scope = core.TenantScope.Public
+    let lib = Store.put_library(scope, lib_input("/fixture/source-content", "source-content"))?
+    let ver = Store.put_version(scope, version_input(lib, "1.0.0"))?
+    let body = ""
+    for _ in 0..100 { body.push("// padding beyond the documentation excerpt\n") }
+    body.push("export function sourceTail() { return 42 }\n")
+    let sid = publish(scope, lib, ver, "git", [code_doc_input("src/tail.ts", body), code_doc_input("src/next.ts", "export const next = 1\n")], true)?
+    let first = Store.snapshot_documents(scope, sid, 0, 1)?
+    expect(first.len() == 1 && first[0].content == body, "source body survives the documentation excerpt boundary")?
+    let second = Store.snapshot_documents(scope, sid, 1, 1)?
+    expect(second.len() == 1 && second[0].url_or_path == "src/next.ts", "full source rows retain deterministic pagination")?
+    expect(Store.snapshot_documents(scope, sid, 2, 1)?.is_empty(), "source pagination ends after the last document")?
+    let ranked = Store.ranked_documents(scope, sid, 0, 1, "typescript")?
+    expect(ranked.len() == 1 && ranked[0].content.len() == 1201, "documentation excerpts remain bounded")?
+}
+
+test "sqlite source rows preserve content beyond documentation excerpts" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-source-read")?
+        defer dir.close()?
+        let cfg = SqliteConfig { path: std.path.join(dir.path(), "source.db"), read_only: false }
+        provide { Store.Sqlite(move cfg) } {
+            let _ = Store.migrate(Store.migrations())?
+            contract_source_reads()?
+        }
+    }
+}

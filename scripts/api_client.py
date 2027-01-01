@@ -38,7 +38,7 @@ class Client:
         self.elapsed = (monotonic() - started) * 1000
         label = f"{verb} {path.split('?')[0]}: {response.status}"
         try:
-            payload = json.loads(raw)
+            payload = {} if response.status == 202 and not raw else json.loads(raw)
         except ValueError:
             raise AssertionError(label + " malformed JSON") from None
         if status != response.status:
@@ -200,11 +200,36 @@ def oauth(c, client, redirect, deny_only=False):
     )
 
 
-def rpc(c, token, status=200, method="initialize"):
+def rpc(c, token, status=200, method="ping"):
     result = c.call(
         "/mcp", status, {"jsonrpc": "2.0", "id": 1, "method": method}, token=token
     )
     if status == 200:
-        assert result["error"]["code"] == -32601
+        assert result["result"] == {}
+        listing = c.call(
+            "/mcp",
+            data={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            token=token,
+        )
+        assert [item["name"] for item in listing["result"]["tools"]][:2] == [
+            "resolve-library-id",
+            "query-docs",
+        ]
+        c.call(
+            "/mcp",
+            202,
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            token=token,
+        )
+        c.call(
+            "/mcp",
+            202,
+            {
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": 2},
+            },
+            token=token,
+        )
     else:
         assert "resource_metadata=" in c.last["WWW-Authenticate"]

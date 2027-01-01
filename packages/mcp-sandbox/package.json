@@ -1,0 +1,20 @@
+{
+  "name": "@vessel/mcp-sandbox",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "check": "bun check",
+    "lint": "bun check"
+  },
+  "dependencies": {
+    "@vessel/contracts": "workspace:*",
+    "acorn": "8.19.2",
+    "quickjs-emscripten": "0.32.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "ajv": "6.15.1"
+  }
+}
