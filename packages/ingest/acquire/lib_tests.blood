@@ -1,0 +1,42 @@
+namespace acquire
+
+priv fn sample() -> Request {
+    Request {
+        kind: ingest.SourceKind.DocsSite, locator: "https://example.invalid/1.2.3/",
+        version: "1.2.3", profile: ingest.CrawlProfile.Quick, pages: 10, depth: 1,
+    }
+}
+
+test "profile limits can only narrow approved bounds" {
+    provide { std.sys.Clock.Fixed } {
+        let req = sample()
+        let cfg = Config { helper_dir: "/opt/vessel" }
+        assert (try start(req, cfg)).is_ok()
+        req.depth = 2
+        assert (try start(req, cfg)).is_err()
+        req.profile = ingest.CrawlProfile.Default
+        req.pages = 100
+        assert (try start(req, cfg)).is_ok()
+        req.pages = 101
+        assert (try start(req, cfg)).is_err()
+        req.profile = ingest.CrawlProfile.Deep
+        assert (try start(req, cfg)).is_err()
+        cfg.deep = true
+        assert (try start(req, cfg)).is_ok()
+        req.pages = 501
+        assert (try start(req, cfg)).is_err()
+    }
+}
+
+test "no implicit sidecar or unbounded wall time" {
+    provide { std.sys.Clock.Fixed } {
+        let req = sample()
+        let cfg = Config { helper_dir: "/opt/vessel", use_firecrawl: true }
+        assert (try start(req, cfg)).is_err()
+        cfg.use_firecrawl = false
+        req.timeout_ms = 0
+        assert (try start(req, cfg)).is_err()
+        req.timeout_ms = 300001
+        assert (try start(req, cfg)).is_err()
+    }
+}
