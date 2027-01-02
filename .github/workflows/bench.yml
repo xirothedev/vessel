@@ -5,8 +5,7 @@ on:
   schedule:
     - cron: "0 3 * * 1"
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -15,8 +14,11 @@ concurrency:
 jobs:
   storage-bench:
     name: Storage benchmark (SQLite)
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'xirothedev/vessel'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
     env:
       BLOOD_CC: clang
       VESSEL_BENCH_NO_PG: "1"
@@ -26,27 +28,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.5.0
-
-      - name: Cache Bun install cache
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-
       - name: Install system dependencies
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang time
-
-      - name: Install locked dependencies
-        run: bun install --frozen-lockfile
 
       - name: Setup Blood
         uses: ./.github/actions/setup-blood
