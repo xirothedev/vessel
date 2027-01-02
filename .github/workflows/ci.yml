@@ -28,13 +28,9 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      quality: ${{ inputs.force_all == true && 'true' || steps.filter.outputs.quality }}
-      parity: ${{ inputs.force_all == true && 'true' || steps.filter.outputs.parity }}
+      quality: ${{ steps.gates.outputs.quality }}
+      parity: ${{ steps.gates.outputs.parity }}
     steps:
-      - name: Force all gates
-        if: inputs.force_all == true
-        run: echo "Running all quality and parity gates."
-
       - name: Checkout
         if: github.event_name != 'pull_request' && inputs.force_all != true
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -42,11 +38,19 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: Resolve the base for filtered manual runs
+        if: github.event_name == 'workflow_dispatch' && inputs.force_all != true
+        id: manual-base
+        run: |
+          set -euo pipefail
+          parents=$(git show --no-patch --format=%P HEAD)
+          printf 'sha=%s\n' "${parents%% *}" >> "$GITHUB_OUTPUT"
       - name: Detect changed surfaces
         if: inputs.force_all != true
         id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          base: ${{ steps.manual-base.outputs.sha }}
           predicate-quantifier: some-with-excludes
           filters: |
             quality:
@@ -75,6 +79,25 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.github/actions/setup-blood/action.yml'
 
+      - name: Validate required gates
+        id: gates
+        env:
+          FORCE_ALL: ${{ inputs.force_all == true }}
+          QUALITY: ${{ steps.filter.outputs.quality }}
+          PARITY: ${{ steps.filter.outputs.parity }}
+        run: |
+          set -euo pipefail
+          if [ "$FORCE_ALL" = true ]; then
+            QUALITY=true
+            PARITY=true
+          fi
+          for selection in "$QUALITY" "$PARITY"; do
+            case "$selection" in
+              true|false) ;;
+              *) echo "Expected explicit quality and parity path results." >&2; exit 1 ;;
+            esac
+          done
+          printf 'quality=%s\nparity=%s\n' "$QUALITY" "$PARITY" >> "$GITHUB_OUTPUT"
   checks:
     name: Repository checks
     if: github.event.pull_request.draft != true
@@ -86,6 +109,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
           persist-credentials: false
 
       - name: Setup Bun
@@ -102,7 +126,15 @@ jobs:
           done | xargs -0 -r bun fmt --check --ignore-unknown --log-level warn
 
       - name: Whitespace check
-        run: git diff --check
+        env:
+          PUSH_BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            git diff --check "$PUSH_BEFORE" HEAD --
+          else
+            git diff-tree --check --root --diff-merges=first-parent -r HEAD --
+          fi
 
       - name: Validate workflow YAML (actionlint)
         run: |

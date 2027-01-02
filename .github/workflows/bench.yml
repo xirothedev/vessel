@@ -14,7 +14,7 @@ concurrency:
 jobs:
   storage-bench:
     name: Storage benchmark (SQLite)
-    if: github.repository == 'xirothedev/vessel'
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'xirothedev/vessel'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

@@ -86,14 +86,9 @@ test("change detection needs no PR checkout and manual dispatch can force every 
     type: "boolean",
     default: true,
   });
-  expect(
-    ci.jobs.changes.steps.some(
-      (step) => step.if === "inputs.force_all == true" && step.run,
-    ),
-  ).toBe(true);
   for (const name of ["quality", "parity"]) {
     expect(ci.jobs.changes.outputs?.[name]).toBe(
-      `\${{ inputs.force_all == true && 'true' || steps.filter.outputs.${name} }}`,
+      `\${{ steps.gates.outputs.${name} }}`,
     );
   }
 });
@@ -211,7 +206,7 @@ test("every job has bounded runtime and least-privilege permissions", () => {
     }
   }
   expect(bench.jobs["storage-bench"].if).toBe(
-    "github.repository == 'xirothedev/vessel'",
+    "github.event_name == 'workflow_dispatch' || github.repository == 'xirothedev/vessel'",
   );
   expect(
     ci.jobs["postgres-redis-parity"].steps.find((step) =>
