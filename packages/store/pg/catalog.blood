@@ -139,14 +139,12 @@ pub fn pg_put_relation(cfg: PgConfig, scope: core.TenantScope, input: RelationIn
 
 /// Store a credential's display prefix and secret hash only. The secret is never stored.
 pub fn pg_put_credential(cfg: PgConfig, scope: core.TenantScope, c: CredentialInput) -> i64 needs { PgHost } fails { StoreError } {
-    if c.secret.len() < 16 { fail StoreError.Conflict { detail: "credential secret is too short" } }
-    let hash = ingest.content_hash(c.secret)
-    let prefix = "vsl_${hash[0..12].clone()}"
+    if c.secret_hash.len() < 32 { fail StoreError.Conflict { detail: "credential hash is too short" } }
     let db = pg_open_write(cfg, scope)?
     defer pg_close(move db)
     let p = pg_scope_params(scope)
-    for v in [pt(c.kind), pt(c.label), pt(prefix), pt(hash), pt(c.created_by)] { p.push(v.clone()) }
-    let id = pg_insert(mut db, "INSERT INTO credentials (tenant_id, visibility, scope_key, credential_kind, label, prefix, secret_hash, created_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", p)?
+    for v in [pt(c.kind), pt(c.label), pt(c.prefix), pt(c.secret_hash), pt(c.scopes), pt(c.mode), pt(c.tool_config_json), pt(c.created_by), pot(c.expires_at)] { p.push(v.clone()) }
+    let id = pg_insert(mut db, "INSERT INTO credentials (tenant_id, visibility, scope_key, credential_kind, label, prefix, secret_hash, scopes, mode, tool_config_json, created_by, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)", p)?
     pg_commit(mut db)?
     id
 }

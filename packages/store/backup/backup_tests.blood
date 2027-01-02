@@ -17,7 +17,7 @@ priv fn seeded(path: str) needs { std.sys.Fs, std.sys.Clock, FtsSeam } fails { S
     provide { Store.Sqlite(move cfg) } {
         let _ = Store.migrate(Store.migrations())?
         seed_catalog()?
-        let _ = Store.put_credential(core.TenantScope.LocalOwner, CredentialInput { kind: "api_key", label: "ci", secret: "PLANTED-SECRET-7f3a9c2e51", created_by: "owner" })?
+        let _ = Store.put_credential(core.TenantScope.LocalOwner, CredentialInput { kind: "api_key", label: "ci", prefix: "vsl_test", secret_hash: ingest.content_hash("PLANTED-SECRET-7f3a9c2e51"), scopes: "read", mode: "read_only", tool_config_json: "{}", created_by: "owner", expires_at: .None })?
     }
 }
 

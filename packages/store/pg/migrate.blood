@@ -13,6 +13,7 @@ pub fn pg_migrations() -> Vec<Migration> {
         for tb in tables { for s in pg_foreign_keys(tb) { stmts.push(s.clone()) } }
         if n == 1 { stmts.push("INSERT INTO tenants (tenant_key, display_name, status) VALUES ('local', 'Local owner', 'active')") }
         for tb in tables { for s in pg_rls(tb) { stmts.push(s.clone()) } }
+        if n == 10 { for s in pg_auth_policies() { stmts.push(s.clone()) } }
         if n == 1 { for s in pg_tenants_rls() { stmts.push(s.clone()) } }
         if n == FTS_MIGRATION { for s in pg_fts_statements() { stmts.push(s.clone()) } }
         if n == 7 {
@@ -24,6 +25,9 @@ pub fn pg_migrations() -> Vec<Migration> {
         }
         if n == 9 {
             stmts.push("ALTER TABLE ingestion_jobs ADD COLUMN IF NOT EXISTS retry_of BIGINT")
+        }
+        if n == 11 {
+            stmts.push("ALTER TABLE sources ADD COLUMN IF NOT EXISTS enabled SMALLINT NOT NULL DEFAULT 1")
         }
         out.push(Migration { version: n, name: names[n - 1].clone(), statements: stmts })
     }

@@ -15,4 +15,4 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Release-date precedence**: Deterministic ordering for release dates: registry publish timestamp, then Git release/tag/commit, then structured first-party release note, else null. Crawl, sitemap, HTTP, and file-time values are never release dates.
 - **Plan preview**: A read-only deterministic planning preview assembled from indexed evidence and allowed workspace facts; it is not the persisted BYOK-generated plan file and never applies changes.
 
-- **Transport wiring**: Full API/CLI/MCP transport wiring is deferred to #30; this PR delivers shared Blood/TS contract shapes and dispatch entrypoints (composition resolve + plan preview) only.
+- **Preview transport**: The API delegates evidence assembly to `packages/indexed` and returns the deterministic preview. CLI and MCP execution have separate entrypoints.

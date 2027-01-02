@@ -1,0 +1,86 @@
+namespace vessel_api
+
+/// Narrow production crypto adapter over system OpenSSL 3 libcrypto (apps/api/ffi/vessel_crypto.c).
+/// CSPRNG, SHA-256 and constant-time comparison use audited OpenSSL primitives; no custom crypto.
+pub extern service CryptoSeam {
+    fn random(mut out: [u8]) -> i32 = "vessel_crypto_random"
+    fn sha256(data: [u8], mut out: [u8]) -> i32 = "vessel_crypto_sha256"
+    fn ct_equal(a: [u8], b: [u8]) -> i32 = "vessel_crypto_ct_equal"
+    fn b64url_encode(data: [u8], mut out: [u8]) -> i64 = "vessel_crypto_b64url_encode"
+    fn b64url_decode(text: [u8], mut out: [u8]) -> i64 = "vessel_crypto_b64url_decode"
+}
+
+@derive(Copy)
+pub enum CryptoError {
+    Unavailable
+    Encoding
+    Hash
+}
+
+pub const TOKEN_BYTES: u64 = 32
+
+pub fn crypto_ready() -> bool needs { CryptoSeam } {
+    let probe: Vec<u8> = Vec.filled(4, 0)
+    CryptoSeam.random(mut probe) == 1
+}
+
+pub fn random_bytes(n: u64) -> Vec<u8> needs { CryptoSeam } fails { CryptoError } {
+    let out: Vec<u8> = Vec.filled(n, 0)
+    if CryptoSeam.random(mut out.slice_mut(0, n)) != 1 { fail CryptoError.Unavailable }
+    out
+}
+
+pub fn b64url(bytes: [u8]) -> str needs { CryptoSeam } fails { CryptoError } {
+    let cap = ((bytes.len() + 2) / 3) * 4 + 4
+    let out: Vec<u8> = Vec.filled(cap, 0)
+    let n = CryptoSeam.b64url_encode(bytes, mut out.slice_mut(0, cap))
+    if n < 0 { fail CryptoError.Encoding }
+    try { std.text.from_utf8_slice(out.slice(0, n.to_u64()).view_of())? } catch { _ => fail CryptoError.Encoding }
+}
+
+pub fn b64url_decode(text: str) -> Vec<u8> needs { CryptoSeam } fails { CryptoError } {
+    let raw = std.bytes.of_str(text)
+    let cap = (raw.len() / 4) * 3 + 4
+    let out: Vec<u8> = Vec.filled(cap, 0)
+    let n = CryptoSeam.b64url_decode(raw.view_of(), mut out.slice_mut(0, cap))
+    if n < 0 { fail CryptoError.Encoding }
+    out.slice(0, n.to_u64())
+}
+
+/// Opaque bearer/session/code secret: 32 CSPRNG bytes encoded base64url (43 chars).
+pub fn random_token(prefix: str) -> str needs { CryptoSeam } fails { CryptoError } {
+    let bytes = random_bytes(TOKEN_BYTES)?
+    "${prefix}${b64url(bytes.view_of())?}"
+}
+
+pub fn sha256_raw(data: [u8]) -> Vec<u8> needs { CryptoSeam } fails { CryptoError } {
+    let out: Vec<u8> = Vec.filled(32, 0)
+    if CryptoSeam.sha256(data, mut out.slice_mut(0, 32)) != 1 { fail CryptoError.Hash }
+    out
+}
+
+/// Hex-encoded SHA-256 digest used as the at-rest secret/token/code hash.
+pub fn sha256_hex(text: str) -> str needs { CryptoSeam } fails { CryptoError } {
+    let raw = std.bytes.of_str(text)
+    let d = sha256_raw(raw.view_of())?
+    std.text.to_hex(d)
+}
+
+pub fn pkce_s256(verifier: str) -> str needs { CryptoSeam } fails { CryptoError } {
+    let raw = std.bytes.of_str(verifier)
+    let d = sha256_raw(raw.view_of())?
+    b64url(d.view_of())?
+}
+
+pub fn ct_equal_str(a: str, b: str) -> bool needs { CryptoSeam } {
+    let ab = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    CryptoSeam.ct_equal(ab.view_of(), bb.view_of()) == 1
+}
+
+/// Generate a secret and its hash once; the raw secret is returned to the caller only.
+pub fn generate_credential_secret(prefix: str) -> (str, str) needs { CryptoSeam } fails { CryptoError } {
+    let secret = random_token(prefix)?
+    let hash = sha256_hex(secret)?
+    (secret, hash)
+}

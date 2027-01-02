@@ -1,0 +1,112 @@
+namespace store
+
+/// A configured ingestion source (admin API projection). The enabled flag lives in an additive migration.
+@derive(Eq)
+pub struct SourceRow {
+    pub id: i64
+    pub scope_key: str
+    pub tenant_id: Option<str>
+    pub visibility: str
+    pub library_id: Option<i64>
+    pub kind: str
+    pub raw_locator: str
+    pub canonical_locator: str
+    pub crawl_profile: Option<str>
+    pub metadata_json: Option<str>
+    pub provenance: Option<str>
+    pub created_at: str
+    pub enabled: bool
+}
+
+pub struct AdminSourceInput {
+    pub actor: str
+    pub enabled: bool
+    pub library_id: Option<i64>
+    pub kind: str
+    pub raw_locator: str
+    pub canonical_locator: str
+    pub crawl_profile: str
+    pub metadata_json: str
+}
+
+pub struct AdminSourceUpdate {
+    pub actor: str
+    pub enabled: bool
+    pub raw_locator: str
+    pub canonical_locator: str
+    pub crawl_profile: str
+    pub metadata_json: str
+}
+
+@derive(Eq)
+pub struct VersionRow {
+    pub id: i64
+    pub library_id: i64
+    pub raw_version: str
+    pub normalized_version: str
+    pub is_prerelease: bool
+    pub release_date: Option<str>
+    pub resolved_commit: Option<str>
+    pub created_at: str
+}
+
+@derive(Eq)
+pub struct SnapshotRow {
+    pub id: i64
+    pub library_id: i64
+    pub version_id: i64
+    pub completeness: str
+    pub reason: Option<str>
+    pub document_count: i64
+    pub chunk_count: i64
+    pub committed_at: str
+}
+
+@derive(Eq)
+pub struct DocumentRow {
+    pub id: i64
+    pub url_or_path: str
+    pub title: Option<str>
+    pub language: Option<str>
+    pub page_kind: Option<str>
+    pub content: str
+}
+
+/// A stored change event used by upgrade guidance.
+@derive(Eq)
+pub struct ChangeEventRow {
+    pub id: i64
+    pub library_id: i64
+    pub from_version: Option<str>
+    pub to_version: Option<str>
+    pub change_kind: str
+    pub breaking: bool
+    pub summary: Option<str>
+    pub evidence: Option<str>
+    pub citation: Option<str>
+    pub created_at: str
+}
+
+/// One OAuth access/refresh pair created together.
+pub struct OAuthTokenPair {
+    pub access: OAuthTokenRow
+    pub refresh: OAuthTokenRow
+    pub family_id: i64
+}
+
+@derive(Eq)
+pub enum ConsentOutcome {
+    NotFound
+    ExpiredOrConsumed
+    Denied
+    Approved { code: AuthCodeRow }
+}
+
+/// Inputs for an atomic OAuth authorization-code exchange.
+pub struct OAuthExchangeInput {
+    pub credential: CredentialInput
+    pub grant: OAuthGrantInput
+    pub family: TokenFamilyInput
+    pub access: OAuthTokenRecord
+    pub refresh: OAuthTokenRecord
+}

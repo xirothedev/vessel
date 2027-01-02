@@ -1,0 +1,183 @@
+namespace store
+
+priv fn pg_auth_rls_hash(tag: str) -> str {
+    "${tag}-0123456789abcdef0123456789abcdef"
+}
+
+priv fn pg_auth_rls_cred_input(prefix: str, tag: str) -> CredentialInput {
+    CredentialInput {
+        kind: "api_key", label: "RLS credential", prefix: prefix.clone(),
+        secret_hash: pg_auth_rls_hash(tag), scopes: "docs:read", mode: "code",
+        tool_config_json: "{\"tools\":[\"search\"]}", created_by: "alice", expires_at: .None,
+    }
+}
+
+priv fn pg_auth_rls_session_input(hash: str, csrf: str) -> SessionInput {
+    SessionInput {
+        session_hash: hash.clone(), csrf_hash: csrf.clone(), principal_subject: "alice", role: "owner",
+        scopes: "admin:read", auth_kind: "password", created_at: 100u64, expires_at: 400u64,
+        last_seen_at: 100u64,
+    }
+}
+
+priv fn pg_auth_rls_code_input(code_hash: str, expires_at: u64) -> AuthCodeInput {
+    AuthCodeInput {
+        code_hash: code_hash.clone(), client_id: "client-1", redirect_uri: "https://app.example/cb",
+        code_challenge: "challenge", code_challenge_method: "S256", resource: "https://vessel.local/mcp",
+        scopes: "docs:read", mode: "code", tool_config_json: "{\"tools\":[\"search\"]}",
+        principal_subject: "alice", grant_id: .None, credential_id: .None,
+        session_hash: pg_auth_rls_hash("session-auth"), created_at: 100u64, expires_at,
+    }
+}
+
+priv fn pg_auth_rls_exchange_input(tag: str, prefix: str, access_expires: u64) -> OAuthExchangeInput {
+    let family = pg_auth_rls_hash("${tag}-family")
+    OAuthExchangeInput {
+        credential: CredentialInput {
+            kind: "mcp_oauth_grant", label: "OAuth token", prefix: prefix.clone(),
+            secret_hash: pg_auth_rls_hash("${tag}-cred"), scopes: "docs:read", mode: "code",
+            tool_config_json: "{\"tools\":[\"search\"]}", created_by: "alice", expires_at: .None,
+        },
+        grant: OAuthGrantInput {
+            client_id: "client-1", principal_subject: "alice", resource: "https://vessel.local/mcp",
+            scopes: "docs:read", mode: "code", tool_config_json: "{\"tools\":[\"search\"]}",
+            credential_id: .None, created_at: 0u64,
+        },
+        family: TokenFamilyInput { family_hash: family.clone(), grant_id: 0i64, created_at: 0u64 },
+        access: OAuthTokenRecord {
+            token_hash: pg_auth_rls_hash("${tag}-access"), kind: "access", family_hash: family.clone(),
+            grant_id: 0i64, credential_id: .None, client_id: "client-1", principal_subject: "alice",
+            resource: "https://vessel.local/mcp", scopes: "docs:read", mode: "code",
+            tool_config_json: "{\"tools\":[\"search\"]}", created_at: 0u64, expires_at: access_expires,
+        },
+        refresh: OAuthTokenRecord {
+            token_hash: pg_auth_rls_hash("${tag}-refresh"), kind: "refresh", family_hash: family,
+            grant_id: 0i64, credential_id: .None, client_id: "client-1", principal_subject: "alice",
+            resource: "https://vessel.local/mcp", scopes: "docs:read", mode: "code",
+            tool_config_json: "{\"tools\":[\"search\"]}", created_at: 0u64, expires_at: access_expires + 1000u64,
+        },
+    }
+}
+
+priv fn pg_auth_rls_ctx(cfg: PgConfig, scope_key: str, tenant: str, mode: str, hash: str, prefix: str, sql: str) -> i64 needs { PgHost } fails { StoreError } {
+    let c = pg_open(cfg.url, cfg.schema)?
+    defer pg_close(move c)
+    pg_exec(mut c, "BEGIN")?
+    let _ = pg_query(mut c, "SELECT set_config('vessel.scope_key', ?1, true), set_config('vessel.tenant_id', ?2, true), set_config('vessel.auth_mode', ?3, true), set_config('vessel.auth_hash', ?4, true), set_config('vessel.auth_prefix', ?5, true)", [pt(scope_key), pt(tenant), pt(mode), pt(hash), pt(prefix)])?
+    if sql.starts_with("SELECT") { pcell_i64(pg_query(mut c, sql, [])?, 0, 0) } else { pg_run(mut c, sql, [])? }
+}
+
+test "postgres auth tables isolate tenants and expose only narrow auth lookups under app-role RLS" {
+    provide { std.sys.Host } {
+        let .Some(f) = pg_fixture("authrls")? else { return }
+        defer pg_fixture_drop(f)
+        if !f.has_app_role {
+            pg_skip("auth rls role checks (VESSEL_TEST_PG_APP_URL)")
+            return
+        }
+        provide { Store.Pg(move f.cfg.clone()) } {
+            let _ = Store.migrate(Store.migrations())?
+            let ps = core.TenantScope.Public
+            let a = core.TenantScope.Tenant { id: "a" }
+            let b = core.TenantScope.Tenant { id: "b" }
+            Store.put_tenant(ps, "a", "A")?
+            Store.put_tenant(ps, "b", "B")?
+
+            let cred_a = Store.put_credential(a, pg_auth_rls_cred_input("vk_rls_a", "rls-cred-a"))?
+            let cred_b = Store.put_credential(b, pg_auth_rls_cred_input("vk_rls_b", "rls-cred-b"))?
+            let sess_a = pg_auth_rls_hash("rls-sess-a")
+            let sess_b = pg_auth_rls_hash("rls-sess-b")
+            let sess_id_a = Store.create_session(a, pg_auth_rls_session_input(sess_a, pg_auth_rls_hash("rls-csrf-a")))?
+            let sess_id_b = Store.create_session(b, pg_auth_rls_session_input(sess_b, pg_auth_rls_hash("rls-csrf-b")))?;
+            let code_a = pg_auth_rls_hash("rls-code-a")
+            let code_b = pg_auth_rls_hash("rls-code-b")
+            let _ = Store.put_auth_code(a, pg_auth_rls_code_input(code_a, 300u64))?
+            let _ = Store.put_auth_code(b, pg_auth_rls_code_input(code_b, 300u64))?
+            for client in ["client-1", "unused-client"] {
+                let _ = Store.put_oauth_client(OAuthClientInput {
+                    client_id: client.clone(), client_name: "Local", redirect_uris_json: "[]", grant_types: "authorization_code refresh_token",
+                    response_types: "code", token_endpoint_auth_method: "none", registration_kind: "dcr", created_at: 100, expires_at: .Some(155),
+                })?
+            }
+            let .Some(pair_a) = Store.exchange_auth_code(code_a, 150u64, pg_auth_rls_exchange_input("rlsex-a", "vk_rls_ex_a", 900u64))? else { fail StoreError.NotFound { what: "exchange a" } }
+            assert Store.prune_oauth_clients(155)? == 1
+            assert Store.find_oauth_client("unused-client")?.is_none()
+            let .Some(active) = Store.find_oauth_client("client-1")? else { fail StoreError.NotFound { what: "active registration" } }
+            assert active.expires_at == .Some(2678550u64)
+            let .Some(pair_b) = Store.exchange_auth_code(code_b, 151u64, pg_auth_rls_exchange_input("rlsex-b", "vk_rls_ex_b", 901u64))? else { fail StoreError.NotFound { what: "exchange b" } }
+            let access_a = pair_a.access.token_hash.clone();
+            let refresh_a = pair_a.refresh.token_hash.clone()
+            let access_b = pair_b.access.token_hash.clone();
+            let refresh_b = pair_b.refresh.token_hash.clone()
+
+            let .Some(found_cred_a) = Store.find_credential_auth("vk_rls_a")? else { fail StoreError.NotFound { what: "auth cred a" } }
+            let .Some(found_cred_b) = Store.find_credential_auth("vk_rls_b")? else { fail StoreError.NotFound { what: "auth cred b" } }
+            assert found_cred_a.id == cred_a && found_cred_a.scope_key == "t:a"
+            assert found_cred_b.id == cred_b && found_cred_b.scope_key == "t:b"
+            let .Some(found_sess_a) = Store.find_session_auth(sess_a)? else { fail StoreError.NotFound { what: "auth sess a" } }
+            let .Some(found_sess_b) = Store.find_session_auth(sess_b)? else { fail StoreError.NotFound { what: "auth sess b" } }
+            assert found_sess_a.id == sess_id_a && found_sess_a.scope_key == "t:a"
+            assert found_sess_b.id == sess_id_b && found_sess_b.scope_key == "t:b"
+            let .Some(found_code_a) = Store.find_auth_code_auth(code_a)? else { fail StoreError.NotFound { what: "auth code a" } }
+            let .Some(found_code_b) = Store.find_auth_code_auth(code_b)? else { fail StoreError.NotFound { what: "auth code b" } }
+            assert found_code_a.scope_key == "t:a" && found_code_a.consumed_at == .Some(150u64)
+            assert found_code_b.scope_key == "t:b" && found_code_b.consumed_at == .Some(151u64)
+            let .Some(found_token_a) = Store.find_oauth_token_auth(access_a)? else { fail StoreError.NotFound { what: "auth token a" } }
+            let .Some(found_token_b) = Store.find_oauth_token_auth(access_b)? else { fail StoreError.NotFound { what: "auth token b" } }
+            assert found_token_a.scope_key == "t:a" && found_token_a.kind == "access"
+            assert found_token_b.scope_key == "t:b" && found_token_b.kind == "access"
+            assert Store.find_oauth_token_auth(refresh_a)?.is_some() && Store.find_oauth_token_auth(refresh_b)?.is_some()
+            assert Store.get_oauth_grant(a, pair_a.access.grant_id)?.is_some()
+            assert Store.get_oauth_grant(a, pair_b.access.grant_id)?.is_none()
+            assert Store.get_oauth_grant(b, pair_b.access.grant_id)?.is_some()
+            assert Store.get_oauth_grant(b, pair_a.access.grant_id)?.is_none()
+        }
+
+        let cfg = f.cfg.clone()
+        let role = "SELECT count(*) FROM pg_roles WHERE rolname = current_user AND NOT rolsuper AND NOT rolbypassrls"
+        assert pg_auth_rls_ctx(cfg, "public", "", "", "", "", role)? == 1
+        assert pg_auth_rls_ctx(cfg, "public", "", "", "", "", "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema() AND tableowner = current_user")? == 0
+        assert pg_auth_rls_ctx(cfg, "public", "", "", "", "", "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'r' AND c.relrowsecurity AND c.relforcerowsecurity")? > 25
+
+        let cred_a_prefix = "vk_rls_a"
+        let sess_a_hash = pg_auth_rls_hash("rls-sess-a")
+        let code_a_hash = pg_auth_rls_hash("rls-code-a")
+        let access_a_hash = pg_auth_rls_hash("rlsex-a-access")
+        let refresh_a_hash = pg_auth_rls_hash("rlsex-a-refresh")
+        assert pg_auth_rls_ctx(cfg, "public", "", "credential", "", cred_a_prefix, "SELECT count(*) FROM credentials")? == 1
+        assert pg_auth_rls_ctx(cfg, "public", "", "credential", "", cred_a_prefix, "SELECT count(*) FROM credentials WHERE scope_key = 't:b'")? == 0
+        assert pg_auth_rls_ctx(cfg, "public", "", "session", sess_a_hash, "", "SELECT count(*) FROM sessions")? == 1
+        assert pg_auth_rls_ctx(cfg, "public", "", "session", sess_a_hash, "", "SELECT count(*) FROM sessions WHERE scope_key = 't:b'")? == 0
+        assert pg_auth_rls_ctx(cfg, "public", "", "code", code_a_hash, "", "SELECT count(*) FROM oauth_auth_codes")? == 1
+        assert pg_auth_rls_ctx(cfg, "public", "", "code", code_a_hash, "", "SELECT count(*) FROM oauth_auth_codes WHERE scope_key = 't:b'")? == 0
+        assert pg_auth_rls_ctx(cfg, "public", "", "token", access_a_hash, "", "SELECT count(*) FROM oauth_tokens")? == 1
+        assert pg_auth_rls_ctx(cfg, "public", "", "token", refresh_a_hash, "", "SELECT count(*) FROM oauth_tokens WHERE scope_key = 't:b'")? == 0
+
+        assert pg_auth_rls_ctx(cfg, "public", "", "", "", "", "SELECT (SELECT count(*) FROM credentials) + (SELECT count(*) FROM sessions) + (SELECT count(*) FROM oauth_grants) + (SELECT count(*) FROM oauth_auth_codes) + (SELECT count(*) FROM oauth_tokens)")? == 0
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "SELECT count(*) FROM credentials")? == 2
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "SELECT count(*) FROM sessions")? == 1
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "SELECT count(*) FROM oauth_grants")? == 1
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "SELECT count(*) FROM oauth_auth_codes")? == 1
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "SELECT count(*) FROM oauth_tokens")? == 2
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "SELECT (SELECT count(*) FROM credentials WHERE scope_key = 't:b') + (SELECT count(*) FROM sessions WHERE scope_key = 't:b') + (SELECT count(*) FROM oauth_grants WHERE scope_key = 't:b') + (SELECT count(*) FROM oauth_auth_codes WHERE scope_key = 't:b') + (SELECT count(*) FROM oauth_tokens WHERE scope_key = 't:b')")? == 0
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "UPDATE credentials SET label = 'x' WHERE scope_key = 't:b'")? == 0
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "DELETE FROM sessions WHERE scope_key = 't:b'")? == 0
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "UPDATE oauth_grants SET revoked_at = 1 WHERE scope_key = 't:b'")? == 0
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "DELETE FROM oauth_auth_codes WHERE scope_key = 't:b'")? == 0
+        assert pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", "DELETE FROM oauth_tokens WHERE scope_key = 't:b'")? == 0
+        let forged = "INSERT INTO credentials (tenant_id, visibility, scope_key, credential_kind, label, prefix, secret_hash, scopes, mode, tool_config_json, created_by) VALUES ('b', 'private', 't:b', 'api_key', 'x', 'x', '0123456789abcdef0123456789abcdef', 's', 'm', '{}', 'x')"
+        assert (try pg_auth_rls_ctx(cfg, "t:a", "a", "", "", "", forged)).is_err()
+
+        let c = pg_auth_begin(cfg, "token", refresh_a_hash, "", false)?
+        defer pg_close(move c)
+        let looked = pg_query(mut c, "SELECT scope_key FROM oauth_tokens WHERE token_hash = ?1", [pt(pg_auth_rls_hash("rlsex-a-refresh"))])?
+        assert looked.len() == 1 && pcell_str(looked, 0, 0) == "t:a"
+        let .Some(owner) = pg_claim_owner(mut c, "t:a")? else { fail StoreError.NotFound { what: "owner scope" } }
+        assert owner.key() == "t:a"
+        assert pcell_i64(pg_query(mut c, "SELECT count(*) FROM oauth_tokens WHERE scope_key = 't:a'", [])?, 0, 0) == 2
+        assert pcell_i64(pg_query(mut c, "SELECT count(*) FROM oauth_tokens WHERE scope_key = 't:b'", [])?, 0, 0) == 0
+        assert pg_run(mut c, "UPDATE oauth_tokens SET used_at = 999 WHERE token_hash = ?1", [pt(pg_auth_rls_hash("rlsex-a-refresh"))])? == 1
+        assert pg_run(mut c, "UPDATE oauth_tokens SET used_at = 999 WHERE scope_key = 't:b'", [])? == 0
+        pg_exec(mut c, "ROLLBACK")?
+    }
+}

@@ -1,0 +1,232 @@
+namespace vessel_api
+
+pub fn has_control_chars(s: str) -> bool {
+    for c in s.chars() {
+        if c < 32u32 || c == 127u32 { return true }
+    }
+    false
+}
+
+pub fn valid_hostname(host: str) -> bool {
+    if host.len() == 0u64 || host.len() > 253u64 { return false }
+    if host.starts_with(".") || host.ends_with(".") || host.contains("..") { return false }
+    let labels = host.split(".")
+    for label in labels {
+        let l = label.clone()
+        if l.len() == 0u64 || l.len() > 63u64 { return false }
+        if l.starts_with("-") || l.ends_with("-") { return false }
+        for c in l.chars() {
+            let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+            if !ok { return false }
+        }
+    }
+    true
+}
+
+fn valid_port_text(port: str) -> bool {
+    if port.is_empty() || !all_digits(port) { return false }
+    let p = parse_u64_text(port) ?? return false
+    p >= 1u64 && p <= 65535u64
+}
+
+/// Split `host[:port]` (with bracketed IPv6) from an authority. Returns lowercased host text.
+fn authority_parts(hostport: str) -> Option<(str, Option<str>)> {
+    if hostport.len() == 0u64 || hostport.contains("@") || hostport.contains("*") { return .None }
+    if hostport.starts_with("[") {
+        let close = hostport.find("]") ?? return .None
+        if close <= 1u64 { return .None }
+        let inner = hostport[1..close].lower()
+        let _v6 = std.sys.Ipv6Addr.parse(inner) ?? return .None
+        if close + 1u64 == hostport.len() { return Option.Some((inner, Option.None)) }
+        if hostport.byte(close + 1u64) != 58 { return .None }
+        let port = hostport[close + 2u64..hostport.len()].clone()
+        if !valid_port_text(port) { return .None }
+        return Option.Some((inner, Option.Some(port)))
+    }
+    let colon = hostport.find(":") ?? hostport.len()
+    let host = hostport[0..colon].lower()
+    if host.contains(":") { return .None }
+    if colon == hostport.len() { return Option.Some((host, Option.None)) }
+    let port = hostport[colon + 1u64..hostport.len()].clone()
+    if !valid_port_text(port) { return .None }
+    Option.Some((host, Option.Some(port)))
+}
+
+fn uri_authority(uri: str, offset: u64) -> Option<str> {
+    let rest = uri[offset..uri.len()].clone()
+    let end = rest.find("/") ?? rest.find("?") ?? rest.len()
+    Option.Some(rest[0..end].clone())
+}
+
+pub fn uri_has_forbidden_bytes(uri: str) -> bool {
+    if uri.len() == 0u64 || uri.len() > 2048u64 { return true }
+    if has_control_chars(uri) || uri.contains(" ") || uri.contains("\t") || uri.contains("\\") || uri.contains("#") { return true }
+    let low = uri.lower()
+    if low.contains("%2e") || low.contains("%2f") || low.contains("%5c") || low.contains("%00") { return true }
+    if low.contains("/../") || low.ends_with("/..") || low == ".." { return true }
+    if low.contains("/./") || low.ends_with("/.") { return true }
+    false
+}
+
+pub fn redirect_uri_valid(uri: str) -> bool {
+    if uri_has_forbidden_bytes(uri) { return false }
+    if uri.contains("@") || uri.contains("*") { return false }
+    let low = uri.lower()
+    if low.starts_with("https://") {
+        let authority = uri_authority(uri, 8u64) ?? return false
+        let (host, _port) = authority_parts(authority) ?? return false
+        if ip_literal(host) { return true }
+        if !valid_hostname(host) { return false }
+        return host.contains(".")
+    }
+    if low.starts_with("http://") {
+        let authority = uri_authority(uri, 7u64) ?? return false
+        let (host, port) = authority_parts(authority) ?? return false
+        if port.is_none() { return false }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+    false
+}
+
+fn ip_literal(text: str) -> bool {
+    (try std.sys.IpAddr.parse(text)).is_ok()
+}
+
+fn ipv4_public(oct: [u8; 4]) -> bool {
+    let a = oct[0].to_u64()
+    let b = oct[1].to_u64()
+    let c = oct[2].to_u64()
+    if a == 0u64 || a == 10u64 || a == 127u64 || a >= 224u64 { return false }
+    if a == 100u64 && b >= 64u64 && b <= 127u64 { return false }
+    if a == 169u64 && b == 254u64 { return false }
+    if a == 172u64 && b >= 16u64 && b <= 31u64 { return false }
+    if a == 192u64 && b == 168u64 { return false }
+    if a == 192u64 && b == 0u64 && (c == 0u64 || c == 2u64) { return false }
+    if a == 192u64 && b == 88u64 && c == 99u64 { return false }
+    if a == 198u64 && (b == 18u64 || b == 19u64) { return false }
+    if a == 198u64 && b == 51u64 && c == 100u64 { return false }
+    if a == 203u64 && b == 0u64 && c == 113u64 { return false }
+    true
+}
+
+fn ipv6_public(oct: [u8; 16]) -> bool {
+    let b0 = oct[0].to_u64()
+    if b0 < 32u64 || b0 > 63u64 { return false }
+    if b0 == 32u64 && oct[1] == 1u8 && oct[2] == 13u8 && oct[3] == 184u8 { return false }
+    if b0 == 32u64 && oct[1] == 1u8 && oct[2] == 0u8 && oct[3] == 0u8 { return false }
+    if b0 == 32u64 && oct[1] == 2u8 { return false }
+    true
+}
+
+pub fn ip_text_public(raw: str) -> bool {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("[") && trimmed.ends_with("]") && trimmed.len() > 2u64 {
+        let inner = trimmed[1..trimmed.len() - 1u64].clone()
+        let v = std.sys.Ipv6Addr.parse(inner) ?? return false
+        return ipv6_public(v.octets())
+    }
+    let ip = std.sys.IpAddr.parse(trimmed) ?? return false
+        match ip {
+            std.sys.IpAddr.V4(v) => ipv4_public(v.octets()),
+            std.sys.IpAddr.V6(v) => ipv6_public(v.octets()),
+        }
+}
+
+pub fn cimd_host(client_id: str) -> Option<str> {
+    let authority = uri_authority(client_id, 8u64) ?? return .None
+    let (host, _port) = authority_parts(authority) ?? return .None
+    Option.Some(host)
+}
+
+pub fn cimd_client_id_valid(client_id: str) -> bool {
+    if !client_id.starts_with("https://") || uri_has_forbidden_bytes(client_id) { return false }
+    if client_id.contains("@") || client_id.contains("?") || client_id.contains("*") { return false }
+    let rest = client_id[8..client_id.len()].clone()
+    let slash = rest.find("/") ?? return false
+    if slash == 0u64 || slash + 1u64 >= rest.len() { return false }
+    let authority = rest[0..slash].clone()
+    let (host, _port) = authority_parts(authority) ?? return false
+    if ip_literal(host) { return ip_text_public(host) }
+    if !valid_hostname(host) || !host.contains(".") { return false }
+    true
+}
+
+fn parse_unique_mcp_scope(raw: str) -> bool {
+    requested_mcp_scopes(raw).is_some()
+}
+
+pub fn parse_client_doc(doc_json: str, expected_id: str, kind: str) -> Option<OAuthClient> {
+    let d = decode_doc(doc_json) ?? return .None
+    let root = d.root()
+    if !root.is_object() || node_duplicate_keys(root) { return .None }
+    if root.get("client_secret").is_some() || root.get("client_secret_expires_at").is_some() { return .None }
+    let cid = match root.get("client_id") { .Some(v) => v.as_str() ?? return .None, .None => return .None }
+    if cid != expected_id { return .None }
+    let name = match root.get("client_name") { .Some(v) => v.as_str() ?? return .None, .None => return .None }
+    if name.trim().len() == 0u64 || name.len() > 128u64 || has_control_chars(name) { return .None }
+    let uris_node = match root.get("redirect_uris") { .Some(v) => v, .None => return .None }
+    if !uris_node.is_array() || uris_node.len() == 0u64 || uris_node.len() > 16u64 { return .None }
+    let uris: Vec<str> = []
+    for i in 0..uris_node.len() {
+        let e = uris_node.at(i) ?? return .None
+        if !e.is_str() { return .None }
+        let u = e.as_str() ?? ""
+        if has_control_chars(u) || !redirect_uri_valid(u) || uris.contains(u.clone()) { return .None }
+        uris.push(u)
+    }
+    let auth_method = match root.get("token_endpoint_auth_method") { .Some(v) => v.as_str() ?? return .None, .None => "none" }
+    if auth_method != "none" { return .None }
+    let grants: Vec<str> = match root.get("grant_types") {
+        .Some(v) => {
+            if !v.is_array() || v.len() == 0u64 { return .None }
+            let device_seen = false
+            let out: Vec<str> = []
+            for i in 0..v.len() {
+                let e = v.at(i) ?? return .None
+                if !e.is_str() { return .None }
+                let g = e.as_str() ?? ""
+                // Native CIMD clients may also advertise device flow. Never negotiate it.
+                if kind == "cimd" && g == "urn:ietf:params:oauth:grant-type:device_code" {
+                    if device_seen { return .None }
+                    device_seen = true
+                    continue
+                }
+                if g != "authorization_code" && g != "refresh_token" { return .None }
+                if out.contains(g.clone()) { return .None }
+                out.push(g)
+            }
+            if !out.contains("authorization_code") { return .None }
+            out
+        },
+        .None => ["authorization_code", "refresh_token"],
+    }
+    let responses: Vec<str> = match root.get("response_types") {
+        .Some(v) => {
+            if !v.is_array() || v.len() == 0u64 { return .None }
+            let out: Vec<str> = []
+            for i in 0..v.len() {
+                let e = v.at(i) ?? return .None
+                if !e.is_str() { return .None }
+                let r = e.as_str() ?? ""
+                if r != "code" { return .None }
+                if out.contains(r.clone()) { return .None }
+                out.push(r)
+            }
+            if out.len() == 0u64 || !grants.contains("authorization_code") { return .None }
+            out
+        },
+        .None => ["code"],
+    }
+    match root.get("scope") {
+        .Some(v) => {
+            let s = v.as_str() ?? return .None
+            if !parse_unique_mcp_scope(s) { return .None }
+        },
+        .None => (),
+    }
+    Option.Some(OAuthClient {
+        client_id: cid.clone(), client_name: name.clone(), redirect_uris: uris,
+        grant_types: grants, response_types: responses, registration_kind: kind.clone(),
+        token_endpoint_auth_method: "none",
+    })
+}

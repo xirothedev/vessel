@@ -1,0 +1,35 @@
+namespace store
+
+/// Admission, claim and retry obey the same durable control state on both adapters.
+pub fn contract_queue_gates() needs { Store } fails { StoreError, ContractFailure } {
+    let scope = core.TenantScope.LocalOwner
+    let input = job("gate-regression", 1, 2)
+    let id = created(Store.enqueue_job(scope, input)?)?
+    for state in ["paused", "draining"] {
+        let _ = Store.set_queue_control(scope, state, "operator", "maintenance")?
+        expect(Store.claim_job(scope, "worker", 30, 100)?.is_none(), "paused and draining claims return none without writes")?
+        let code = if state == "paused" { "queue_paused" } else { "queue_draining" }
+        expect_code(try Store.enqueue_job(scope, input), code, "gate before coalescing")?
+        expect_code(try Store.enqueue_job(scope, job("new-gated", 1, 2)), code, "gate before insertion")?
+        let audits = Store.list_audit_events(scope, "queue", scope.key())?
+        let _ = Store.set_queue_control(scope, state, "operator", "repeat")?
+        expect(Store.list_audit_events(scope, "queue", scope.key())?.len() == audits.len(), "no audit for no-op control")?
+        let untouched = Store.get_job(scope, id)? ?? fail ContractFailure { case: "gate job" }
+        expect(untouched.attempt == 0, "gate does not consume attempt")?
+    }
+    let _ = Store.set_queue_control(scope, "running", "operator", "resume")?
+    let claimed = Store.claim_job(scope, "worker", 30, 100)? ?? fail ContractFailure { case: "resumed claim" }
+    expect(claimed.id == id, "resume preserves queued work")?
+    let _ = Store.finish_job(scope, id, "worker", .Some("fixture failure"), false, 101)?
+    let original = Store.get_job(scope, id)?
+    let _ = Store.set_queue_control(scope, "paused", "operator", "maintenance")?
+    expect_code(try Store.retry_job(scope, id, "operator", "fixed", 100), "queue_paused", "retry is admission")?
+    let _ = Store.set_queue_control(scope, "running", "operator", "resume")?
+    let fresh = Store.retry_job(scope, id, "operator", "fixed", 100)?
+    let retried = Store.get_job(scope, fresh)? ?? fail ContractFailure { case: "retry job" }
+    expect(fresh != id && retried.retry_of == .Some(id) && retried.attempt == 0 && retried.attempt_budget == 2, "linked fresh attempt budget")?
+    expect(Store.get_job(scope, id)? == original, "terminal original immutable")?
+    expect_code(try Store.retry_job(scope, id, "operator", "again", 100), "conflict", "no duplicate live retry")?
+    expect(Store.transition_job(scope, fresh, "cancel", "operator", "cleanup")?.affected == 1, "first transition")?
+    expect(Store.transition_job(scope, fresh, "cancel", "operator", "cleanup")?.affected == 0, "repeated transition")?
+}

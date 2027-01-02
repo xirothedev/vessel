@@ -1,0 +1,122 @@
+namespace store
+
+pub fn pg_audit_change(mut c: pg.Conn, scope: core.TenantScope, actor: str, action: str, target: (str, str)) needs { PgHost } fails { StoreError } {
+    let p = pg_scope_params(scope)
+    for v in [actor.clone(), action.clone(), target.0.clone(), target.1.clone()] { p.push(pt(v)) }
+    let _ = pg_run(mut c, "INSERT INTO audit_events (tenant_id, visibility, scope_key, actor, action, target_kind, target_id, reason, metadata_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', NULL)", p)?
+}
+
+pub fn pg_get_settings(cfg: PgConfig, scope: core.TenantScope, key: str) -> Option<str> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = [pt(key)]
+    for k in keys.clone() { p.push(pt(k)) }
+    let sql = "SELECT settings_json FROM tenant_settings WHERE settings_key = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY scope_key = 'public', id LIMIT 1"
+    let rs = pg_query(mut c, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(pcell_str(rs, 0, 0)) }
+}
+
+pub fn pg_put_settings(cfg: PgConfig, scope: core.TenantScope, key: str, json: str, at: u64, by: str) -> bool needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let p = pg_scope_params(scope)
+    for v in [pt(key), pt(json), pu(at), pt(by)] { p.push(v.clone()) }
+    let _ = pg_run(mut c, "INSERT INTO tenant_settings (tenant_id, visibility, scope_key, settings_key, settings_json, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (scope_key, settings_key) DO UPDATE SET settings_json = EXCLUDED.settings_json, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by", p)?
+    pg_audit_change(mut c, scope, by, "settings.update", ("tenant_settings", key.clone()))?
+    pg_commit(mut c)?
+    true
+}
+
+pub fn pg_source_cols() -> str {
+    "id, scope_key, tenant_id, visibility, library_id, kind, raw_locator, canonical_locator, crawl_profile, metadata_json, provenance, created_at, enabled"
+}
+
+pub fn pg_source_at(rs: PgRows, k: u64) -> SourceRow {
+    SourceRow {
+        id: pcell_i64(rs, k, 0), scope_key: pcell_str(rs, k, 1), tenant_id: pcell_opt_str(rs, k, 2), visibility: pcell_str(rs, k, 3),
+        library_id: pcell_opt_i64(rs, k, 4), kind: pcell_str(rs, k, 5), raw_locator: pcell_str(rs, k, 6),
+        canonical_locator: pcell_str(rs, k, 7), crawl_profile: pcell_opt_str(rs, k, 8), metadata_json: pcell_opt_str(rs, k, 9),
+        provenance: pcell_opt_str(rs, k, 10), created_at: pcell_str(rs, k, 11), enabled: pcell_i64(rs, k, 12) != 0,
+    }
+}
+
+pub fn pg_list_sources(cfg: PgConfig, scope: core.TenantScope) -> Vec<SourceRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = []
+    for k in keys.clone() { p.push(pt(k)) }
+    let sql = "SELECT ${pg_source_cols()} FROM sources WHERE scope_key IN (${placeholders(1, keys.len())}) ORDER BY id DESC"
+    let rs = pg_query(mut c, sql, p)?
+    [pg_source_at(rs, k) for k in 0..rs.len()]
+}
+
+pub fn pg_get_source(cfg: PgConfig, scope: core.TenantScope, id: i64) -> Option<SourceRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = [pi(id)]
+    for k in keys.clone() { p.push(pt(k)) }
+    let sql = "SELECT ${pg_source_cols()} FROM sources WHERE id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY scope_key = 'public', id LIMIT 1"
+    let rs = pg_query(mut c, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(pg_source_at(rs, 0)) }
+}
+
+pub fn pg_create_source(cfg: PgConfig, scope: core.TenantScope, input: AdminSourceInput) -> SourceRow needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    if input.library_id is .Some(lib) { pg_guard_ref(mut c, scope, "libraries", lib)? }
+    let p = pg_scope_params(scope)
+    for v in [poi(input.library_id), pt(input.kind), pt(input.raw_locator), pt(input.canonical_locator), pt(input.crawl_profile), pt(input.metadata_json), pt("admin_api"), pb(input.enabled)] { p.push(v.clone()) }
+    let id = pg_insert(mut c, "INSERT INTO sources (tenant_id, visibility, scope_key, library_id, kind, raw_locator, canonical_locator, crawl_profile, metadata_json, provenance, enabled) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)", p)?
+    let rs = pg_query(mut c, "SELECT ${pg_source_cols()} FROM sources WHERE id = ?1 LIMIT 1", [pi(id)])?
+    let row = pg_source_at(rs, 0)
+    pg_audit_change(mut c, scope, input.actor, "source.create", ("source", "$id"))?
+    pg_commit(mut c)?
+    row
+}
+
+pub fn pg_update_source(cfg: PgConfig, scope: core.TenantScope, id: i64, input: AdminSourceUpdate) -> Option<SourceRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let changed = pg_run(mut c, "UPDATE sources SET raw_locator = ?3, canonical_locator = ?4, crawl_profile = ?5, metadata_json = ?6, enabled = ?7 WHERE id = ?1 AND scope_key = ?2", [pi(id), pt(scope.key()), pt(input.raw_locator), pt(input.canonical_locator), pt(input.crawl_profile), pt(input.metadata_json), pb(input.enabled)])?
+    if changed <= 0 { return .None }
+    let rs = pg_query(mut c, "SELECT ${pg_source_cols()} FROM sources WHERE id = ?1 AND scope_key = ?2 LIMIT 1", [pi(id), pt(scope.key())])?
+    if rs.len() == 0 { return .None }
+    let row = pg_source_at(rs, 0)
+    pg_audit_change(mut c, scope, input.actor, "source.update", ("source", "$id"))?
+    pg_commit(mut c)?
+    .Some(row)
+}
+
+pub fn pg_set_source_enabled(cfg: PgConfig, scope: core.TenantScope, id: i64, enabled: bool, actor: str) -> Option<SourceRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_write(cfg, scope)?
+    defer pg_close(move c)
+    let changed = pg_run(mut c, "UPDATE sources SET enabled = ?3 WHERE id = ?1 AND scope_key = ?2", [pi(id), pt(scope.key()), pb(enabled)])?
+    if changed <= 0 { return .None }
+    let rs = pg_query(mut c, "SELECT ${pg_source_cols()} FROM sources WHERE id = ?1 AND scope_key = ?2 LIMIT 1", [pi(id), pt(scope.key())])?
+    if rs.len() == 0 { return .None }
+    let row = pg_source_at(rs, 0)
+    pg_audit_change(mut c, scope, actor, if enabled { "source.enable" } else { "source.disable" }, ("source", "$id"))?
+    pg_commit(mut c)?
+    .Some(row)
+}
+
+pub fn pg_source_by_locator(cfg: PgConfig, scope: core.TenantScope, kind: str, locator: str) -> Option<SourceRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let p: Vec<pg.Param> = [pt(scope.key()), pt(kind), pt(locator)]
+    let sql = "SELECT ${pg_source_cols()} FROM sources WHERE scope_key IN (?1, 'public') AND kind = ?2 AND canonical_locator = ?3 ORDER BY scope_key = 'public', id LIMIT 1"
+    let rs = pg_query(mut c, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(pg_source_at(rs, 0)) }
+}
+
+pub fn pg_last_config_time(cfg: PgConfig, scope: core.TenantScope, id: str) -> Option<str> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let p: Vec<pg.Param> = [pt(scope.key()), pt(id)]
+    let sql = "SELECT created_at FROM audit_events WHERE scope_key = ?1 AND target_kind = 'credential' AND target_id = ?2 AND action = 'credential.config' ORDER BY id DESC LIMIT 1"
+    let rs = pg_query(mut c, sql, p)?
+    if rs.len() == 0 { .None } else { .Some(pcell_str(rs, 0, 0)) }
+}

@@ -1,0 +1,182 @@
+namespace vessel_api
+
+fn policy_keys() -> Vec<str> {
+    [
+        "oauthEnabled", "apiKeysEnabled", "codeModeEnabled", "experimentalEnabled",
+        "allowedTools", "allowedExperimentalTools", "allowedScopes", "allowedModes",
+        "dcrEnabled", "registrationEnabled", "maxCredentialsPerTenant", "maxToolAllowlist",
+    ]
+}
+
+fn parse_str_array_node(node: std.json.DocNode) -> Option<Vec<str>> {
+    if !node.is_array() { return .None }
+    let out: Vec<str> = []
+    for i in 0..node.len() {
+        let e = node.at(i) ?? return .None
+        if !e.is_str() { return .None }
+        out.push(e.as_str() ?? "")
+    }
+    Option.Some(out)
+}
+
+fn parse_tool_config_node(node: std.json.DocNode) -> Option<ToolConfig> {
+    if !node.is_object() { return .None }
+    if node_duplicate_keys(node) { return .None }
+    if !node_keys_allowed(node, ["allowlist", "experimental", "allExperimental"]) { return .None }
+    let allow = match node.get("allowlist") {
+        .Some(v) => parse_str_array_node(v) ?? return .None,
+        .None => [],
+    }
+    let exp = match node.get("experimental") {
+        .Some(v) => parse_str_array_node(v) ?? return .None,
+        .None => [],
+    }
+    let all = match node.get("allExperimental") {
+        .Some(v) => v.as_bool() ?? return .None,
+        .None => false,
+    }
+    if !unique_all(allow) || !unique_all(exp) { return .None }
+    Option.Some(ToolConfig { allowlist: allow, experimental: exp, all_experimental: all })
+}
+
+pub fn parse_tool_config_strict(raw: str) -> Option<ToolConfig> {
+    let d = decode_doc(raw) ?? return .None
+    parse_tool_config_node(d.root())
+}
+
+pub fn parse_tool_config_json(raw: str) -> ToolConfig {
+    match parse_tool_config_strict(raw) {
+        .Some(c) => c,
+        .None => default_tool_config(),
+    }
+}
+
+pub fn parse_tool_config_body(body: str) -> Option<ToolConfig> {
+    let d = decode_doc(body) ?? return .None
+    let root = d.root()
+    if !root.is_object() || node_duplicate_keys(root) { return .None }
+    let node = root.get("toolConfig") ?? return .None
+    if node.is_null() { return .None }
+    parse_tool_config_node(node)
+}
+
+fn parse_policy_fields(obj: std.json.DocNode, base: TenantPolicy) -> Option<TenantPolicy> {
+    let p = base.clone()
+    match obj.get("oauthEnabled") { .Some(v) => { if !v.is_bool() { return .None }; p.oauth_enabled = v.as_bool() ?? return .None }, .None => () }
+    match obj.get("apiKeysEnabled") { .Some(v) => { if !v.is_bool() { return .None }; p.api_keys_enabled = v.as_bool() ?? return .None }, .None => () }
+    match obj.get("codeModeEnabled") { .Some(v) => { if !v.is_bool() { return .None }; p.code_mode_enabled = v.as_bool() ?? return .None }, .None => () }
+    match obj.get("experimentalEnabled") { .Some(v) => { if !v.is_bool() { return .None }; p.experimental_enabled = v.as_bool() ?? return .None }, .None => () }
+    match obj.get("dcrEnabled") { .Some(v) => { if !v.is_bool() { return .None }; p.dcr_enabled = v.as_bool() ?? return .None }, .None => () }
+    match obj.get("registrationEnabled") { .Some(v) => { if !v.is_bool() { return .None }; p.registration_enabled = v.as_bool() ?? return .None }, .None => () }
+    match obj.get("allowedTools") {
+        .Some(v) => p.allowed_tools = parse_str_array_node(v) ?? return .None,
+        .None => (),
+    }
+    match obj.get("allowedExperimentalTools") {
+        .Some(v) => if v.is_null() { p.allowed_experimental_tools = Option.None } else { p.allowed_experimental_tools = Option.Some(parse_str_array_node(v) ?? return .None) },
+        .None => (),
+    }
+    match obj.get("allowedScopes") {
+        .Some(v) => p.allowed_scopes = parse_str_array_node(v) ?? return .None,
+        .None => (),
+    }
+    match obj.get("allowedModes") {
+        .Some(v) => p.allowed_modes = parse_str_array_node(v) ?? return .None,
+        .None => (),
+    }
+    match obj.get("maxCredentialsPerTenant") {
+        .Some(v) => {
+            if !v.is_number() { return .None }
+            p.max_credentials_per_tenant = v.as_u64() ?? return .None
+        },
+        .None => (),
+    }
+    match obj.get("maxToolAllowlist") {
+        .Some(v) => {
+            if !v.is_number() { return .None }
+            p.max_tool_allowlist = v.as_u64() ?? return .None
+        },
+        .None => (),
+    }
+    Option.Some(p)
+}
+
+fn valid_policy(p: TenantPolicy) -> bool {
+    if !unique_all(p.allowed_tools) { return false }
+    for t in p.allowed_tools.clone() {
+        if !tool_known(t) { return false }
+    }
+    match p.allowed_experimental_tools.clone() {
+        .Some(caps) => {
+            if !unique_all(caps) { return false }
+            for t in caps { if !experimental_token_known(t) { return false } }
+        },
+        .None => (),
+    }
+    if !scopes_valid(p.allowed_scopes) { return false }
+    if p.allowed_modes.len() == 0u64 || !unique_all(p.allowed_modes) { return false }
+    for m in p.allowed_modes.clone() { if m != "direct" && m != "code" { return false } }
+    if p.max_credentials_per_tenant > 100000u64 || p.max_tool_allowlist > 1024u64 { return false }
+    true
+}
+
+pub fn parse_policy_doc_strict(raw: str, fallback: TenantPolicy) -> Option<TenantPolicy> {
+    let d = decode_doc(raw) ?? return .None
+    let root = d.root()
+    if !root.is_object() || node_duplicate_keys(root) { return .None }
+    let allowed = policy_keys()
+    allowed.push("updatedAt")
+    allowed.push("updatedBy")
+    allowed.push("policy")
+    allowed.push("csrf_token")
+    if !node_keys_allowed(root, allowed) { return .None }
+    match root.get("updatedAt") { .Some(v) => if !v.is_str() { return .None }, .None => () }
+    match root.get("updatedBy") { .Some(v) => if !v.is_str() { return .None }, .None => () }
+    let p0 = parse_policy_fields(root, fallback) ?? return .None
+    let p = match root.get("policy") {
+        .Some(pn) => {
+            if !pn.is_object() || node_duplicate_keys(pn) || !node_keys_allowed(pn, policy_keys()) { return .None }
+            parse_policy_fields(pn, p0) ?? return .None
+        },
+        .None => p0,
+    }
+    if !valid_policy(p) { return .None }
+    Option.Some(p)
+}
+
+pub fn parse_policy_doc(raw: str, fallback: TenantPolicy) -> TenantPolicy {
+    match parse_policy_doc_strict(raw, fallback) {
+        .Some(v) => v,
+        .None => fallback,
+    }
+}
+
+pub fn load_policy(scope: core.TenantScope, dcr_default: bool) -> TenantPolicy needs { store.Store } {
+    let fb = default_policy(dcr_default)
+    let closed = default_policy(false)
+    closed.oauth_enabled = false
+    closed.api_keys_enabled = false
+    closed.code_mode_enabled = false
+    closed.experimental_enabled = false
+    match store.Store.get_settings(scope, "tenant_policy") ?? return closed {
+        .Some(raw) => parse_policy_doc_strict(raw, fb) ?? closed,
+        .None => fb,
+    }
+}
+
+fn policy_fields_json(p: TenantPolicy) -> str {
+    let exp = ""
+    match p.allowed_experimental_tools.clone() {
+        .Some(v) => exp = ",\"allowedExperimentalTools\":${jstr_array(v)}".clone(),
+        .None => (),
+    }
+    "\"oauthEnabled\":${jbool(p.oauth_enabled)},\"apiKeysEnabled\":${jbool(p.api_keys_enabled)},\"codeModeEnabled\":${jbool(p.code_mode_enabled)},\"experimentalEnabled\":${jbool(p.experimental_enabled)},\"allowedTools\":${jstr_array(p.allowed_tools)},\"allowedScopes\":${jstr_array(p.allowed_scopes)},\"allowedModes\":${jstr_array(p.allowed_modes)},\"dcrEnabled\":${jbool(p.dcr_enabled)},\"registrationEnabled\":${jbool(p.registration_enabled)},\"maxCredentialsPerTenant\":${p.max_credentials_per_tenant},\"maxToolAllowlist\":${p.max_tool_allowlist}${exp}"
+}
+
+pub fn policy_to_json(p: TenantPolicy, updated_at: str, updated_by: str) -> str {
+    let flat = policy_fields_json(p)
+    let stamps = ""
+    if updated_at.trim().len() > 0u64 { stamps = "${stamps},\"updatedAt\":${jq(updated_at)}".clone() }
+    if updated_by.trim().len() > 0u64 { stamps = "${stamps},\"updatedBy\":${jq(updated_by)}".clone() }
+    "{${flat}${stamps},\"policy\":{${flat}}}"
+}

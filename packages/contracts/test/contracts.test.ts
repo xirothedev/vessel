@@ -18,12 +18,14 @@ import {
   SOURCE_TOOLS,
   VESSEL_METHODS,
   answerEnvelope,
+  effectiveTools,
   isCoreTool,
   isDefaultTool,
   isSourceTool,
   sourcePackEnabled,
   toolAllowed,
-} from "../src/index.ts";
+  toolPolicy,
+} from "../src/index";
 import { execSync } from "node:child_process";
 
 describe("contracts source of truth", () => {
@@ -50,6 +52,7 @@ describe("contracts source of truth", () => {
       "/api/admin/sources",
       "/api/admin/jobs",
       "/api/admin/diagnostics",
+      "/api/admin/settings",
       "/mcp",
     ])
       expect(paths).toContain(p);
@@ -71,10 +74,59 @@ describe("contracts source of truth", () => {
     expect(toolAllowed("grep-code", [], [], false)).toBe(false);
     expect(toolAllowed("grep-code", ["grep-code"], [], false)).toBe(true);
     expect(toolAllowed("read-code", [], ["source-code"], false)).toBe(true);
+    expect(toolAllowed("diff-code", ["read-code"], [], false)).toBe(false);
     expect(toolAllowed("diff-code", [], ["diff-code"], false)).toBe(true);
     expect(toolAllowed("find-symbol", [], [], true)).toBe(true);
     expect(sourcePackEnabled(["read-code"], [], false)).toBe(true);
     expect(sourcePackEnabled([], [], false)).toBe(false);
+    expect(
+      effectiveTools({
+        allowlist: [],
+        experimental: [],
+        allExperimental: false,
+      }),
+    ).toEqual([
+      "resolve-library-id",
+      "query-docs",
+      "search",
+      "get-dependents",
+      "resolve-composition",
+      "get-upgrade-guide",
+      "plan-upgrade",
+    ]);
+    expect(
+      effectiveTools({
+        allowlist: ["grep-code"],
+        experimental: [],
+        allExperimental: false,
+      }),
+    ).toContain("grep-code");
+    expect(
+      effectiveTools(
+        { allowlist: ["grep-code"], experimental: [], allExperimental: true },
+        { experimentalEnabled: false, allowedTools: ["search"] },
+      ),
+    ).not.toContain("grep-code");
+    expect(
+      effectiveTools(
+        { allowlist: ["search"], experimental: [], allExperimental: false },
+        { allowedTools: ["get-dependents"] },
+      ),
+    ).toEqual([...CORE_TOOLS]);
+    expect(
+      toolPolicy(
+        {
+          allowlist: ["search"],
+          experimental: ["grep-code"],
+          allExperimental: false,
+        },
+        { allowedTools: ["search"], experimentalEnabled: false },
+      ),
+    ).toEqual({
+      allowlist: ["search"],
+      experimental: [],
+      allExperimental: false,
+    });
   });
 
   test("direct tools and code mode method mapping", () => {
@@ -86,12 +138,30 @@ describe("contracts source of truth", () => {
     expect(Object.values(VESSEL_METHODS).sort()).toEqual(
       [...DIRECT_TOOLS].sort(),
     );
+    expect(CORE_TOOLS).toEqual(["resolve-library-id", "query-docs"]);
+    expect(SOURCE_TOOLS).toContain("diff-code");
+    expect(DEFAULT_TOOLS).toContain("search");
   });
 
   test("errors and limits", () => {
     expect(ERROR_CODES.workspacePathDenied).toBe("workspace_path_denied");
     expect(ERROR_CODES.toolDisabled).toBe("tool_disabled");
     expect(ERROR_CODES.sourceNotIndexed).toBe("source_not_indexed");
+    expect(ERROR_CODES.invalidToken).toBe("invalid_token");
+    expect(ERROR_CODES.insufficientScope).toBe("insufficient_scope");
+    expect(ERROR_CODES.invalidTarget).toBe("invalid_target");
+    expect(ERROR_CODES.invalidGrant).toBe("invalid_grant");
+    expect(ERROR_CODES.accessDenied).toBe("access_denied");
+    expect(ERROR_CODES.invalidScope).toBe("invalid_scope");
+    expect(ERROR_CODES.invalidRequest).toBe("invalid_request");
+    expect(ERROR_CODES.unsupportedGrantType).toBe("unsupported_grant_type");
+    expect(ERROR_CODES.invalidClient).toBe("invalid_client");
+    expect(ERROR_CODES.unauthorizedClient).toBe("unauthorized_client");
+    expect(ERROR_CODES.serverError).toBe("server_error");
+    expect(ERROR_CODES.temporarilyUnavailable).toBe("temporarily_unavailable");
+    expect(ERROR_CODES.registrationDisabled).toBe("registration_disabled");
+    expect(ERROR_CODES.invalidRedirectUri).toBe("invalid_redirect_uri");
+    expect(ERROR_CODES.invalidClientMetadata).toBe("invalid_client_metadata");
     expect(MAX_INLINE_FILE_BYTES).toBe(262144);
     expect(MAX_INLINE_FILES).toBe(64);
     expect(MAX_INLINE_TOKENS).toBe(100000);
@@ -112,10 +182,35 @@ describe("contracts source of truth", () => {
 });
 
 describe("openapi drift", () => {
+  test("Blood errors and scopes match the public contract", () => {
+    const surface = readFileSync(
+      new URL("../../core/surface.blood", import.meta.url),
+      "utf8",
+    );
+    const policy = readFileSync(
+      new URL("../../../apps/api/policy.blood", import.meta.url),
+      "utf8",
+    );
+    for (const code of Object.values(ERROR_CODES))
+      expect(surface).toContain('=> "' + code + '"');
+    for (const name of [
+      ...DIRECT_TOOLS,
+      "mcp:read",
+      "mcp:code",
+      "api:read",
+      "api:write",
+      "admin",
+    ])
+      expect(policy).toContain('"' + name + '"');
+  });
   test("generated openapi matches source", () => {
-    execSync("node scripts/generate-openapi.mjs", {
+    const generated = execSync("node scripts/generate-openapi.mjs --stdout", {
+      encoding: "utf8",
       cwd: new URL("../../..", import.meta.url).pathname,
     });
+    expect(generated).toBe(
+      readFileSync(new URL("../openapi.json", import.meta.url), "utf8"),
+    );
     const spec = JSON.parse(
       readFileSync(
         new URL("../../../packages/contracts/openapi.json", import.meta.url)

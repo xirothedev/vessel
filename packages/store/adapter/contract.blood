@@ -8,6 +8,9 @@ namespace store
 /// code-index rows are immutable: no operation updates or deletes them.
 pub service Store {
     fn capabilities() -> Capabilities;
+    fn writable() -> bool fails { StoreError };
+    fn usage(scope: core.TenantScope) -> Vec<UsageTotal> fails { StoreError };
+    fn record_usage(scope: core.TenantScope, tool: str, credits: u64, at: u64) fails { StoreError };
     fn health() -> bool;
 
     /// The adapter's numbered migrations, in order.
@@ -36,6 +39,7 @@ pub service Store {
     /// Revision history of an alias in the caller's own scope, oldest first.
     fn alias_history(scope: core.TenantScope, alias: str) -> Vec<resolver.AliasRevision> fails { StoreError };
     /// Alias rows visible to `scope` (public plus own), with canonical library IDs.
+    fn library_names(scope: core.TenantScope, name: str, canonical: str) -> Vec<str> fails { StoreError };
     fn alias_rows(scope: core.TenantScope) -> Vec<resolver.AliasEntry> fails { StoreError };
 
     /// Commit an immutable snapshot, reusing documents/chunks by content (copy-on-write).
@@ -73,11 +77,14 @@ pub service Store {
     fn diff_inputs(scope: core.TenantScope, from_snapshot: i64, to_snapshot: i64) -> DiffInputs fails { StoreError };
 
     /// Queue (ADR-0005). Times are UTC epoch seconds passed by the caller. Single-writer handling is internal.
+    fn admit_job(scope: core.TenantScope, input: JobInput, capacity: u64) -> Enqueued fails { StoreError };
+    fn retry_job(scope: core.TenantScope, id: i64, actor: str, reason: str, capacity: u64) -> i64 fails { StoreError };
     fn enqueue_job(scope: core.TenantScope, input: JobInput) -> Enqueued fails { StoreError };
     fn claim_job(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64) -> Option<JobRow> fails { StoreError };
     fn heartbeat_job(scope: core.TenantScope, id: i64, owner: str, lease_seconds: u64, now: u64) -> Heartbeat fails { StoreError };
     /// Finish a leased job: `error: None` succeeds; otherwise it retries while retryable and attempts remain.
     fn finish_job(scope: core.TenantScope, id: i64, owner: str, error: Option<str>, retryable: bool, now: u64) -> str fails { StoreError };
+    fn transition_job(scope: core.TenantScope, id: i64, action: str, actor: str, reason: str) -> JobTransition fails { StoreError };
     fn cancel_job(scope: core.TenantScope, id: i64, reason: str) -> str fails { StoreError };
     fn supersede_job(scope: core.TenantScope, id: i64, reason: str) -> str fails { StoreError };
     fn bulk_cancel_jobs(scope: core.TenantScope, ids: Vec<i64>, reason: str, actor: str) -> BulkCancelResult fails { StoreError };
@@ -95,6 +102,62 @@ pub service Store {
 
     /// Store a credential's prefix and secret hash. The secret itself is never stored.
     fn put_credential(scope: core.TenantScope, input: CredentialInput) -> i64 fails { StoreError };
+    fn get_credential(scope: core.TenantScope, id: i64) -> Option<CredentialRow> fails { StoreError };
+    fn list_credentials(scope: core.TenantScope, kind: str) -> Vec<CredentialRow> fails { StoreError };
+    fn find_credential_auth(prefix: str) -> Option<CredentialRow> fails { StoreError };
+    fn touch_credential(scope: core.TenantScope, id: i64, at: u64) -> bool fails { StoreError };
+    fn update_credential_config(scope: core.TenantScope, actor: str, id: i64, scopes: str, mode: str, tool_config_json: str) -> bool fails { StoreError };
+    fn revoke_credential(scope: core.TenantScope, id: i64, at: u64) -> bool fails { StoreError };
+
+    fn create_session(scope: core.TenantScope, input: SessionInput) -> i64 fails { StoreError };
+    fn find_session_auth(session_hash: str) -> Option<SessionRow> fails { StoreError };
+    fn touch_session(scope: core.TenantScope, id: i64, at: u64) -> bool fails { StoreError };
+    fn rotate_session_csrf(scope: core.TenantScope, id: i64, csrf_hash: str, at: u64) -> bool fails { StoreError };
+    fn revoke_session(scope: core.TenantScope, id: i64, at: u64) -> bool fails { StoreError };
+
+    fn put_oauth_client(input: OAuthClientInput) -> OAuthClientRow fails { StoreError };
+    fn find_oauth_client(client_id: str) -> Option<OAuthClientRow> fails { StoreError };
+    fn prune_oauth_clients(now: u64) -> u64 fails { StoreError };
+    fn put_cimd_cache(input: CimdCacheRow) -> bool fails { StoreError };
+    fn find_cimd_cache(client_id: str) -> Option<CimdCacheRow> fails { StoreError };
+    fn put_oauth_grant(scope: core.TenantScope, input: OAuthGrantInput) -> i64 fails { StoreError };
+    fn get_oauth_grant(scope: core.TenantScope, id: i64) -> Option<OAuthGrantRow> fails { StoreError };
+    fn find_oauth_grant_by_credential(scope: core.TenantScope, credential_id: i64) -> Option<OAuthGrantRow> fails { StoreError };
+    fn revoke_oauth_grant(scope: core.TenantScope, id: i64, at: u64) -> bool fails { StoreError };
+    fn put_consent_request(scope: core.TenantScope, input: ConsentRequestInput) -> i64 fails { StoreError };
+    fn get_consent_request(scope: core.TenantScope, request_hash: str) -> Option<ConsentRequestRow> fails { StoreError };
+    fn decide_consent(scope: core.TenantScope, request_hash: str, session_hash: str, decision: str, now: u64, code: Option<AuthCodeInput>) -> ConsentOutcome fails { StoreError };
+    fn put_auth_code(scope: core.TenantScope, input: AuthCodeInput) -> i64 fails { StoreError };
+    fn find_auth_code_auth(code_hash: str) -> Option<AuthCodeRow> fails { StoreError };
+    fn exchange_auth_code(code_hash: str, now: u64, input: OAuthExchangeInput) -> Option<OAuthTokenPair> fails { StoreError };
+    fn find_oauth_token_auth(token_hash: str) -> Option<OAuthTokenRow> fails { StoreError };
+    fn rotate_refresh_token(token_hash: str, client_id: str, new_access: OAuthTokenRecord, new_refresh: OAuthTokenRecord, now: u64) -> RefreshOutcome fails { StoreError };
+    fn revoke_oauth_token(token_hash: str, now: u64) -> bool fails { StoreError };
+
+    fn get_settings(scope: core.TenantScope, key: str) -> Option<str> fails { StoreError };
+    fn put_settings(scope: core.TenantScope, key: str, json: str, at: u64, by: str) -> bool fails { StoreError };
+
+    fn list_sources(scope: core.TenantScope) -> Vec<SourceRow> fails { StoreError };
+    fn source_by_locator(scope: core.TenantScope, kind: str, locator: str) -> Option<SourceRow> fails { StoreError };
+    fn last_config_time(scope: core.TenantScope, id: str) -> Option<str> fails { StoreError };
+    fn get_source(scope: core.TenantScope, id: i64) -> Option<SourceRow> fails { StoreError };
+    fn create_source(scope: core.TenantScope, input: AdminSourceInput) -> SourceRow fails { StoreError };
+    fn update_source(scope: core.TenantScope, id: i64, input: AdminSourceUpdate) -> Option<SourceRow> fails { StoreError };
+    fn set_source_enabled(scope: core.TenantScope, id: i64, enabled: bool, actor: str) -> Option<SourceRow> fails { StoreError };
+    fn job_page(scope: core.TenantScope, status: str, before: i64, limit: u64) -> Vec<JobRow> fails { StoreError };
+    fn indexed_versions(scope: core.TenantScope, library_id: i64) -> Vec<IndexedVersion> fails { StoreError };
+    fn requirements(scope: core.TenantScope, library_id: i64, version_id: i64) -> Vec<Requirement> fails { StoreError };
+    fn recipe_rows(scope: core.TenantScope) -> Vec<RecipeRow> fails { StoreError };
+    fn releases(scope: core.TenantScope, library_id: i64) -> Vec<ReleaseRow> fails { StoreError };
+    fn list_jobs(scope: core.TenantScope) -> Vec<JobRow> fails { StoreError };
+    fn list_audit(scope: core.TenantScope, target_kind: str) -> Vec<AuditEventRow> fails { StoreError };
+    fn list_library_versions(scope: core.TenantScope, library_id: i64) -> Vec<VersionRow> fails { StoreError };
+    fn find_library_version(scope: core.TenantScope, library_id: i64, normalized_version: str) -> Option<VersionRow> fails { StoreError };
+    fn find_snapshot(scope: core.TenantScope, id: i64) -> Option<SnapshotRow> fails { StoreError };
+    fn snapshot_documents(scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64) -> Vec<DocumentRow> fails { StoreError };
+    fn ranked_documents(scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64, language: str) -> Vec<DocumentRow> fails { StoreError };
+    /// Change events visible to `scope` for one library, oldest first.
+    fn list_change_events(scope: core.TenantScope, library_id: i64) -> Vec<ChangeEventRow> fails { StoreError };
 
     /// Row count of a logical table across all scopes (diagnostics and contract checks).
     fn count_rows(table: str) -> u64 fails { StoreError };

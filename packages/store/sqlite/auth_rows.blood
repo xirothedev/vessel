@@ -1,0 +1,136 @@
+namespace store
+
+pub fn scope_from_key(key: str) -> Option<core.TenantScope> {
+    if key == "public" { return .Some(core.TenantScope.Public) }
+    if key == "local" { return .Some(core.TenantScope.LocalOwner) }
+    if key.starts_with("t:") { return .Some(core.TenantScope.Tenant { id: key[2..key.len()].clone() }) }
+    .None
+}
+
+pub fn opt_u64_cell(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<u64> {
+    match cell_opt_i64(rs, row, col) {
+        .Some(n) => .Some(n.to_u64())
+        .None => .None
+    }
+}
+
+pub fn sq_opt_u64(n: Option<u64>) -> bsqlite.OwnedVal {
+    match n { .Some(v) => vu(v), .None => bsqlite.OwnedVal.Null }
+}
+
+pub fn sq_put_credential_row(mut db: bsqlite.Database, scope: core.TenantScope, c: CredentialInput) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    if c.secret_hash.len() < 32 { fail StoreError.Conflict { detail: "credential hash is too short" } }
+    sq_require_tenant(mut db, scope)?
+    let p = scope_params(scope)
+    for v in [vt(c.kind), vt(c.label), vt(c.prefix), vt(c.secret_hash), vt(c.scopes), vt(c.mode), vt(c.tool_config_json), vt(c.created_by), vot(c.expires_at)] { p.push(v.clone()) }
+    sq_insert(mut db, "INSERT INTO credentials (tenant_id, visibility, scope_key, credential_kind, label, prefix, secret_hash, scopes, mode, tool_config_json, created_by, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)", p)?
+}
+
+pub fn sq_credential_cols() -> str {
+    "id, scope_key, tenant_id, visibility, credential_kind, label, prefix, secret_hash, scopes, mode, tool_config_json, created_by, created_at, last_used_at, revoked_at, expires_at"
+}
+
+pub fn sq_credential_at(rs: bsqlite.RowSet, k: u64) -> CredentialRow {
+    CredentialRow {
+        id: cell_i64(rs, k, 0), scope_key: cell_str(rs, k, 1), tenant_id: cell_opt_str(rs, k, 2), visibility: cell_str(rs, k, 3),
+        kind: cell_str(rs, k, 4), label: cell_opt_str(rs, k, 5), prefix: cell_str(rs, k, 6), secret_hash: cell_str(rs, k, 7),
+        scopes: cell_opt_str(rs, k, 8), mode: cell_opt_str(rs, k, 9), tool_config_json: cell_opt_str(rs, k, 10),
+        created_by: cell_opt_str(rs, k, 11), created_at: cell_str(rs, k, 12), last_used_at: cell_opt_str(rs, k, 13),
+        revoked_at: cell_opt_str(rs, k, 14), expires_at: cell_opt_str(rs, k, 15),
+    }
+}
+
+pub fn sq_session_cols() -> str {
+    "id, scope_key, tenant_id, visibility, session_hash, csrf_hash, principal_subject, role, scopes, auth_kind, created_at, expires_at, last_seen_at, revoked_at"
+}
+
+pub fn sq_session_at(rs: bsqlite.RowSet, k: u64) -> SessionRow {
+    SessionRow {
+        id: cell_i64(rs, k, 0), scope_key: cell_str(rs, k, 1), tenant_id: cell_opt_str(rs, k, 2), visibility: cell_str(rs, k, 3),
+        session_hash: cell_str(rs, k, 4), csrf_hash: cell_str(rs, k, 5), principal_subject: cell_str(rs, k, 6),
+        role: cell_str(rs, k, 7), scopes: cell_str(rs, k, 8), auth_kind: cell_str(rs, k, 9),
+        created_at: cell_i64(rs, k, 10).to_u64(), expires_at: cell_i64(rs, k, 11).to_u64(),
+        last_seen_at: cell_i64(rs, k, 12).to_u64(), revoked_at: opt_u64_cell(rs, k, 13),
+    }
+}
+
+pub fn sq_client_cols() -> str {
+    "id, client_id, client_name, redirect_uris_json, grant_types, response_types, token_endpoint_auth_method, registration_kind, created_at, expires_at"
+}
+
+pub fn sq_client_at(rs: bsqlite.RowSet, k: u64) -> OAuthClientRow {
+    OAuthClientRow {
+        id: cell_i64(rs, k, 0), client_id: cell_str(rs, k, 1), client_name: cell_str(rs, k, 2),
+        redirect_uris_json: cell_str(rs, k, 3), grant_types: cell_str(rs, k, 4), response_types: cell_str(rs, k, 5),
+        token_endpoint_auth_method: cell_str(rs, k, 6), registration_kind: cell_str(rs, k, 7),
+        created_at: cell_i64(rs, k, 8).to_u64(), expires_at: opt_u64_cell(rs, k, 9),
+    }
+}
+
+pub fn sq_cimd_at(rs: bsqlite.RowSet, k: u64) -> CimdCacheRow {
+    CimdCacheRow {
+        client_id: cell_str(rs, k, 0), document_json: cell_str(rs, k, 1), fetched_at: cell_i64(rs, k, 2).to_u64(),
+        expires_at: cell_i64(rs, k, 3).to_u64(), etag: cell_opt_str(rs, k, 4), last_modified: cell_opt_str(rs, k, 5),
+    }
+}
+
+pub fn sq_grant_cols() -> str {
+    "id, scope_key, tenant_id, visibility, client_id, principal_subject, resource, scopes, mode, tool_config_json, credential_id, created_at, revoked_at"
+}
+
+pub fn sq_grant_at(rs: bsqlite.RowSet, k: u64) -> OAuthGrantRow {
+    OAuthGrantRow {
+        id: cell_i64(rs, k, 0), scope_key: cell_str(rs, k, 1), tenant_id: cell_opt_str(rs, k, 2), visibility: cell_str(rs, k, 3),
+        client_id: cell_str(rs, k, 4), principal_subject: cell_str(rs, k, 5), resource: cell_str(rs, k, 6), scopes: cell_str(rs, k, 7),
+        mode: cell_str(rs, k, 8), tool_config_json: cell_str(rs, k, 9), credential_id: cell_opt_i64(rs, k, 10),
+        created_at: cell_i64(rs, k, 11).to_u64(), revoked_at: opt_u64_cell(rs, k, 12),
+    }
+}
+
+pub fn sq_consent_cols() -> str {
+    "id, scope_key, tenant_id, visibility, request_hash, client_id, client_name, redirect_uri, response_type, state, code_challenge, code_challenge_method, resource, scopes, mode, requested_tool_config_json, effective_tool_config_json, session_hash, principal_subject, created_at, expires_at, consumed_at, decision"
+}
+
+pub fn sq_consent_at(rs: bsqlite.RowSet, k: u64) -> ConsentRequestRow {
+    ConsentRequestRow {
+        id: cell_i64(rs, k, 0), scope_key: cell_str(rs, k, 1), tenant_id: cell_opt_str(rs, k, 2), visibility: cell_str(rs, k, 3),
+        request_hash: cell_str(rs, k, 4), client_id: cell_str(rs, k, 5), client_name: cell_str(rs, k, 6),
+        redirect_uri: cell_str(rs, k, 7), response_type: cell_str(rs, k, 8), state: cell_opt_str(rs, k, 9),
+        code_challenge: cell_str(rs, k, 10), code_challenge_method: cell_str(rs, k, 11), resource: cell_str(rs, k, 12),
+        scopes: cell_str(rs, k, 13), mode: cell_str(rs, k, 14), requested_tool_config_json: cell_opt_str(rs, k, 15),
+        effective_tool_config_json: cell_str(rs, k, 16), session_hash: cell_str(rs, k, 17),
+        principal_subject: cell_str(rs, k, 18), created_at: cell_i64(rs, k, 19).to_u64(),
+        expires_at: cell_i64(rs, k, 20).to_u64(), consumed_at: opt_u64_cell(rs, k, 21), decision: cell_str(rs, k, 22),
+    }
+}
+
+pub fn sq_code_cols() -> str {
+    "id, scope_key, tenant_id, visibility, code_hash, client_id, redirect_uri, code_challenge, code_challenge_method, resource, scopes, mode, tool_config_json, principal_subject, grant_id, credential_id, session_hash, created_at, expires_at, consumed_at"
+}
+
+pub fn sq_code_at(rs: bsqlite.RowSet, k: u64) -> AuthCodeRow {
+    AuthCodeRow {
+        id: cell_i64(rs, k, 0), scope_key: cell_str(rs, k, 1), tenant_id: cell_opt_str(rs, k, 2), visibility: cell_str(rs, k, 3),
+        code_hash: cell_str(rs, k, 4), client_id: cell_str(rs, k, 5), redirect_uri: cell_str(rs, k, 6),
+        code_challenge: cell_str(rs, k, 7), code_challenge_method: cell_str(rs, k, 8), resource: cell_str(rs, k, 9),
+        scopes: cell_str(rs, k, 10), mode: cell_str(rs, k, 11), tool_config_json: cell_str(rs, k, 12),
+        principal_subject: cell_str(rs, k, 13), grant_id: cell_opt_i64(rs, k, 14), credential_id: cell_opt_i64(rs, k, 15),
+        session_hash: cell_str(rs, k, 16), created_at: cell_i64(rs, k, 17).to_u64(),
+        expires_at: cell_i64(rs, k, 18).to_u64(), consumed_at: opt_u64_cell(rs, k, 19),
+    }
+}
+
+pub fn sq_token_cols() -> str {
+    "id, scope_key, tenant_id, visibility, token_hash, kind, family_hash, grant_id, credential_id, client_id, principal_subject, resource, scopes, mode, tool_config_json, created_at, expires_at, used_at, revoked_at"
+}
+
+pub fn sq_token_at(rs: bsqlite.RowSet, k: u64) -> OAuthTokenRow {
+    OAuthTokenRow {
+        id: cell_i64(rs, k, 0), scope_key: cell_str(rs, k, 1), tenant_id: cell_opt_str(rs, k, 2), visibility: cell_str(rs, k, 3),
+        token_hash: cell_str(rs, k, 4), kind: cell_str(rs, k, 5), family_hash: cell_str(rs, k, 6),
+        grant_id: cell_i64(rs, k, 7), credential_id: cell_opt_i64(rs, k, 8), client_id: cell_str(rs, k, 9),
+        principal_subject: cell_str(rs, k, 10), resource: cell_str(rs, k, 11), scopes: cell_str(rs, k, 12),
+        mode: cell_str(rs, k, 13), tool_config_json: cell_str(rs, k, 14), created_at: cell_i64(rs, k, 15).to_u64(),
+        expires_at: cell_i64(rs, k, 16).to_u64(), used_at: opt_u64_cell(rs, k, 17), revoked_at: opt_u64_cell(rs, k, 18),
+    }
+}

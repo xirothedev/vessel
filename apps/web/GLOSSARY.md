@@ -16,7 +16,12 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Citation**: Stable reference to an indexed source and version/path/section with an ID that can be copied and opened.
 - **Breaking change**: Cited change that affects compatibility; evidence determines the tri-state `yes|no|unknown`.
 - **Used by**: Read-only reverse-dependency view showing indexed libraries that depend on the selected library or version, backed by the shared `get-dependents` API/CLI/MCP contract over public or tenant-scoped package relations.
-- **Credential**: Scoped access record issued as an API token (stable/versioned scopes) or MCP credential (mode and effective tool exposure), used to authenticate a client.
+- **Credential**: Scoped access record issued as an API token (stable/versioned scopes), MCP API-key credential (mode and effective tool exposure), or MCP OAuth grant (consented connected app with mode and effective tool exposure), used to authenticate a client.
+- **Connected app**: An MCP OAuth grant authorized by a signed-in Vessel user for a specific OAuth client, showing its scopes, mode, tool exposure, and lifecycle metadata.
+- **MCP OAuth consent**: The session-authenticated, CSRF-protected approval step where a user authorizes an MCP client to access Vessel on their behalf within a mode and tool allowance.
+- **MCP API-key credential**: A once-displayed bearer credential for remote MCP or local stdio; only its prefix and hash are stored.
 - **Workspace path denial**: Actionable error when a hosted request asks for local workspace access or a path falls outside allowed roots.
 - **Search answer preview**: Cited summary with ranked snippets, facets, pagination, and warnings derived from a VesselAnswer.
 - **Tenant-private source**: A private indexed origin scoped to a paid-plan or active-trial tenant; the free tier cannot create private sources.
+- **OAuth protected resource metadata**: Public discovery metadata that tells MCP clients which authorization server protects the MCP resource and which scopes and bearer method it accepts.
+- **Token family**: The related access and rotating refresh tokens of one OAuth grant; replay of a rotated refresh token revokes the family.

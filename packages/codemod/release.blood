@@ -78,10 +78,11 @@ pub fn extract_api_names(text: str) -> Vec<str> {
 
 /// Detect breaking from evidence text only.
 pub fn detect_breaking(text: str) -> TriState {
-    let low = text.lower()
-    if low.contains("breaking change") || low.contains("breaking:") || low.contains("!:") { return TriState.Yes }
-    if low.contains("not breaking") { return TriState.No }
-    TriState.Unknown
+    note_polarity(text)
+}
+
+fn note_word(byte: u8) -> bool {
+    (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95
 }
 
 /// Breaking basis from evidence.

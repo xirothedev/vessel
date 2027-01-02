@@ -38,12 +38,53 @@ test "sqlite rejects a database written by a newer binary" {
         {
             let db = bsqlite.Database.open_rw(path)?
             defer bsqlite.Database.close(move db)
-            let _ = db.exec("INSERT INTO schema_migrations (version, name, checksum) VALUES (10, 'future', 'x')")?
+            let _ = db.exec("INSERT INTO schema_migrations (version, name, checksum) VALUES (12, 'future', 'x')")?
         }
         let again = SqliteConfig { path: path.clone(), read_only: false }
         provide { Store.Sqlite(move again) } {
-            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 10, supported: 9 })
-            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 10, supported: 9 })
+            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 12, supported: 11 })
+            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 12, supported: 11 })
+        }
+    }
+}
+
+test "sqlite migrates zero, old v7 and pending v9 databases to latest" {
+    provide { std.sys.Host, FtsSeam } {
+        let known = sqlite_migrations()
+        let dir = std.r#test.TempDir.with_prefix("vessel-migrate")?
+        defer dir.close()?
+        // zero -> latest
+        let p0 = std.path.join(dir.path(), "zero.db")
+        let c0 = SqliteConfig { path: p0.clone(), read_only: false }
+        provide { Store.Sqlite(move c0) } {
+            let r = Store.migrate(known)?
+            assert r.applied == LATEST_MIGRATION
+            assert Store.applied()?.len() == LATEST_MIGRATION
+            assert Store.get_settings(core.TenantScope.LocalOwner, "missing")?.is_none()
+        }
+        // old v7 -> latest (0010 auth tables, 0011 settings and sources.enabled)
+        let p7 = std.path.join(dir.path(), "v7.db")
+        let c7 = SqliteConfig { path: p7.clone(), read_only: false }
+        provide { Store.Sqlite(move c7) } {
+            let r7 = Store.migrate(known.slice(0, 7))?
+            assert r7.applied == 7
+            let r = Store.migrate(known)?
+            assert r.applied == LATEST_MIGRATION - 7
+            assert Store.applied()?.len() == LATEST_MIGRATION
+            let s = Store.create_source(core.TenantScope.LocalOwner, AdminSourceInput { actor: "operator", enabled: true, library_id: .None, kind: "registry", raw_locator: "npm:x", canonical_locator: "npm/x", crawl_profile: "default", metadata_json: "{}" })?
+            assert s.enabled
+            assert Store.put_settings(core.TenantScope.LocalOwner, "policy", "{}", 10, "op")?
+        }
+        // pending v9 -> latest (only 0010 and 0011 apply)
+        let p9 = std.path.join(dir.path(), "v9.db")
+        let c9 = SqliteConfig { path: p9.clone(), read_only: false }
+        provide { Store.Sqlite(move c9) } {
+            let r9 = Store.migrate(known.slice(0, 9))?
+            assert r9.applied == 9
+            let r = Store.migrate(known)?
+            assert r.applied == 2
+            assert Store.applied()?.len() == LATEST_MIGRATION
+            assert Store.put_settings(core.TenantScope.LocalOwner, "policy", "{}", 10, "op")?
         }
     }
 }

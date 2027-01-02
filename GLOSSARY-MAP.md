@@ -15,6 +15,7 @@ Vessel uses multiple bounded contexts. Read the glossary for each context that t
 | Store package (`packages/store`)         | `packages/store/GLOSSARY.md`     | `packages/store/docs/adr/`     |
 | Ingest package (`packages/ingest`)       | `packages/ingest/GLOSSARY.md`    | `packages/ingest/docs/adr/`    |
 | Resolver package (`packages/resolver`)   | `packages/resolver/GLOSSARY.md`  | `packages/resolver/docs/adr/`  |
+| Indexed answers (`packages/indexed`)     | `packages/indexed/GLOSSARY.md`   | —                              |
 | Search package (`packages/search`)       | `packages/search/GLOSSARY.md`    | `packages/search/docs/adr/`    |
 | Codemod package (`packages/codemod`)     | `packages/codemod/GLOSSARY.md`   | `packages/codemod/docs/adr/`   |
 | UI package (`packages/ui`)               | `packages/ui/GLOSSARY.md`        | `packages/ui/docs/adr/`        |

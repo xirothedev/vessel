@@ -1,0 +1,48 @@
+namespace store
+
+/// Migration 0010: session, CSRF and OAuth 2.1 authorization-server state. All credential,
+/// session, consent, code and token rows are tenant-owned; only hashes are stored.
+pub fn auth_tables() -> Vec<Table> {
+    [
+        table("sessions", 10, true, [
+            txt("session_hash"), txt("csrf_hash"), txt("principal_subject"), txt("role"), txt("scopes"),
+            txt("auth_kind"), int("created_at"), int("expires_at"), int("last_seen_at"), oint("revoked_at"),
+        ]).with_unique(["session_hash"]).with_index(["principal_subject"]),
+        table("oauth_clients", 10, false, [
+            txt("client_id"), txt("client_name"), txt("redirect_uris_json"), txt("grant_types"),
+            txt("response_types"), txt("token_endpoint_auth_method"), txt("registration_kind"),
+            int("created_at"), oint("expires_at"),
+        ]).with_unique(["client_id"]),
+        table("oauth_cimd_cache", 10, false, [
+            txt("client_id"), txt("document_json"), int("fetched_at"), int("expires_at"),
+            otxt("etag"), otxt("last_modified"),
+        ]).with_unique(["client_id"]),
+        table("oauth_grants", 10, true, [
+            txt("client_id"), txt("principal_subject"), txt("resource"), txt("scopes"), txt("mode"),
+            txt("tool_config_json"), ofk("credential_id", "credentials"), int("created_at"), oint("revoked_at"),
+        ]).with_index(["client_id"]).with_index(["principal_subject"]),
+        table("oauth_consent_requests", 10, true, [
+            txt("request_hash"), txt("client_id"), txt("client_name"), txt("redirect_uri"),
+            txt("response_type"), otxt("state"), txt("code_challenge"), txt("code_challenge_method"),
+            txt("resource"), txt("scopes"), txt("mode"), otxt("requested_tool_config_json"),
+            txt("effective_tool_config_json"), txt("session_hash"), txt("principal_subject"),
+            int("created_at"), int("expires_at"), oint("consumed_at"), txt("decision"),
+        ]).with_unique(["request_hash"]).with_index(["session_hash"]),
+        table("oauth_auth_codes", 10, true, [
+            txt("code_hash"), txt("client_id"), txt("redirect_uri"), txt("code_challenge"),
+            txt("code_challenge_method"), txt("resource"), txt("scopes"), txt("mode"),
+            txt("tool_config_json"), txt("principal_subject"), ofk("grant_id", "oauth_grants"),
+            ofk("credential_id", "credentials"), txt("session_hash"), int("created_at"),
+            int("expires_at"), oint("consumed_at"),
+        ]).with_unique(["code_hash"]).with_index(["grant_id"]),
+        table("oauth_token_families", 10, true, [
+            txt("family_hash"), fk("grant_id", "oauth_grants"), int("created_at"), oint("revoked_at"),
+        ]).with_unique(["family_hash"]).with_index(["grant_id"]),
+        table("oauth_tokens", 10, true, [
+            txt("token_hash"), txt("kind"), txt("family_hash"), fk("grant_id", "oauth_grants"),
+            ofk("credential_id", "credentials"), txt("client_id"), txt("principal_subject"),
+            txt("resource"), txt("scopes"), txt("mode"), txt("tool_config_json"), int("created_at"),
+            int("expires_at"), oint("used_at"), oint("revoked_at"),
+        ]).with_unique(["token_hash"]).with_index(["family_hash"]).with_index(["grant_id"]),
+    ]
+}

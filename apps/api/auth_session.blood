@@ -1,0 +1,122 @@
+namespace vessel_api
+
+pub fn cookie_secure(cfg: ApiConfig) -> bool {
+    cfg.public_origin.lower().starts_with("https://")
+}
+
+pub fn session_cookie(cfg: ApiConfig, token: str, max_age: u64) -> Option<str> {
+    http.Cookie.format("vessel_session", token, http.CookieOptions {
+        http_only: true, secure: cookie_secure(cfg), same_site: http.SameSite.Lax,
+        path: "/", max_age: Option.Some(max_age),
+    })
+}
+
+pub fn clear_session_cookie(cfg: ApiConfig) -> str {
+    let base = "vessel_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+    if cookie_secure(cfg) { "$base; Secure" } else { base }
+}
+
+pub fn session_info_json(p: Principal, request_id: str, extra_ok: bool) -> str {
+    let scopes_json = jstr_array(p.scopes)
+    let tenant_json = jq_opt(p.tenant_id)
+    let session = "{\"kind\":\"cookie\",\"csrfRequired\":true,\"principalSubject\":${jq(p.subject)},\"tenantId\":$tenant_json,\"role\":${jq(p.role)},\"scopes\":$scopes_json,\"expiresAt\":${iso_opt(p.session_expires_at)}}"
+    let prefix = if extra_ok { "\"ok\":true," } else { "" }
+    "{$prefix\"requestId\":${jq(request_id)},\"kind\":\"cookie\",\"csrfRequired\":true,\"session\":$session}"
+}
+
+/// Local implicit-owner session creation. Fails closed outside the explicit local loopback profile;
+/// never accepts identity, role, tenant, or scope fields from the caller.
+pub fn handle_session_create(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    if !is_local_loopback(cfg) {
+        return err_code("forbidden", "sign-in is not configured for this deployment profile", rid)
+    }
+    let bytes = req.body_bytes()
+    if bytes.len() > 0u64 {
+        if !is_json_content(req) { return err_code("invalid_request", "JSON content-type required", rid) }
+        let body = body_text(req) ?? return err_code("invalid_request", "invalid request body", rid)
+        if body.trim().len() > 0u64 {
+            let d = decode_doc(body.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
+            if !d.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
+            if node_duplicate_keys(d.root()) { return err_code("invalid_request", "duplicate field", rid) }
+            if d.root().get("returnTo").is_some() {
+                let path = doc_str(body, "returnTo") ?? return err_code("invalid_request", "invalid return path", rid)
+                if !path.starts_with("/") || path.starts_with("//") || path.contains("\\") || path.contains("%") || has_control_chars(path) { return err_code("invalid_request", "invalid return path", rid) }
+            }
+            for forbidden in ["principal", "principalSubject", "subject", "role", "scopes", "tenant", "tenantId", "admin", "isAdmin", "email", "password"] {
+                if d.root().get(forbidden.clone()).is_some() {
+                    return err_code("invalid_request", "caller-provided identity or authorization fields are not accepted", rid)
+                }
+            }
+            match doc_str(body, "mode") {
+                .Some(m) => if m != "implicit" && m != "session" {
+                    return err_code("invalid_request", "password sign-in is not available in local profile", rid)
+                },
+                .None => (),
+            }
+        }
+    }
+    if principal_from_session(cfg, req) is .Some(previous) {
+        if !validate_csrf(req, previous, Option.None) { return err_code("forbidden", "csrf token required to rotate session", rid) }
+        let id = previous.session_id ?? return err_code("unauthorized", "authentication required", rid)
+        if !(store.Store.revoke_session(previous.scope, id, now_sec()) ?? false) { return err_code("conflict", "session is no longer active", rid) }
+    }
+    let raw_session = match try { random_token("vses_")? } { .Ok(v) => v, .Err(_) => return err_code("internal", "secure randomness unavailable", rid) }
+    let raw_csrf = match try { random_token("csr_")? } { .Ok(v) => v, .Err(_) => return err_code("internal", "secure randomness unavailable", rid) }
+    let session_hash = match try { sha256_hex(raw_session)? } { .Ok(v) => v, .Err(_) => return err_code("internal", "hashing unavailable", rid) }
+    let csrf_plain_hash = match try { sha256_hex(raw_csrf)? } { .Ok(v) => v, .Err(_) => return err_code("internal", "hashing unavailable", rid) }
+    let now = now_sec()
+    let expires = now + cfg.session_ttl_seconds
+    let csrf_hash = csrf_stored_value(csrf_plain_hash, expires)
+    let scopes = join_scopes(ALL_SCOPES.clone())
+    let created = try { store.Store.create_session(core.TenantScope.LocalOwner, store.SessionInput {
+        session_hash, csrf_hash, principal_subject: "local-owner", role: "owner",
+        scopes, auth_kind: "implicit", created_at: now, expires_at: expires, last_seen_at: now,
+    })? }
+    let sid = match created { .Ok(v) => v, .Err(_) => return err_code("conflict", "could not create session", rid) }
+    let cookie = match session_cookie(cfg, raw_session, cfg.session_ttl_seconds) {
+        Some(c) => c,
+        None => return err_code("internal", "could not format session cookie", rid),
+    }
+    let p = Principal {
+        kind: "session", scope_key: "local", tenant_id: store.scope_row(core.TenantScope.LocalOwner).tenant_id,
+        subject: "local-owner", role: "owner", scopes: ALL_SCOPES.clone(),
+        session_id: Option.Some(sid), session_expires_at: Option.Some(expires), csrf_hash: Option.None,
+        credential_id: Option.None, credential_kind: "session", mode: "direct",
+        tool_config: default_tool_config(), scope: core.TenantScope.LocalOwner,
+    }
+    let body = session_info_json(p, rid, true)
+    json_no_store(201u16, body)
+        .with_header("Set-Cookie", cookie)
+}
+
+pub fn handle_session_get(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let p = principal_from_session(cfg, req) ?? return err_code("unauthorized", "authentication required", rid)
+    json_no_store(200u16, session_info_json(p, rid, true))
+}
+
+pub fn handle_session_delete(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let p = principal_from_session(cfg, req) ?? return err_code("unauthorized", "authentication required", rid)
+    if !validate_csrf(req, p, Option.None) { return err_code("forbidden", "invalid csrf token", rid) }
+    let sid = match p.session_id { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    let now = now_sec()
+    let revoked = try { store.Store.revoke_session(p.scope, sid, now)? }
+    match revoked { .Ok(true) => (), _ => return err_code("internal", "could not revoke session", rid) }
+    let body = "{\"ok\":true,\"requestId\":${jq(rid)},\"loggedOut\":true,\"kind\":\"cookie\",\"csrfRequired\":true}"
+    json_no_store(200u16, body).with_header("Set-Cookie", clear_session_cookie(cfg))
+}
+
+pub fn handle_csrf_get(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let p = principal_from_session(cfg, req) ?? return err_code("unauthorized", "authentication required", rid)
+    let sid = match p.session_id { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    let raw = match try { random_token("csrf_")? } { .Ok(v) => v, .Err(_) => return err_code("internal", "secure randomness unavailable", rid) }
+    let hash = match try { sha256_hex(raw)? } { .Ok(v) => v, .Err(_) => return err_code("internal", "hashing unavailable", rid) }
+    let now = now_sec()
+    let expires = std.num.min(now + 3600u64, p.session_expires_at ?? now)
+    let rotated = try { store.Store.rotate_session_csrf(p.scope, sid, csrf_stored_value(hash, expires), now)? }
+    match rotated {
+        .Ok(true) => (),
+        _ => return err_code("conflict", "session is no longer active", rid),
+    }
+    let body = "{\"ok\":true,\"csrf\":${jq(raw)},\"requestId\":${jq(rid)},\"headerName\":\"x-csrf-token\",\"expiresAt\":${jq(iso_from_sec(expires))}}"
+    json_no_store(200u16, body)
+}

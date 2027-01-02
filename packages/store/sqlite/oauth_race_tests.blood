@@ -1,0 +1,100 @@
+namespace store
+
+priv fn sq_race_hash(tag: str) -> str {
+    "${tag}-0123456789abcdef0123456789abcdef"
+}
+
+priv fn sq_race_exchange_input(tag: str, prefix: str, access_expires: u64) -> OAuthExchangeInput {
+    let family = sq_race_hash("${tag}-family")
+    OAuthExchangeInput {
+        credential: CredentialInput {
+            kind: "mcp_oauth_grant", label: "Race token", prefix: prefix.clone(),
+            secret_hash: sq_race_hash("${tag}-cred"), scopes: "docs:read", mode: "code",
+            tool_config_json: "{\"tools\":[\"search\"]}", created_by: "alice", expires_at: .None,
+        },
+        grant: OAuthGrantInput {
+            client_id: "client-1", principal_subject: "alice", resource: "https://vessel.local/mcp",
+            scopes: "docs:read", mode: "code", tool_config_json: "{\"tools\":[\"search\"]}",
+            credential_id: .None, created_at: 0u64,
+        },
+        family: TokenFamilyInput { family_hash: family.clone(), grant_id: 0i64, created_at: 0u64 },
+        access: OAuthTokenRecord {
+            token_hash: sq_race_hash("${tag}-access"), kind: "access", family_hash: family.clone(),
+            grant_id: 0i64, credential_id: .None, client_id: "client-1", principal_subject: "alice",
+            resource: "https://vessel.local/mcp", scopes: "docs:read", mode: "code",
+            tool_config_json: "{\"tools\":[\"search\"]}", created_at: 0u64, expires_at: access_expires,
+        },
+        refresh: OAuthTokenRecord {
+            token_hash: sq_race_hash("${tag}-refresh"), kind: "refresh", family_hash: family,
+            grant_id: 0i64, credential_id: .None, client_id: "client-1", principal_subject: "alice",
+            resource: "https://vessel.local/mcp", scopes: "docs:read", mode: "code",
+            tool_config_json: "{\"tools\":[\"search\"]}", created_at: 0u64, expires_at: access_expires + 1000u64,
+        },
+    }
+}
+
+priv fn sq_race_code_input(code_hash: str, expires_at: u64) -> AuthCodeInput {
+    AuthCodeInput {
+        code_hash: code_hash.clone(), client_id: "client-1", redirect_uri: "https://app.example/cb",
+        code_challenge: "challenge", code_challenge_method: "S256", resource: "https://vessel.local/mcp",
+        scopes: "docs:read", mode: "code", tool_config_json: "{\"tools\":[\"search\"]}",
+        principal_subject: "alice", grant_id: .None, credential_id: .None,
+        session_hash: sq_race_hash("session"), created_at: 100u64, expires_at,
+    }
+}
+
+priv fn sq_race_worker(path: str, code_hash: str, gate: std.sync.Atomic<u64>) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let _ = gate.fetch_add(1u64, std.sync.Ordering.AcqRel)
+    while gate.load(std.sync.Ordering.Acquire) < 2u64 {
+        let _ = std.u64.black_box(1u64)
+    }
+    let cfg = SqliteConfig { path: path.clone(), read_only: false }
+    let res = try sq_exchange_auth_code(cfg, code_hash, 150u64, sq_race_exchange_input("race", "vk_oauth_race", 500u64))
+    match res {
+        .Ok(.Some(_)) => 1u64,
+        .Ok(.None) => 0u64,
+        .Err(_) => 2u64,
+    }
+}
+
+test "sqlite concurrent auth code exchange lets exactly one caller succeed" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-oauth-race")?
+        defer dir.close()?
+        let path = std.path.join(dir.path(), "vessel.db")
+        let cfg = SqliteConfig { path: path.clone(), read_only: false }
+        provide { Store.Sqlite(move cfg) } {
+            let _ = Store.migrate(Store.migrations())?
+            Store.put_tenant(core.TenantScope.Public, "a", "A")?
+            let code_hash = sq_race_hash("race-code")
+            let _ = Store.put_auth_code(core.TenantScope.Tenant { id: "a" }, sq_race_code_input(code_hash, 200u64))?
+
+            let gate = std.sync.Atomic.new<u64>(0u64)
+            let (r1, r2) = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                scope {
+                    let t1 = fork { sq_race_worker(path.clone(), code_hash.clone(), gate) }
+                    let t2 = fork { sq_race_worker(path.clone(), code_hash.clone(), gate) }
+                    (std.tasks.Task.join_ok(move t1), std.tasks.Task.join_ok(move t2))
+                }
+            }
+            let wins = (if r1 == 1u64 { 1u64 } else { 0u64 }) + (if r2 == 1u64 { 1u64 } else { 0u64 })
+            assert wins == 1u64 && r1 + r2 == 1u64 && r1 != 2u64 && r2 != 2u64
+            let .Some(consumed) = Store.find_auth_code_auth(code_hash)? else { fail StoreError.NotFound { what: "raced code" } }
+            assert consumed.consumed_at == .Some(150u64) && consumed.scope_key == "t:a"
+            assert Store.count_rows("oauth_tokens")? == 2u64
+            assert Store.count_rows("oauth_grants")? == 1u64
+            assert Store.count_rows("credentials")? == 1u64
+            let access_hash = sq_race_hash("race-access")
+            let .Some(access) = Store.find_oauth_token_auth(access_hash)? else { fail StoreError.NotFound { what: "raced access" } }
+            assert access.kind == "access" && access.scope_key == "t:a" && access.used_at.is_none() && access.revoked_at.is_none()
+            let .Some(refreshed) = Store.find_oauth_token_auth(sq_race_hash("race-refresh"))? else { fail StoreError.NotFound { what: "raced refresh" } }
+            assert refreshed.kind == "refresh" && refreshed.family_hash == access.family_hash
+            let .Some(credential) = Store.find_credential_auth("vk_oauth_race")? else { fail StoreError.NotFound { what: "raced credential" } }
+            assert credential.scope_key == "t:a" && credential.prefix == "vk_oauth_race"
+            assert Store.revoke_oauth_token(access_hash, 180u64)?
+            let .Some(revoked_access) = Store.find_oauth_token_auth(sq_race_hash("race-access"))? else { fail StoreError.NotFound { what: "revoked raced access" } }
+            assert revoked_access.revoked_at == .Some(180u64)
+            assert !(Store.revoke_oauth_token("missing-token", 180u64)?)
+        }
+    }
+}

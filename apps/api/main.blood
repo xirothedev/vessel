@@ -1,30 +1,78 @@
 namespace vessel_api
 
-/// Vessel HTTP API entrypoint.
-/// Read-only MCP, no apply endpoints.
-pub fn main() {
-    let h = healthz()
-    let r = readyz(true, true)
-    let a = auth_session(false, "r0")
-    let c = create_credential("api_token", "ci", "r1")
-    let d = get_dependents("npm:/vercel/next.js", .Some("15.0.0"), .None, "r2")
-    let comp = composition_resolve(true, .None, 1, 0, "r3")
-    let p = plan_preview("r4", "npm:/vercel/next.js", "14.0.0")
-    let empty: Vec<str> = []
-    let t = tool_call("search", empty, [], false, false, false, "r5")
-    let _ = h.status
-    let _ = r.status
-    let _ = a.status
-    let _ = c.status
-    let _ = d.status
-    let _ = comp.status
-    let _ = p.status
-    let routed = route("GET", "/api/healthz", "r6", false, false, false)
-    let _ = t.status
-    let _ = routed.status
+fn bind_addr_bits(cfg: ApiConfig) -> u32 {
+    if cfg.bind_addr.trim() == "0.0.0.0" { http.ANY_ADDR } else { http.LOOPBACK }
 }
 
-test "api entrypoint loads" {
-    let h = healthz()
-    assert h.status == 200
+fn serve_options(cfg: ApiConfig) -> http.ServeOptions {
+    http.ServeOptions {
+        addr: bind_addr_bits(cfg),
+        config: http.Config {
+            max_body: cfg.request_max_body,
+            max_chunked_wire: cfg.request_max_body + 65536u64,
+            idle_ms: 60000u64,
+            read_progress_ms: 30000u64,
+            write_ms: 30000u64,
+            linger_ms: 2000u64,
+            linger_max_bytes: 0u64,
+            max_requests: 0u64,
+            queue_at_cap: false,
+        },
+        max_conns: 10240u64,
+        tick_ms: Option.None,
+        drain_ms: 5000u64,
+    }
+}
+
+fn run_server(cfg: ApiConfig) needs { http.App, CryptoSeam, std.sys.Host, std.Log } fails { std.sys.IoError, http.RouteConflict } {
+    if !crypto_ready() { std.Log.error("secure randomness unavailable", []); return }
+    let addr = bind_addr_bits(cfg)
+    let listener = http.listen_on(addr, cfg.bind_port)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer { std.sys.Signals.close(move signals) ?? () }
+    std.Log.info("vessel-api listening", [
+        .Str("addr", cfg.bind_addr.clone()),
+        .Uint("port", cfg.bind_port.to_u64()),
+        .Str("profile", "configured"),
+    ])
+    let _ = http.serve_on_signals(listener, signals, serve_options(cfg), |_ms: u64| -> http.TickAction {
+        http.TickAction.Continue
+    })?
+}
+
+pub fn main() needs { std.sys.Host, store.PgHost } fails { std.sys.IoError, store.StoreError, http.RouteConflict } {
+    provide { std.Log.Null, log.Stderr(log.Stderr.Config { format: .Json, min_level: .Info }) } {
+        let cfg = try { load_api_config()? } catch { _ => {
+            std.Log.error("invalid configuration", [])
+            return
+        } }
+        let shared = std.sys.Env.var("VESSEL_CURSOR_KEY") ?? ""
+        let replicas = std.num.parse_u64(std.sys.Env.var("VESSEL_API_REPLICAS") ?? "1") ?? 0u64
+        if replicas == 0 || ((replicas > 1 || !shared.is_empty()) && (shared.trim().len() < 32 || shared.len() > 256)) {
+            std.Log.error("invalid replica count or missing shared cursor key", [])
+            return
+        }
+        match cfg.db_backend {
+            DbBackend.Sqlite => {
+                let state_cfg: ApiConfig = cfg.clone()
+                let scfg = store.SqliteConfig { path: cfg.sqlite_path.clone(), read_only: false }
+                provide { store.FtsSeam, store.Store.Sqlite(move scfg), CryptoSeam, WorkspaceReader, CimdTransport, CimdFetcher.Https, ApiState.Runtime(move state_cfg, move shared), VesselApp } {
+                    let _ = store.Store.migrate(store.Store.migrations())?
+                    run_server(cfg)?
+                }
+            },
+            DbBackend.Pg => {
+                let state_cfg: ApiConfig = cfg.clone()
+                let pc = store.PgConfig {
+                    url: cfg.pg_url.clone(), schema: cfg.pg_schema.clone(),
+                    app_role: cfg.pg_app_role.clone(), migrate_url: cfg.pg_migrate_url.clone(),
+                }
+                provide { store.Store.Pg(move pc), CryptoSeam, WorkspaceReader, CimdTransport, CimdFetcher.Https, ApiState.Runtime(move state_cfg, move shared), VesselApp } {
+                    let _ = store.Store.migrate(store.Store.migrations())?
+                    run_server(cfg)?
+                }
+            },
+        }
+    }
 }

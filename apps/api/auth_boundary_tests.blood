@@ -1,0 +1,69 @@
+namespace vessel_api
+
+test "csrf rotation expiry and session expiry independently bound the token" {
+    provide { CryptoSeam } {
+        let raw = random_token("csrf_")?
+        let hash = sha256_hex(raw)?
+        let stored = csrf_stored_value(hash, 100)
+        assert csrf_matches(stored, raw, .Some(200), 99)
+        assert !csrf_matches(stored, raw, .Some(200), 100)
+        assert !csrf_matches(stored, raw, .Some(99), 99)
+        assert !csrf_matches(hash, raw, .Some(200), 99)
+        assert !csrf_matches(stored, "${raw}x", .Some(200), 99)
+    }
+}
+
+test "CIMD document binds identity, redirect URIs and public client authentication" {
+    let id = "https://client.example/client.json"
+    let doc = "{\"client_id\":\"$id\",\"client_name\":\"Native\",\"redirect_uris\":[\"http://[::1]:1234/cb\"],\"token_endpoint_auth_method\":\"none\"}"
+    assert parse_client_doc(doc, id, "cimd").is_some()
+    assert parse_client_doc(doc, "https://other.example/id", "cimd").is_none()
+    assert parse_client_doc(doc.replace("none", "client_secret_basic"), id, "cimd").is_none()
+    assert parse_client_doc(doc.replace("[::1]", "example.com"), id, "cimd").is_none()
+    for bad in ["https://127.0.0.1/doc", "https://[::1]/doc", "http://example.org/doc", "https://example.org/", "https://user@example.org/id"] {
+        assert !cimd_client_id_valid(bad)
+    }
+}
+
+test "tenant caps never expand a narrowed allowlist and disabled experiments stay off" {
+    let caps = default_policy(true)
+    caps.allowed_tools = ["query-docs", "resolve-library-id", "get-dependents"]
+    let c = default_tool_config()
+    c.allowlist = ["search"]
+    assert effective_tools(c, caps) == CORE_TOOLS
+    caps = default_policy(true)
+    caps.experimental_enabled = false
+    c.all_experimental = true
+    assert !effective_tools(c, caps).contains("grep-code")
+}
+
+test "explicit local owner sign-in, hosted workspace denial and public origin rules" {
+    assert (try validate_origin("http://example.org", .Hosted)).is_err()
+    assert (try validate_origin("https://example.org", .Local)).is_err()
+    assert (try resolver.check_workspace_path("/project", true, ["/project"])).is_err()
+}
+
+test "VS Code CIMD negotiates only supported grants and requires authorization code" {
+    let id = "https://vscode.dev/oauth/client-metadata.json"
+    let device = "urn:ietf:params:oauth:grant-type:device_code"
+    let doc = "{\"client_id\":\"$id\",\"client_name\":\"Visual Studio Code\",\"redirect_uris\":[\"http://127.0.0.1:33418/\",\"https://vscode.dev/redirect\"],\"token_endpoint_auth_method\":\"none\",\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\",\"refresh_token\",\"$device\"]}"
+    let .Some(client) = parse_client_doc(doc, id, "cimd") else {
+        assert false
+        return
+    }
+    assert client.grant_types.len() == 2 && client.grant_types.contains("authorization_code") && client.grant_types.contains("refresh_token")
+    assert parse_client_doc(doc.replace("\"authorization_code\",\"refresh_token\",", ""), id, "cimd").is_none()
+    assert parse_client_doc(doc.replace("refresh_token", device), id, "cimd").is_none()
+    assert parse_client_doc(doc.replace(device, "password"), id, "cimd").is_none()
+    assert parse_client_doc(doc.replace("\"$device\"", "42"), id, "cimd").is_none()
+    assert parse_client_doc(doc, id, "pre_registered").is_none()
+}
+
+test "individual source opt-in does not imply diff" {
+    let tools = effective_tools(ToolConfig { allowlist: ["read-code"], experimental: [], all_experimental: false }, default_policy(true))
+    assert tools.contains("read-code") && !tools.contains("diff-code") && tools.contains("query-docs")
+}
+
+test "database UTC timestamps round trip" {
+    assert iso_from_stored(.Some("2026-01-02 03:04:05")) == .Some("2026-01-02T03:04:05Z")
+}

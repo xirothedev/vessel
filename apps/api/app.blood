@@ -1,0 +1,223 @@
+namespace vessel_api
+
+fn request_path_str(req: http.Request) -> str {
+    std.bytes.to_str(req.path()) ?? "/"
+}
+
+fn allow_header(req: http.Request) -> str {
+    req.allow.clone()
+}
+
+fn method_text(m: http.Method) -> str {
+    match m {
+        http.Method.Get => "GET",
+        http.Method.Post => "POST",
+        http.Method.Put => "PUT",
+        http.Method.Delete => "DELETE",
+        http.Method.Patch => "PATCH",
+        http.Method.Head => "HEAD",
+        http.Method.Options => "OPTIONS",
+        _ => "OTHER",
+    }
+}
+
+fn rate_limit_applies(path: str) -> bool {
+    path.starts_with("/api/oauth/") || path.starts_with("/oauth/") || path.starts_with("/api/auth/") || path.starts_with("/api/credentials") ||
+    path.starts_with("/api/composition/") || path.starts_with("/api/search") || path.starts_with("/api/upgrade/") ||
+    path.starts_with("/api/admin/") || path == "/mcp"
+}
+
+fn sensitive_path(path: str) -> bool {
+    path.starts_with("/oauth/") || path.starts_with("/api/auth/") || path.starts_with("/api/credentials") ||
+    path.starts_with("/api/oauth/") || path == "/mcp"
+}
+
+fn finalize(req: http.Request, cfg: ApiConfig, rid: str, started_ms: u64, move resp: http.Response) -> http.Response needs { ApiState, std.sys.Clock } {
+    let path = request_path_str(req)
+    let out = resp
+    if sensitive_path(path) {
+        out = out.with_header("Cache-Control", "no-store")
+            .with_header("Pragma", "no-cache")
+    }
+    out = out.with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("X-Request-Id", rid)
+    let end_ms = std.sys.Clock.now() / 1_000_000u64
+    let elapsed = if end_ms >= started_ms { end_ms - started_ms } else { 0u64 }
+    ApiState.observe_http(method_text(req.method()), path, out.status, elapsed)
+    let _ = cfg
+    out
+}
+
+fn trusted_browser_request(req: http.Request, cfg: ApiConfig, id: u32) -> bool {
+    if req.header("authorization").is_some() && session_from_cookie(req).is_some() { return false }
+    if id == 31 || session_from_cookie(req).is_some() {
+        if is_local_loopback(cfg) {
+            let host = req.header("host") ?? return false
+            let scheme = if cookie_secure(cfg) { "https" } else { "http" }
+            if "$scheme://$host" != cfg.public_origin { return false }
+            for name in ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip"] {
+                if req.header(name).is_some() { return false }
+            }
+        }
+        if id != 20 && id != 21 {
+            if req.header("origin") is .Some(origin) { if origin != cfg.public_origin { return false } }
+            if req.header("sec-fetch-site") is .Some(site) { if site == "cross-site" { return false } }
+        }
+    }
+    true
+}
+
+fn dispatch_route(req: http.Request, cfg: ApiConfig, rid: str, id: u32) -> http.Response needs { ApiState, store.Store, CryptoSeam, WorkspaceReader, CimdFetcher, std.sys.Clock } {
+    match id {
+        1u32 | 2u32 => handle_healthz(cfg, req, rid),
+        3u32 | 4u32 => handle_readyz(cfg, req, rid),
+        5u32 => handle_metrics(cfg, req, rid),
+        10u32 | 11u32 => handle_protected_resource_metadata(cfg),
+        12u32 => handle_as_metadata(cfg),
+        20u32 => handle_oauth_authorize(cfg, req, false),
+        21u32 => handle_oauth_authorize(cfg, req, true),
+        22u32 => handle_oauth_token(cfg, req),
+        23u32 => handle_oauth_register(cfg, req, rid),
+        24u32 => handle_oauth_revoke(cfg, req),
+        30u32 => handle_session_get(cfg, req, rid),
+        31u32 => handle_session_create(cfg, req, rid),
+        32u32 => handle_session_delete(cfg, req, rid),
+        33u32 => handle_csrf_get(cfg, req, rid),
+        40u32 => handle_consent_inspect(cfg, req, rid),
+        41u32 => handle_consent_decision(cfg, req, "", rid),
+        42u32 => handle_consent_decision(cfg, req, "approve", rid),
+        43u32 => handle_consent_decision(cfg, req, "deny", rid),
+        50u32 => handle_credentials_list(cfg, req, rid),
+        51u32 => handle_credentials_create(cfg, req, rid),
+        52u32 => handle_credential_get(cfg, req, rid),
+        53u32 => handle_credential_delete(cfg, req, rid),
+        54u32 => handle_credential_config_get(cfg, req, rid),
+        55u32 => handle_credential_config_put(cfg, req, rid),
+        60u32 => handle_search(cfg, req, rid),
+        61u32 => handle_composition(cfg, req, rid),
+        62u32 => handle_upgrade_guide(cfg, req, rid),
+        63u32 => handle_plan_preview(cfg, req, rid),
+        64u32 => handle_jobs_list(cfg, req, rid),
+        65u32 => handle_jobs_create(cfg, req, rid),
+        66u32 => handle_job_get(cfg, req, rid),
+        67u32 => handle_usage(cfg, req, rid),
+        70u32 | 72u32 => handle_library(cfg, req, rid),
+        71u32 | 73u32 => handle_dependents(cfg, req, rid),
+        80u32 => handle_admin_sources_list(cfg, req, rid),
+        81u32 => handle_admin_sources_create(cfg, req, rid),
+        82u32 => handle_admin_source_get(cfg, req, rid),
+        83u32 => handle_admin_source_update(cfg, req, rid),
+        84u32 => handle_admin_source_test(cfg, req, rid),
+        85u32 => handle_admin_source_enable(cfg, req, rid, true),
+        86u32 => handle_admin_source_enable(cfg, req, rid, false),
+        90u32 => handle_admin_jobs_list(cfg, req, rid),
+        91u32 => handle_admin_queue_state(cfg, req, rid, "paused"),
+        92u32 => handle_admin_queue_state(cfg, req, rid, "running"),
+        93u32 => handle_admin_queue_state(cfg, req, rid, "draining"),
+        94u32 => handle_admin_jobs_cancel(cfg, req, rid),
+        95u32 => handle_admin_jobs_retry(cfg, req, rid),
+        96u32 => handle_admin_diagnostics(cfg, req, rid),
+        97u32 => handle_admin_audit(cfg, req, rid),
+        98u32 => handle_admin_settings_get(cfg, req, rid),
+        99u32 => handle_admin_settings_put(cfg, req, rid),
+        110u32 => handle_mcp(cfg, req, rid),
+        _ => err_code("not_found", "not found", rid),
+    }
+}
+
+pub layer VesselApp: http.App needs { ApiState, store.Store, CryptoSeam, WorkspaceReader, CimdFetcher, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/api/healthz", 1u32)?
+        b.add(http.Method.Get, "/healthz", 2u32)?
+        b.add(http.Method.Get, "/api/readyz", 3u32)?
+        b.add(http.Method.Get, "/readyz", 4u32)?
+        b.add(http.Method.Get, "/metrics", 5u32)?
+        b.add(http.Method.Get, "/.well-known/oauth-protected-resource", 10u32)?
+        b.add(http.Method.Get, "/.well-known/oauth-protected-resource/mcp", 11u32)?
+        b.add(http.Method.Get, "/.well-known/oauth-authorization-server", 12u32)?
+        b.add(http.Method.Get, "/oauth/authorize", 20u32)?
+        b.add(http.Method.Post, "/oauth/authorize", 21u32)?
+        b.add(http.Method.Post, "/oauth/token", 22u32)?
+        b.add(http.Method.Post, "/oauth/register", 23u32)?
+        b.add(http.Method.Post, "/oauth/revoke", 24u32)?
+        b.add(http.Method.Get, "/api/auth/session", 30u32)?
+        b.add(http.Method.Post, "/api/auth/session", 31u32)?
+        b.add(http.Method.Delete, "/api/auth/session", 32u32)?
+        b.add(http.Method.Get, "/api/auth/csrf", 33u32)?
+        b.add(http.Method.Get, "/api/oauth/consent", 40u32)?
+        b.add(http.Method.Post, "/api/oauth/consent", 41u32)?
+        b.add(http.Method.Post, "/api/oauth/consent/approve", 42u32)?
+        b.add(http.Method.Post, "/api/oauth/consent/deny", 43u32)?
+        b.add(http.Method.Get, "/api/credentials", 50u32)?
+        b.add(http.Method.Post, "/api/credentials", 51u32)?
+        b.add(http.Method.Get, "/api/credentials/{id}", 52u32)?
+        b.add(http.Method.Delete, "/api/credentials/{id}", 53u32)?
+        b.add(http.Method.Get, "/api/credentials/{id}/config", 54u32)?
+        b.add(http.Method.Put, "/api/credentials/{id}/config", 55u32)?
+        b.add(http.Method.Get, "/api/search", 60u32)?
+        b.add(http.Method.Post, "/api/composition/resolve", 61u32)?
+        b.add(http.Method.Get, "/api/upgrade/guide", 62u32)?
+        b.add(http.Method.Post, "/api/upgrade/plan-preview", 63u32)?
+        b.add(http.Method.Get, "/api/jobs", 64u32)?
+        b.add(http.Method.Post, "/api/jobs", 65u32)?
+        b.add(http.Method.Get, "/api/jobs/{id}", 66u32)?
+        b.add(http.Method.Get, "/api/usage", 67u32)?
+        b.add(http.Method.Get, "/api/libraries/{canonicalId}", 70u32)?
+        b.add(http.Method.Get, "/api/libraries/{canonicalId}/dependents", 71u32)?
+        b.add(http.Method.Get, "/api/catalog/{owner}/{name}", 72u32)?
+        b.add(http.Method.Get, "/api/catalog/{owner}/{name}/dependents", 73u32)?
+        b.add(http.Method.Get, "/api/admin/sources", 80u32)?
+        b.add(http.Method.Post, "/api/admin/sources", 81u32)?
+        b.add(http.Method.Get, "/api/admin/sources/{id}", 82u32)?
+        b.add(http.Method.Put, "/api/admin/sources/{id}", 83u32)?
+        b.add(http.Method.Post, "/api/admin/sources/{id}/test", 84u32)?
+        b.add(http.Method.Post, "/api/admin/sources/{id}/enable", 85u32)?
+        b.add(http.Method.Post, "/api/admin/sources/{id}/disable", 86u32)?
+        b.add(http.Method.Get, "/api/admin/jobs", 90u32)?
+        b.add(http.Method.Post, "/api/admin/jobs/pause", 91u32)?
+        b.add(http.Method.Post, "/api/admin/jobs/resume", 92u32)?
+        b.add(http.Method.Post, "/api/admin/jobs/drain", 93u32)?
+        b.add(http.Method.Post, "/api/admin/jobs/cancel", 94u32)?
+        b.add(http.Method.Post, "/api/admin/jobs/retry", 95u32)?
+        b.add(http.Method.Get, "/api/admin/diagnostics", 96u32)?
+        b.add(http.Method.Get, "/api/admin/audit", 97u32)?
+        b.add(http.Method.Get, "/api/admin/settings", 98u32)?
+        b.add(http.Method.Put, "/api/admin/settings", 99u32)?
+        b.add(http.Method.Post, "/mcp", 110u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let cfg = ApiState.config()
+        let rid = request_id(req)
+        let path = request_path_str(req)
+        let started = std.sys.Clock.now() / 1_000_000u64
+
+        if rate_limit_applies(path) {
+            let now_ns = std.sys.Clock.now()
+            if !ApiState.allow_request("route:${req.route_id()}".clone(), now_ns) {
+                let limited = err_code("rate_limited", "rate limit exceeded", rid)
+                    .with_header("Retry-After", "1")
+                return finalize(req, cfg, rid, started, limited)
+            }
+        }
+        if req.body_bytes().len() > cfg.request_max_body {
+            let too_big = err_code("payload_too_large", "request body exceeds configured cap", rid)
+            return finalize(req, cfg, rid, started, too_big)
+        }
+        let id = req.route_id()
+        let mstatus = req.match_status
+        let allow = allow_header(req)
+        let resp = if mstatus == 405u16 {
+            api_error(405u16, "invalid_request", "method not allowed", rid)
+                .with_header("Allow", allow)
+        } else if id == http.NO_ROUTE || mstatus == 404u16 {
+            err_code("not_found", "route not found", rid)
+        } else if !trusted_browser_request(req, cfg, id) {
+            err_code("forbidden", "same-origin request required", rid)
+        } else {
+            dispatch_route(req, cfg, rid, id)
+        }
+        finalize(req, cfg, rid, started, resp)
+    }
+}

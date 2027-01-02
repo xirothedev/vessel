@@ -1,0 +1,16 @@
+namespace indexed
+
+fn dated(version: str, released: str, snapshot: i64) -> store.IndexedVersion {
+    store.IndexedVersion { version: version.clone(), released: released.clone(), snapshot, id: snapshot, prerelease: store.semantic_prerelease(version) }
+}
+
+test "date releases use release-date fallback but semantic releases take precedence" {
+    let dates: Vec<store.IndexedVersion> = [dated("2026-12-30", "2026-12-30", 1), dated("2026-12-31", "2026-12-31", 2), dated("2.0.0-rc.1", "2027-01-01", 3)]
+    assert best(dates, "*") is .Some(row) && row.snapshot == 2
+    assert !store.semantic_prerelease("2026-12-31")
+    assert store.semantic_prerelease("2.0.0-rc.1")
+    let mixed = dates.clone()
+    mixed.push(dated("1.0.0", "2020-01-01", 4))
+    assert best(mixed, "*") is .Some(row) && row.snapshot == 4
+    assert best([dated("2.10.0", "2020-01-01", 5), dated("2.9.0", "2027-01-01", 6)], "*") is .Some(row) && row.snapshot == 5
+}

@@ -1,17 +1,17 @@
 namespace store
 
 /// Highest migration this binary knows. Opening a database recorded at a higher version fails.
-pub const LATEST_MIGRATION: u64 = 9
+pub const LATEST_MIGRATION: u64 = 11
 
 /// Stable names of the numbered migrations, index `n - 1` for migration `n`.
 pub fn migration_names() -> Vec<str> {
-    ["core_canonical", "snapshots_documents_chunks", "jobs_queue_embeddings", "release_composition_plan_credentials_audit", "code_index", "fts_search", "ingestion_job_payload", "queue_control_state", "job_retry_linkage"]
+    ["core_canonical", "snapshots_documents_chunks", "jobs_queue_embeddings", "release_composition_plan_credentials_audit", "code_index", "fts_search", "ingestion_job_payload", "queue_control_state", "job_retry_linkage", "auth_sessions_oauth", "tenant_settings"]
 }
 
 /// Every logical table, in creation order. `schema_migrations` comes first (migration 0).
 pub fn all_tables() -> Vec<Table> {
     let out: Vec<Table> = [schema_migrations_table()]
-    for group in [core_tables(), content_tables(), job_tables(), plan_tables(), code_tables(), control_tables()] {
+    for group in [core_tables(), content_tables(), job_tables(), plan_tables(), code_tables(), control_tables(), auth_tables(), settings_tables()] {
         for tb in group { out.push(tb.clone()) }
     }
     out
@@ -44,7 +44,9 @@ test "registry covers every logical table exactly once" {
         "embedding_pending", "release_entries", "change_events", "compatibility_constraints",
         "composition_recipes", "composition_recipe_steps", "upgrade_plans", "plan_files", "analysis_runs",
         "credentials", "audit_events", "code_indexes", "code_files", "code_symbols", "code_references",
-        "queue_control_state",
+        "queue_control_state", "sessions", "oauth_clients", "oauth_cimd_cache", "oauth_grants",
+        "oauth_consent_requests", "oauth_auth_codes", "oauth_token_families", "oauth_tokens",
+        "tenant_settings", "usage_ledger",
     ]
     assert names == expected
     let seen: Set<str> = Set.new()

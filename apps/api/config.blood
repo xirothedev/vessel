@@ -1,0 +1,264 @@
+namespace vessel_api
+
+/// Runtime deployment profile. Only explicit local loopback deployments may mint implicit owner sessions.
+@derive(Copy, Eq)
+pub enum DeploymentProfile {
+    Local
+    SelfHost
+    Hosted
+}
+
+@derive(Copy, Eq)
+pub enum DbBackend {
+    Sqlite
+    Pg
+}
+
+@derive(Eq)
+pub struct ApiConfig {
+    pub profile: DeploymentProfile
+    pub bind_addr: str
+    pub bind_port: u16
+    pub public_origin: str
+    pub issuer: str
+    pub resource: str
+    pub db_backend: DbBackend
+    pub sqlite_path: str
+    pub pg_url: str
+    pub pg_migrate_url: str
+    pub pg_app_role: str
+    pub pg_schema: str
+    pub allowed_roots: Vec<str>
+    pub session_ttl_seconds: u64
+    pub dcr_enabled: bool
+    pub pre_registered_clients_json: str
+    pub request_max_body: u64
+    pub local_tenant_id: str
+    pub queue_capacity: u64
+    pub app_version: str
+}
+
+pub enum ConfigError {
+    Invalid { key: str, detail: str }
+}
+
+pub fn check_install() -> str {
+    "vessel-api"
+}
+
+pub fn default_pairs() -> Vec<(str, str)> {
+    [
+        ("VESSEL_API_ADDR", "127.0.0.1"),
+        ("VESSEL_API_PORT", "8080"),
+        ("VESSEL_PUBLIC_ORIGIN", "http://127.0.0.1:8080"),
+        ("VESSEL_DEPLOYMENT_PROFILE", "self_host"),
+        ("VESSEL_DB_BACKEND", "sqlite"),
+        ("VESSEL_DB_PATH", "vessel.db"),
+        ("VESSEL_PG_URL", ""),
+        ("VESSEL_PG_MIGRATE_URL", ""),
+        ("VESSEL_PG_APP_ROLE", "vessel_app"),
+        ("VESSEL_PG_SCHEMA", "public"),
+        ("VESSEL_ALLOWED_ROOTS", ""),
+        ("VESSEL_SESSION_TTL_SECONDS", "43200"),
+        ("VESSEL_DCR_ENABLED", "true"),
+        ("VESSEL_PRE_REGISTERED_CLIENTS", "[]"),
+        ("VESSEL_REQUEST_MAX_BODY", "1048576"),
+        ("VESSEL_LOCAL_TENANT_ID", "local"),
+        ("VESSEL_QUEUE_CAPACITY", "1000"),
+        ("VESSEL_API_VERSION", "0.1.0"),
+    ]
+}
+
+fn env_keys() -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("VESSEL_API_ADDR")
+    out.push("VESSEL_API_PORT")
+    out.push("VESSEL_PUBLIC_ORIGIN")
+    out.push("VESSEL_DEPLOYMENT_PROFILE")
+    out.push("VESSEL_DB_BACKEND")
+    out.push("VESSEL_DB_PATH")
+    out.push("VESSEL_PG_URL")
+    out.push("VESSEL_PG_MIGRATE_URL")
+    out.push("VESSEL_PG_APP_ROLE")
+    out.push("VESSEL_PG_SCHEMA")
+    out.push("VESSEL_ALLOWED_ROOTS")
+    out.push("VESSEL_SESSION_TTL_SECONDS")
+    out.push("VESSEL_DCR_ENABLED")
+    out.push("VESSEL_PRE_REGISTERED_CLIENTS")
+    out.push("VESSEL_REQUEST_MAX_BODY")
+    out.push("VESSEL_LOCAL_TENANT_ID")
+    out.push("VESSEL_QUEUE_CAPACITY")
+    out.push("VESSEL_API_VERSION")
+    out
+}
+
+fn snapshot_get(s: config.Snapshot, key: str) -> str {
+    match s.get_str(key) {
+        .Some(v) => v.to_owned(),
+        .None => ""
+    }
+}
+
+fn parse_bool(v: str, key: str) -> bool fails { ConfigError } {
+    let low = v.trim().lower()
+    if low == "1" || low == "true" || low == "yes" || low == "on" { return true }
+    if low == "0" || low == "false" || low == "no" || low == "off" { return false }
+    fail ConfigError.Invalid { key: key.clone(), detail: "expected boolean" }
+}
+
+fn parse_u64(v: str, key: str) -> u64 fails { ConfigError } {
+    try { std.text.parse_u64(v.trim())? } catch { _ => fail ConfigError.Invalid { key: key.clone(), detail: "expected unsigned integer" } }
+}
+
+fn parse_profile(v: str) -> DeploymentProfile fails { ConfigError } {
+    let low = v.trim().lower()
+    if low == "local" { return DeploymentProfile.Local }
+    if low == "self_host" || low == "selfhost" || low == "self-host" { return DeploymentProfile.SelfHost }
+    if low == "hosted" { return DeploymentProfile.Hosted }
+    fail ConfigError.Invalid { key: "VESSEL_DEPLOYMENT_PROFILE", detail: "expected local, self_host, or hosted" }
+}
+
+fn parse_backend(v: str) -> DbBackend fails { ConfigError } {
+    let low = v.trim().lower()
+    if low == "sqlite" { return DbBackend.Sqlite }
+    if low == "pg" || low == "postgres" || low == "postgresql" { return DbBackend.Pg }
+    fail ConfigError.Invalid { key: "VESSEL_DB_BACKEND", detail: "expected sqlite or postgres" }
+}
+
+fn trim_trailing_slash(s: str) -> str {
+    let out = s.trim()
+    while out.len() > 0 && out.byte(out.len() - 1) == '/' { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+fn origin_host(origin: str) -> str {
+    let low = origin.lower()
+    let start = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { return "" }
+    let rest = origin[start..origin.len()].clone()
+    let slash = rest.find("/") ?? rest.len()
+    let hostport = rest[0..slash].clone()
+    if hostport.contains("@") { return "" }
+    if hostport.starts_with("[") {
+        let close = hostport.find("]") ?? 0
+        if close > 1 { return hostport[1..close].lower() }
+        return ""
+    }
+    let colon = hostport.find(":") ?? hostport.len()
+    hostport[0..colon].lower()
+}
+
+fn is_loopback_host(host: str) -> bool {
+    host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+fn is_loopback_bind(addr: str) -> bool {
+    let a = addr.trim().lower()
+    a == "127.0.0.1" || a == "::1" || a == "localhost"
+}
+
+fn validate_origin(origin: str, profile: DeploymentProfile) fails { ConfigError } {
+    let low = origin.lower()
+    let https = low.starts_with("https://")
+    let http = low.starts_with("http://")
+    if !https && !http {
+        fail ConfigError.Invalid { key: "VESSEL_PUBLIC_ORIGIN", detail: "origin must use https or explicit loopback http" }
+    }
+    if origin.contains("?") || origin.contains("#") || origin.contains("@") {
+        fail ConfigError.Invalid { key: "VESSEL_PUBLIC_ORIGIN", detail: "origin must be scheme://host[:port] with no path, query, fragment, or userinfo" }
+    }
+    let after = origin[if https { 8 } else { 7 }..origin.len()].clone()
+    if after.contains("/") {
+        fail ConfigError.Invalid { key: "VESSEL_PUBLIC_ORIGIN", detail: "origin must not contain a path" }
+    }
+    let host = origin_host(origin)
+    if host.len() == 0 { fail ConfigError.Invalid { key: "VESSEL_PUBLIC_ORIGIN", detail: "missing host" } }
+    if profile == DeploymentProfile.Hosted {
+        if !https { fail ConfigError.Invalid { key: "VESSEL_PUBLIC_ORIGIN", detail: "hosted profile requires https" } }
+        if is_loopback_host(host) { fail ConfigError.Invalid { key: "VESSEL_PUBLIC_ORIGIN", detail: "hosted profile cannot use a loopback origin" } }
+    }
+    if profile == DeploymentProfile.Local {
+        if !is_loopback_host(host) { fail ConfigError.Invalid { key: "VESSEL_PUBLIC_ORIGIN", detail: "local profile requires a loopback origin" } }
+    }
+    if http && !is_loopback_host(host) {
+        fail ConfigError.Invalid { key: "VESSEL_PUBLIC_ORIGIN", detail: "cleartext http is allowed only for loopback development" }
+    }
+}
+
+fn parse_roots(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let p = part.trim()
+        if p.len() > 0 { out.push(p.clone()) }
+    }
+    out
+}
+
+pub fn parse_config_snapshot(s: config.Snapshot) -> ApiConfig fails { ConfigError } {
+    let profile = parse_profile(snapshot_get(s, "VESSEL_DEPLOYMENT_PROFILE"))?
+    let bind_addr = snapshot_get(s, "VESSEL_API_ADDR").trim()
+    if bind_addr.len() == 0 { fail ConfigError.Invalid { key: "VESSEL_API_ADDR", detail: "bind address is required" } }
+    if profile == DeploymentProfile.Local && !is_loopback_bind(bind_addr) {
+        fail ConfigError.Invalid { key: "VESSEL_API_ADDR", detail: "local profile must bind loopback only" }
+    }
+    let port_u64 = parse_u64(snapshot_get(s, "VESSEL_API_PORT"), "VESSEL_API_PORT")?
+    if port_u64 == 0 || port_u64 > 65535 { fail ConfigError.Invalid { key: "VESSEL_API_PORT", detail: "port out of range" } }
+    let origin = trim_trailing_slash(snapshot_get(s, "VESSEL_PUBLIC_ORIGIN"))
+    validate_origin(origin, profile)?
+    let backend = parse_backend(snapshot_get(s, "VESSEL_DB_BACKEND"))?
+    let sqlite_path = snapshot_get(s, "VESSEL_DB_PATH").trim()
+    if backend == DbBackend.Sqlite && sqlite_path.len() == 0 {
+        fail ConfigError.Invalid { key: "VESSEL_DB_PATH", detail: "sqlite path required" }
+    }
+    let pg_url = snapshot_get(s, "VESSEL_PG_URL")
+    if backend == DbBackend.Pg && pg_url.trim().len() == 0 {
+        fail ConfigError.Invalid { key: "VESSEL_PG_URL", detail: "postgres URL required for postgres backend" }
+    }
+    let pg_migrate_url = snapshot_get(s, "VESSEL_PG_MIGRATE_URL")
+    let session_ttl = parse_u64(snapshot_get(s, "VESSEL_SESSION_TTL_SECONDS"), "VESSEL_SESSION_TTL_SECONDS")?
+    if session_ttl < 60 || session_ttl > 86400 { fail ConfigError.Invalid { key: "VESSEL_SESSION_TTL_SECONDS", detail: "session TTL must be between 60 and 86400 seconds" } }
+    let max_body = parse_u64(snapshot_get(s, "VESSEL_REQUEST_MAX_BODY"), "VESSEL_REQUEST_MAX_BODY")?
+    if max_body < 1024 || max_body > 10485760 { fail ConfigError.Invalid { key: "VESSEL_REQUEST_MAX_BODY", detail: "request body cap must be between 1024 and 10485760 bytes" } }
+    let local_tenant = snapshot_get(s, "VESSEL_LOCAL_TENANT_ID").trim()
+    if local_tenant.len() == 0 { fail ConfigError.Invalid { key: "VESSEL_LOCAL_TENANT_ID", detail: "local tenant id required" } }
+    let resource = "${origin}/mcp"
+    ApiConfig {
+        profile,
+        queue_capacity: parse_u64(snapshot_get(s, "VESSEL_QUEUE_CAPACITY"), "VESSEL_QUEUE_CAPACITY")?,
+        bind_addr: bind_addr.clone(),
+        bind_port: port_u64.to_u16(),
+        resource,
+        issuer: origin.clone(),
+        public_origin: origin,
+        db_backend: backend,
+        sqlite_path: sqlite_path.clone(),
+        pg_url,
+        pg_migrate_url,
+        pg_app_role: snapshot_get(s, "VESSEL_PG_APP_ROLE"),
+        pg_schema: snapshot_get(s, "VESSEL_PG_SCHEMA"),
+        allowed_roots: parse_roots(snapshot_get(s, "VESSEL_ALLOWED_ROOTS")),
+        session_ttl_seconds: session_ttl,
+        dcr_enabled: parse_bool(snapshot_get(s, "VESSEL_DCR_ENABLED"), "VESSEL_DCR_ENABLED")?,
+        pre_registered_clients_json: snapshot_get(s, "VESSEL_PRE_REGISTERED_CLIENTS"),
+        request_max_body: max_body,
+        local_tenant_id: local_tenant.clone(),
+        app_version: snapshot_get(s, "VESSEL_API_VERSION"),
+    }
+}
+
+/// Load runtime config from defaults, optional .env, and explicit VESSEL_* environment variables.
+pub fn load_api_config() -> ApiConfig needs { std.sys.Env, std.sys.Fs } fails { ConfigError } {
+    let snap: config.Snapshot = try {
+        config.Loader.new()
+            .with_defaults(default_pairs())
+            .with_dotenv_file(".env", true)
+            .with_env_keys(env_keys())
+            .finish()?
+    } catch {
+        _ => fail ConfigError.Invalid { key: "config", detail: "configuration load failed" }
+    }
+    parse_config_snapshot(snap)?
+}
+
+pub fn is_local_loopback(cfg: ApiConfig) -> bool {
+    cfg.profile == DeploymentProfile.Local && is_loopback_bind(cfg.bind_addr) && is_loopback_host(origin_host(cfg.public_origin))
+}

@@ -1,0 +1,82 @@
+namespace store
+
+pub fn pg_version_cols() -> str {
+    "id, library_id, raw_version, normalized_version, is_prerelease, release_date, resolved_commit, created_at"
+}
+
+pub fn pg_version_at(rs: PgRows, k: u64) -> VersionRow {
+    VersionRow {
+        id: pcell_i64(rs, k, 0), library_id: pcell_i64(rs, k, 1), raw_version: pcell_str(rs, k, 2),
+        normalized_version: pcell_str(rs, k, 3), is_prerelease: pcell_i64(rs, k, 4) != 0,
+        release_date: pcell_opt_str(rs, k, 5), resolved_commit: pcell_opt_str(rs, k, 6), created_at: pcell_str(rs, k, 7),
+    }
+}
+
+pub fn pg_list_library_versions(cfg: PgConfig, scope: core.TenantScope, library_id: i64) -> Vec<VersionRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = [pi(library_id)]
+    for k in keys.clone() { p.push(pt(k)) }
+    let rs = pg_query(mut c, "SELECT ${pg_version_cols()} FROM library_versions WHERE library_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY id DESC", p)?
+    [pg_version_at(rs, k) for k in 0..rs.len()]
+}
+
+pub fn pg_find_library_version(cfg: PgConfig, scope: core.TenantScope, library_id: i64, normalized_version: str) -> Option<VersionRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = [pi(library_id), pt(normalized_version)]
+    for k in keys.clone() { p.push(pt(k)) }
+    let rs = pg_query(mut c, "SELECT ${pg_version_cols()} FROM library_versions WHERE library_id = ?1 AND normalized_version = ?2 AND scope_key IN (${placeholders(3, keys.len())}) ORDER BY scope_key = 'public', id LIMIT 1", p)?
+    if rs.len() == 0 { .None } else { .Some(pg_version_at(rs, 0)) }
+}
+
+pub fn pg_find_snapshot(cfg: PgConfig, scope: core.TenantScope, id: i64) -> Option<SnapshotRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = [pi(id)]
+    for k in keys.clone() { p.push(pt(k)) }
+    let rs = pg_query(mut c, "SELECT id, library_id, version_id, completeness, reason, document_count, chunk_count, committed_at FROM snapshots WHERE id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY scope_key = 'public', id LIMIT 1", p)?
+    if rs.len() == 0 { .None } else {
+        .Some(SnapshotRow { id: pcell_i64(rs, 0, 0), library_id: pcell_i64(rs, 0, 1), version_id: pcell_i64(rs, 0, 2), completeness: pcell_str(rs, 0, 3), reason: pcell_opt_str(rs, 0, 4), document_count: pcell_i64(rs, 0, 5), chunk_count: pcell_i64(rs, 0, 6), committed_at: pcell_str(rs, 0, 7) })
+    }
+}
+
+pub fn pg_snapshot_documents(cfg: PgConfig, scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64) -> Vec<DocumentRow> needs { PgHost } fails { StoreError } {
+    pg_ranked_documents(cfg, scope, snapshot_id, offset, limit, "")?
+}
+
+pub fn pg_ranked_documents(cfg: PgConfig, scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64, language: str) -> Vec<DocumentRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = [pi(snapshot_id)]
+    for k in keys.clone() { p.push(pt(k)) }
+    for k in keys.clone() { p.push(pt(k)) }
+    p.push(pt(language))
+    let sql = "SELECT d.id, d.url_or_path, d.title, d.language, d.page_kind, substr(d.content, 1, 1201) FROM snapshot_documents sd JOIN documents d ON d.id = sd.document_id WHERE sd.snapshot_id = ?1 AND sd.scope_key IN (${placeholders(2, keys.len())}) AND d.scope_key IN (${placeholders(2 + keys.len(), keys.len())}) ORDER BY CASE WHEN d.language = ?${p.len()} THEN 0 ELSE 1 END, sd.ordinal, d.id LIMIT ${std.num.min(limit, 201u64)} OFFSET $offset"
+    let rs = pg_query(mut c, sql, p)?
+    [DocumentRow { id: pcell_i64(rs, k, 0), url_or_path: pcell_str(rs, k, 1), title: pcell_opt_str(rs, k, 2), language: pcell_opt_str(rs, k, 3), page_kind: pcell_opt_str(rs, k, 4), content: pcell_str(rs, k, 5) } for k in 0..rs.len()]
+}
+
+pub fn pg_change_event_at(rs: PgRows, k: u64) -> ChangeEventRow {
+    ChangeEventRow {
+        id: pcell_i64(rs, k, 0), library_id: pcell_i64(rs, k, 1), from_version: pcell_opt_str(rs, k, 2),
+        to_version: pcell_opt_str(rs, k, 3), change_kind: pcell_str(rs, k, 4), breaking: pcell_i64(rs, k, 5) != 0,
+        summary: pcell_opt_str(rs, k, 6), evidence: pcell_opt_str(rs, k, 7), citation: pcell_opt_str(rs, k, 8),
+        created_at: pcell_str(rs, k, 9),
+    }
+}
+
+pub fn pg_list_change_events(cfg: PgConfig, scope: core.TenantScope, library_id: i64) -> Vec<ChangeEventRow> needs { PgHost } fails { StoreError } {
+    let c = pg_open_read(cfg, scope)?
+    defer pg_close(move c)
+    let keys = readable_keys(scope)
+    let p: Vec<pg.Param> = [pi(library_id)]
+    for k in keys.clone() { p.push(pt(k)) }
+    let sql = "SELECT id, library_id, from_version, to_version, change_kind, breaking, substr(summary, 1, ${EVIDENCE_LIMIT + 1}), substr(evidence, 1, ${EVIDENCE_LIMIT + 1}), citation, created_at FROM change_events WHERE library_id = ?1 AND scope_key IN (${placeholders(2, keys.len())}) ORDER BY id LIMIT 501"
+    let rs = pg_query(mut c, sql, p)?
+    [pg_change_event_at(rs, k) for k in 0..rs.len()]
+}

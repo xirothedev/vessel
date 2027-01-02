@@ -1,0 +1,149 @@
+namespace vessel_api
+
+pub fn handle_healthz(cfg: ApiConfig, _req: http.Request, rid: str) -> http.Response {
+    let body = "{\"ok\":true,\"service\":\"vessel-api\",\"requestId\":${jq(rid)},\"version\":${jq(cfg.app_version)}}"
+    json_ok(200u16, body)
+}
+
+pub fn handle_readyz(_cfg: ApiConfig, _req: http.Request, rid: str) -> http.Response needs { store.Store } {
+    let db_ok = store.Store.health()
+    let applied = store.Store.applied() ?? []
+    let schema_version = if applied.is_empty() { 0u64 } else { applied[applied.len() - 1].version }
+    let migrations_ok = match try store.plan_migrations(applied, store.Store.migrations()) { .Ok(pending) => pending.is_empty(), .Err(_) => false }
+    let writable = store.Store.writable() ?? false
+    let queue_ok = store.Store.get_queue_control(core.TenantScope.LocalOwner) ?? ""
+    let ready = db_ok && migrations_ok && writable && !queue_ok.is_empty()
+    let body = "{\"ok\":${jbool(ready)},\"db\":${jbool(db_ok)},\"migrations\":${jbool(migrations_ok)},\"requestId\":${jq(rid)},\"schemaVersion\":$schema_version,\"queue\":${jbool(queue_ok.len() > 0u64)},\"writable\":${jbool(writable)},\"sidecars\":{}}"
+    let status = if ready { 200u16 } else { 503u16 }
+    json_ok(status, body)
+}
+
+pub fn handle_metrics(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
+    let p_opt = resolve_rest_auth(req, cfg)
+    let p = match p_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(p, "admin") { return err_code("insufficient_scope", "admin scope required", rid) }
+    http.Response.text(200u16, ApiState.metrics_text())
+        .with_content_type(metrics.CONTENT_TYPE_PROMETHEUS)
+        .with_header("Referrer-Policy", "no-referrer")
+}
+
+pub fn handle_usage(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let p_opt = resolve_rest_auth(req, cfg)
+    let p = match p_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(p, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
+    let rows = store.Store.usage(p.scope) ?? return err_code("internal", "usage unavailable", rid)
+    let total = 0u64
+    let tools: Vec<str> = []
+    for row in rows {
+        total += row.credits
+        tools.push("{\"name\":${jq(row.name)},\"calls\":${row.calls},\"creditsUsed\":${row.credits}}")
+    }
+    let body = "{\"schemaVersion\":\"1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"usage\":{\"creditsUsed\":$total,\"creditsRemaining\":null,\"tools\":[${std.text.join(tools, ",")}],\"periodStart\":null,\"periodEnd\":null}}"
+    json_ok(200u16, body)
+}
+
+fn citation_doc_json(row: store.DocumentRow, canonical: str, version: str, snapshot_id: i64) -> str {
+    "{\"id\":\"doc:${row.id}\",\"libraryId\":${jq(canonical)},\"version\":${jq(version)},\"snapshotId\":\"${snapshot_id}\",\"path\":${jq(row.url_or_path)}}"
+}
+
+fn snippet_json(row: store.DocumentRow, citation: str) -> str {
+    let title = row.title.clone().unwrap_or(row.url_or_path.clone())
+    let body = if row.content.len() > 1200u64 { row.content[0..row.content.floor_char_boundary(1200u64)].clone() } else { row.content.clone() }
+    "{\"title\":${jq(title)},\"body\":${jq(body)},\"citation\":${jq(citation)},\"path\":${jq(row.url_or_path)}}"
+}
+
+/// Blood rejects encoded slash bytes before dispatch. Accept canonical IDs split
+/// over path segments, or as a single URL-safe base64 segment prefixed with ~.
+fn library_param(req: http.Request) -> Option<str> needs { CryptoSeam } {
+    let first = decode_path_param(req, 0) ?? return .None
+    if first.starts_with("~") {
+        let raw = b64url_decode(first[1..first.len()]) ?? return .None
+        return .Some(std.text.from_utf8(raw) ?? return .None)
+    }
+    let second = decode_path_param(req, 1) ?? return .Some(first)
+
+    .Some("/$first/$second")
+}
+
+pub fn handle_library(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
+    let auth_opt = resolve_rest_auth(req, cfg)
+    let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
+    let canonical = library_param(req) ?? return err_code("invalid_id", "canonical library id required", rid)
+    let pairs = query_pairs(req)
+    let requested = query_get(pairs, "version")
+    let result = try { indexed.catalog(auth.scope, canonical, requested)? } catch { err => return catalog_error(err, rid) }
+    let sel = match result { .Found(s) => s, .Ambiguous(ids) => return ambiguous_answer(rid, ids) }
+    if sel.missing { return version_error(sel, rid) }
+    let lib = sel.library.clone()
+    requested = sel.requested.clone()
+    let language = query_get(pairs, "language") ?? ""
+    if (query_get(pairs, "include") ?? "docs") != "docs" { return err_code("invalid_request", "catalog include must be docs", rid) }
+    let limit = parse_u64_text(query_get(pairs, "limit") ?? "20") ?? 0u64
+    if limit < 1 || limit > 200 { return err_code("invalid_request", "limit must be 1..200", rid) }
+    let version_opt = sel.served.clone()
+    let snap_id = sel.snapshot
+    let version_name = version_opt.clone() ?? ""
+    let version_match = if snap_id.is_none() { "none" } else if requested.is_some() { "exact" } else { "latest" }
+    let cursor = query_get(pairs, "cursor")
+    let key = ApiState.cursor_key()
+    if key.is_empty() { return err_code("internal", "paging unavailable", rid) }
+    let page = search.Cursor { scope: auth.scope.key(), offset: 0, query_fp: "docs:${lib.id}:${snap_id ?? 0i64}:$version_match:$language" }
+    if cursor is .Some(token) { page.offset = (search.decode_cursor(token, key, page) ?? return err_code("invalid_cursor", "invalid document cursor", rid)).offset }
+    let next: Option<str> = .None
+    let shortened = false
+    let snippets_json = "["
+    let citations_json = "["
+    let first_docs = true
+    let first_cites = true
+    if snap_id is .Some(sid) {
+        let docs = store.Store.ranked_documents(auth.scope, sid, page.offset, limit + 1, language) ?? return err_code("internal", "documents unavailable", rid)
+        for i in 0..docs.len() {
+            if i == limit {
+                page.offset += limit
+                next = .Some(search.encode_cursor(page, key))
+                break
+            }
+            let d = docs[i].clone()
+            if d.content.len() > 1200 { shortened = true }
+            let cid = "doc:${d.id}"
+            if !first_cites { citations_json.push(",") } else { first_cites = false }
+            citations_json.push(citation_doc_json(d, lib.canonical_id, version_name, sid))
+            if !first_docs { snippets_json.push(",") } else { first_docs = false }
+            snippets_json.push(snippet_json(d, cid))
+        }
+    }
+    snippets_json.push("]")
+    citations_json.push("]")
+    let paging = "{\"cursor\":${jq_opt(cursor)},\"nextCursor\":${jq_opt(next)},\"limit\":$limit,\"truncated\":${jbool(shortened || next.is_some())}}"
+    let docs_section = "{\"libraryId\":${jq(lib.canonical_id)},\"requestedVersion\":${jq_opt(requested)},\"servedVersion\":${jq_opt(version_opt)},\"versionMatch\":${jq(version_match)},\"snippets\":$snippets_json}"
+    let version_field = jq_opt(version_opt)
+    let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",${catalog_metadata(sel, shortened)},\"requestId\":${jq(rid)},\"libraryId\":${jq(lib.canonical_id)},\"version\":$version_field,\"paging\":$paging,\"docs\":$docs_section,\"citations\":$citations_json}"
+    json_ok(200u16, body)
+}
+
+pub fn handle_dependents(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth_opt = resolve_rest_auth(req, cfg)
+    let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
+    let canonical = library_param(req) ?? return err_code("invalid_id", "canonical library id required", rid)
+    let pairs = query_pairs(req)
+    let input = DependentsInput {
+        library: canonical, version: query_get(pairs, "version"), kinds: [],
+        cursor: query_get(pairs, "cursor"), limit: parse_u64_text(query_get(pairs, "limit") ?? "50") ?? 0u64,
+    }
+    let outcome = try { read_dependents(auth.scope, input, rid)? } catch {
+        DependentsError.Catalog(err) => return catalog_error(err, rid),
+        DependentsError.VersionNotFound(sel) => return version_error(sel, rid),
+        DependentsError.InvalidLimit => return err_code("invalid_request", "limit must be 1..200", rid),
+        DependentsError.InvalidCursor => return err_code("invalid_cursor", "invalid dependents cursor", rid),
+        DependentsError.Unavailable { code } => {
+            let message = if code == "conflict" { "dependents unavailable" } else { "dependents unavailable ($code)" }
+            return err_code("internal", message, rid)
+        }
+    }
+    match outcome {
+        .Answer(body) => json_ok(200u16, body),
+        .Ambiguous(ids) => ambiguous_answer(rid, ids),
+    }
+}

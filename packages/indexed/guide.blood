@@ -1,0 +1,148 @@
+namespace indexed
+
+struct Event {
+    id: str
+    version: str
+    origin: Option<str>
+    kind: str
+    breaking: str
+    summary: str
+    evidence: str
+    citation: str
+}
+
+struct Evidence {
+    library: store.LibraryRow
+    start: Option<str>
+    target: str
+    events: Vec<Event>
+    refs: Vec<str>
+    warnings: Vec<str>
+    findings: Vec<str>
+    citations: Vec<str>
+}
+
+fn ordered(left: Event, right: Event) -> Ordering {
+    let cmp = resolver.cmp_versions(left.version, right.version)
+    if cmp < 0 || (cmp == 0 && left.id < right.id) { return .Less }
+    if cmp > 0 || left.id != right.id { return .Greater }
+    .Equal
+}
+
+fn in_range(v: str, start: Option<str>, end: str) -> bool {
+    if !resolver.is_version(v) || resolver.cmp_versions(v, end) > 0 { return false }
+    if start is .Some(from) { return resolver.cmp_versions(v, from) > 0 }
+    true
+}
+
+fn exact(scope: core.TenantScope, lib: i64, version: str) -> store.IndexedVersion needs { store.Store } fails { core.CoreError } {
+    let found = store.Store.find_library_version(scope, lib, core.normalize_version(version)) ?? fail core.CoreError.StoreUnavailable
+    let ver = found ?? fail core.CoreError.VersionMissing
+    let active = store.Store.active_snapshot(scope, lib, ver.id) ?? fail core.CoreError.StoreUnavailable
+    let snapshot = active ?? fail core.CoreError.NotIndexed
+    store.IndexedVersion { version: ver.normalized_version.clone(), id: ver.id, prerelease: ver.is_prerelease, released: ver.release_date.clone() ?? "", snapshot }
+}
+
+fn collect(scope: core.TenantScope, library: str, from_version: Option<str>, to_version: Option<str>) -> Evidence needs { store.Store } fails { core.CoreError } {
+    let cid = core.parse_canonical_id(library)?
+    let found = store.Store.find_library(scope, cid.format()) ?? fail core.CoreError.StoreUnavailable
+    let lib = found ?? fail core.CoreError.NotFound { what: "library; index the source first" }
+    let target = match to_version {
+        .Some(v) => exact(scope, lib.id, v)?,
+        .None => {
+            let versions = store.Store.indexed_versions(scope, lib.id) ?? fail core.CoreError.StoreUnavailable
+            if versions.len() > 500 { fail core.CoreError.PayloadTooLarge { detail: "too many versions" } }
+            best(versions, "*") ?? fail core.CoreError.NotIndexed
+        },
+    }
+    let refs: Vec<str> = ["snapshot:${target.snapshot}"]
+    let warnings: Vec<str> = []
+    if snapshot_info(scope, target.snapshot)?.completeness != "complete" { warnings.push("Partial target snapshot; changes may be incomplete.") }
+    let start: Option<str> = .None
+    if !resolver.is_version(target.version) { fail core.CoreError.InvalidRange }
+    if from_version is .Some(v) {
+        let from = exact(scope, lib.id, v)?
+        if !resolver.is_version(from.version) || resolver.cmp_versions(from.version, target.version) >= 0 { fail core.CoreError.InvalidRange }
+        start = .Some(from.version.clone())
+        if snapshot_info(scope, from.snapshot)?.completeness != "complete" { warnings.push("Partial starting snapshot; changes may be incomplete.") }
+        refs.push("snapshot:${from.snapshot}")
+    } else { warnings.push("No starting version supplied; changes are not scoped to an installed version.") }
+    let changes = store.Store.list_change_events(scope, lib.id) ?? fail core.CoreError.StoreUnavailable
+    let releases = store.Store.releases(scope, lib.id) ?? fail core.CoreError.StoreUnavailable
+    if changes.len() > 500 || releases.len() > 500 { fail core.CoreError.PayloadTooLarge { detail: "release catalog exceeds read budget" } }
+    let events: Vec<Event> = []
+    let incomplete = false
+    for row in changes {
+        let v = row.to_version.clone() ?? ""
+        if !resolver.is_version(v) { incomplete = true; continue }
+        if !in_range(v, start, target.version) { continue }
+        let citation = row.citation.clone() ?? ""
+        let evidence = row.evidence.clone() ?? ""
+        if citation.is_empty() || evidence.is_empty() { incomplete = true; continue }
+        let clipped = evidence.len() > store.EVIDENCE_LIMIT || (row.summary.clone() ?? "").len() > store.EVIDENCE_LIMIT
+        if clipped { warnings.push("Change evidence truncated; consult $citation.") }
+        let breaking = if clipped { "unknown" } else if row.breaking { "yes" } else { codemod.tri_state_str(codemod.detect_breaking(evidence)) }
+        events.push(Event { id: "change:${row.id}", version: v, origin: row.from_version.clone(), kind: row.change_kind.clone(), breaking, summary: bounded_evidence(row.summary.clone() ?? ""), evidence: bounded_evidence(evidence), citation })
+    }
+    for row in releases {
+        if !in_range(row.version, start, target.version) { continue }
+        if row.source.is_empty() || row.body.is_empty() { incomplete = true; continue }
+        let clipped = row.body.len() > store.EVIDENCE_LIMIT || row.title.len() > store.EVIDENCE_LIMIT
+        if clipped { warnings.push("Release note truncated; consult ${row.source}.") }
+        events.push(Event { id: "release:${row.id}", version: row.version.clone(), origin: .None, kind: codemod.extract_change_kind(row.title), breaking: if clipped { "unknown" } else { codemod.tri_state_str(codemod.detect_breaking(row.body)) }, summary: bounded_evidence(row.title), evidence: bounded_evidence(row.body), citation: row.source.clone() })
+    }
+    events.sort_by(ordered)
+    if incomplete { warnings.push("Omitted changes without a version, evidence or citation.") }
+    if events.is_empty() { warnings.push("No cited changes in range; breaking status is unknown.") }
+    let findings: Vec<str> = []
+    let cites = refs.clone()
+    for r in requirements(scope, lib.id, target)? {
+        if r.citation.is_empty() || r.source.is_empty() { continue }
+        if r.range != "*" && resolver.eval_range(r.range, target.version) == .Unknown { warnings.push("Unknown applicability: ${r.range}."); continue }
+        findings.push("${r.kind}: ${r.package} ${r.spec}")
+        cites.push(r.citation.clone())
+    }
+    for recipe in recipes(scope, [indexed_package(lib, target)])? {
+        refs.push("recipe:${recipe.recipe_key}:${recipe.recipe_version}")
+        findings.push(recipe.title.clone())
+        for cite in recipe.citations { cites.push(cite.clone()) }
+    }
+    Evidence { library: lib, start, target: target.version.clone(), events, refs, warnings, findings, citations: cites }
+}
+
+pub fn guide(scope: core.TenantScope, library: str, from_version: str, to_version: Option<str>, rid: str) -> str needs { store.Store } fails { core.CoreError } {
+    guide_page(scope, library, from_version, to_version, 1, rid)?
+}
+
+pub fn guide_page(scope: core.TenantScope, library: str, from_version: str, to_version: Option<str>, page: u64, rid: str) -> str needs { store.Store } fails { core.CoreError } {
+    if page == 0 || page > 100 { fail core.CoreError.InvalidCursor { detail: "guide page must be 1..100" } }
+    let data = collect(scope, library, .Some(from_version.clone()), to_version)?
+    let offset = (page - 1) * 10
+    if page > 1 && offset >= data.events.len() { fail core.CoreError.InvalidCursor { detail: "guide page out of range" } }
+    let end = std.num.min(offset + 10, data.events.len())
+    let items: Vec<str> = []
+    for i in offset..end {
+        let e = data.events[i].clone()
+        items.push("{\"libraryId\":${jq(library)},\"fromVersion\":${jq_opt(e.origin)},\"toVersion\":${jq(e.version)},\"changeKind\":${jq(e.kind)},\"breaking\":${jq(e.breaking)},\"summary\":${jq(e.summary)},\"evidence\":${jq(e.evidence)},\"citation\":${jq(e.citation)}}")
+        if !data.citations.contains(e.citation) { data.citations.push(e.citation.clone()) }
+    }
+    if end < data.events.len() { data.warnings.push("More changes are available; request the next guide page.") }
+    let next = if end < data.events.len() { jq("${page + 1}") } else { "null" }
+    let truncated = data.warnings.any { w => w.contains("truncated") }
+    let paging = "{\"cursor\":\"$page\",\"nextCursor\":$next,\"limit\":10,\"truncated\":${jbool(truncated || end < data.events.len())}}"
+    let section = "{\"libraryId\":${jq(library)},\"fromVersion\":${jq_opt(data.start)},\"toVersion\":${jq(data.target)},\"changeEvents\":[${std.text.join(items, ",")}],\"citations\":${jstr_array(data.citations)},\"warnings\":${jstr_array(data.warnings)},\"requirementsAndRecipes\":${jstr_array(data.findings)}}"
+    "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"requestId\":${jq(rid)},\"libraryId\":${jq(library)},\"version\":${jq(data.target)},\"upgrades\":{\"preview\":null,\"guide\":$section},\"citations\":${citation_objects(data.citations)},\"warnings\":${warning_objects(data.warnings)},\"nextSteps\":[],\"paging\":$paging}"
+}
+
+pub fn preview(scope: core.TenantScope, library: str, from_version: Option<str>, to_version: Option<str>, rid: str) -> str needs { store.Store } fails { core.CoreError } {
+    let data = collect(scope, library, from_version, to_version)?
+    let unknowns = data.warnings.clone()
+    for e in data.events {
+        data.refs.push(e.id.clone())
+        data.findings.push("${e.version}: ${e.summary}")
+        if e.breaking == "unknown" { unknowns.push("${e.id}: breaking status unknown") }
+        if !data.citations.contains(e.citation) { data.citations.push(e.citation.clone()) }
+    }
+    let result = codemod.plan_upgrade_preview(data.library.ecosystem, library, data.start, .Some(data.target.clone()), data.refs, "${data.events.len()} cited change entries through ${data.target}.", data.findings, data.warnings, unknowns, data.citations)
+    preview_json(result, rid)
+}

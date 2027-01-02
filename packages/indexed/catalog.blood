@@ -1,0 +1,78 @@
+namespace indexed
+
+/// Library identity and the active documentation selected for one request.
+pub struct Selection {
+    pub library: store.LibraryRow
+    pub aliases: Vec<str>
+    pub requested: Option<str>
+    pub suffix: Option<str>
+    pub available: Vec<str>
+    pub served: Option<str>
+    pub snapshot: Option<i64>
+    pub partial: bool
+    pub reason: Option<str>
+    pub missing: bool
+}
+
+pub enum Catalog {
+    Found(Selection)
+    Ambiguous(Vec<str>)
+}
+
+fn select_library(scope: core.TenantScope, name: str) -> Vec<str> needs { store.Store } fails { core.CoreError } {
+    if (try core.parse_canonical_id(name)) is .Ok(id) {
+        let row = store.Store.find_library(scope, id.format()) ?? fail core.CoreError.StoreUnavailable
+        if row is .Some(lib) { return [lib.canonical_id.clone()] }
+    }
+    let candidates = store.Store.library_names(scope, resolver.normalize_alias(name), "") ?? fail core.CoreError.StoreUnavailable
+    if candidates.len() > 100 { fail core.CoreError.PayloadTooLarge { detail: "too many candidates; use a canonical ID" } }
+    candidates
+}
+
+/// Prefer a known ID to a suffix. An explicit version always wins.
+pub fn catalog(scope: core.TenantScope, name: str, version: Option<str>) -> Catalog needs { store.Store } fails { core.CoreError } {
+    if name.is_empty() || name.len() > 512 { fail core.CoreError.InvalidId { input: "library" } }
+    let ids = select_library(scope, name)?
+    let suffix: Option<str> = .None
+    if ids.is_empty() {
+        let at = name.rfind("@") ?? 0
+        let slash = name.rfind("/") ?? 0
+        let pos = std.num.max(at, slash)
+        if pos > 0 && pos + 1 < name.len() && (pos == at || name.split("/").len() > 3) {
+            ids = select_library(scope, name[0..pos])?
+            suffix = .Some(name[pos + 1..name.len()].clone())
+        }
+    }
+    if ids.len() > 1 { return .Ambiguous(ids) }
+    if ids.is_empty() {
+        if (try core.parse_canonical_id(name)).is_err() { fail core.CoreError.InvalidId { input: "library" } }
+        fail core.CoreError.NotFound { what: "library" }
+    }
+    let found = store.Store.find_library(scope, ids[0]) ?? fail core.CoreError.StoreUnavailable
+    let library = found ?? fail core.CoreError.NotFound { what: "library" }
+    let aliases = store.Store.library_names(scope, "", library.canonical_id) ?? fail core.CoreError.StoreUnavailable
+    let versions = store.Store.indexed_versions(scope, library.id) ?? fail core.CoreError.StoreUnavailable
+    if versions.len() > 500 || aliases.len() > 100 { fail core.CoreError.PayloadTooLarge { detail: "catalog exceeds read budget" } }
+    let requested = if version.is_some() { version.clone() } else { suffix.clone() }
+    let selection = Selection {
+        library: library.clone(), aliases, requested: requested.clone(), suffix, available: [v.version.clone() for v in versions],
+        served: .None, snapshot: .None, partial: false, reason: .None, missing: false,
+    }
+    if requested is .Some(raw) {
+        let norm = core.normalize_version(raw)
+        if norm.is_empty() || norm.len() > 256 { fail core.CoreError.InvalidRange }
+        let row = store.Store.find_library_version(scope, library.id, norm) ?? fail core.CoreError.StoreUnavailable
+        let .Some(ver) = row else { selection.missing = true; return .Found(selection) }
+        selection.snapshot = store.Store.active_snapshot(scope, library.id, ver.id) ?? fail core.CoreError.StoreUnavailable
+        if selection.snapshot.is_some() { selection.served = .Some(ver.normalized_version.clone()) }
+    } else if best(versions, "*") is .Some(ver) {
+        selection.snapshot = .Some(ver.snapshot)
+        selection.served = .Some(ver.version.clone())
+    }
+    if selection.snapshot is .Some(id) {
+        let snap = snapshot_info(scope, id)?
+        selection.partial = snap.completeness != "complete"
+        selection.reason = snap.reason.clone()
+    }
+    .Found(selection)
+}

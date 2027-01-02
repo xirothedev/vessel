@@ -24,8 +24,13 @@ plan and credit entitlements rather than self-host license keys.
   Provisioning issues tenant-scoped credentials, API tokens, and MCP connection
   credentials; hosted sign-in is at `/sign-in` and account/trial state is at
   `/account` per [ADR-0009](0009-web-surfaces-design-system-tools-seo.md).
-- Self-service signup, customer SSO/OAuth, custom domains, and team invites are
-  not in v1.
+  Remote MCP clients authenticate with OAuth 2.1 access tokens from Vessel's
+  built-in MCP authorization server or with API-key bearer MCP credentials, as
+  fixed in [ADR-0003](0003-mcp-contract.md).
+- Self-service signup, customer SSO/OAuth tenant identity, custom domains, and
+  team invites are not in v1. Vessel's built-in MCP OAuth authorization server
+  is in v1 for authorizing remote MCP clients to existing provisioned tenant
+  sessions; it is not customer SSO/OIDC login or tenant identity federation.
 
 ## Data protection, backups, and service expectations
 
@@ -110,8 +115,12 @@ plan and credit entitlements rather than self-host license keys.
 
 Vessel exposes two MCP modes. The mode is selected **per MCP credential or
 connection** in the client configuration, not locked for the whole tenant. A
-tenant can create credentials for either mode and switch when changing MCP
-clients; the ledger records the mode used.
+tenant can create API-key MCP credentials or consent to an OAuth grant for
+either mode and switch when changing MCP clients; the ledger records the mode
+used. Remote Streamable HTTP accepts OAuth 2.1 access tokens or API-key bearer
+credentials; local stdio uses an API-key credential from the environment/OS
+credential store. Both methods resolve to the same server-side credential,
+scope, and tool-exposure policy ([ADR-0003](0003-mcp-contract.md)).
 
 1. **Code mode (Cloudflare-style code mode):** the MCP surface exposes
    `docs`, `search`, and `execute`. `docs` and `search` discover methods,
@@ -144,15 +153,16 @@ this ADR records the two-mode requirement and the billing model.
   tenant-scoped auth/tokens, minimal tenant isolation, usage ledger, credit
   plans/top-ups/free tier/trial, SolidInvoice invoice automation, PayPal hosted
   payment links with signature-verified idempotent webhooks, manual
-  onboarding/provisioning, backup/restore and break-glass operations, and the
-  MCP direct/code modes above.
+  onboarding/provisioning, backup/restore and break-glass operations, the MCP
+  direct/code modes above, and MCP authentication through the built-in OAuth
+  2.1 authorization server plus API-key bearer credentials.
 - **v1.1 retains:** advanced hosted SaaS and tenant lifecycle automation
   ([#18](https://github.com/xirothedev/vessel/issues/18)), auto-recurring
   saved-card billing, customer portal, dunning/refund/chargeback/tax
   automation, self-service pricing and checkout, self-host commercial
   license-key issuance/validation/tiers, advanced billing admin
-  ([#19](https://github.com/xirothedev/vessel/issues/19)), SSO/OAuth tenant
-  identity ([#20](https://github.com/xirothedev/vessel/issues/20)),
+  ([#19](https://github.com/xirothedev/vessel/issues/19)), customer SSO/OAuth
+  tenant identity and social login ([#20](https://github.com/xirothedev/vessel/issues/20)),
   teamspaces and permissions ([#21](https://github.com/xirothedev/vessel/issues/21)),
   analytics dashboards ([#22](https://github.com/xirothedev/vessel/issues/22)),
   and IDE plugins ([#23](https://github.com/xirothedev/vessel/issues/23)).

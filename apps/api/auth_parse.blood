@@ -1,0 +1,147 @@
+namespace vessel_api
+
+pub fn scope_from_key(key: str) -> Option<core.TenantScope> {
+    if key == "public" { return Option.Some(core.TenantScope.Public) }
+    if key == "local" { return Option.Some(core.TenantScope.LocalOwner) }
+    if key.starts_with("t:") { return Option.Some(core.TenantScope.Tenant { id: key[2..key.len()].clone() }) }
+    Option.None
+}
+
+pub fn all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() {
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+pub fn parse_u64_text(s: str) -> Option<u64> {
+    let v = std.text.parse_u64(s) ?? return Option.None
+    Option.Some(v)
+}
+
+/// Normalize stored integer epochs, RFC3339, and SQL `YYYY-MM-DD HH:MM:SS` timestamps to RFC3339.
+/// Returns None for malformed values so callers fail closed.
+pub fn canonical_stored_time(raw: str) -> Option<str> {
+    let t = raw.trim()
+    for c in t.chars() { if c > 127 { return .None } }
+    if t.is_empty() { return Option.None }
+    if all_digits(t) {
+        let sec = parse_u64_text(t) ?? return Option.None
+        if sec > 9223372036u64 { return .None }
+        return Option.Some(iso_from_sec(sec))
+    }
+    let s = t.clone()
+    if s.len() >= 19u64 && s.byte(10u64) == ' ' {
+        s = "${s[0..10]}T${s[11..s.len()]}".clone()
+    }
+    if s.len() == 19u64 && t.byte(10) == ' ' { s.push("Z") }
+    if s.len() < 20u64 { return Option.None }
+    let tail = s[10..s.len()].clone()
+    let has_tz = s.ends_with("Z") || s.ends_with("z") || tail.contains("+") || tail.contains("-")
+    if s.ends_with("z") {
+        s = "${s[0..s.len() - 1]}Z".clone()
+    } else if !has_tz {
+        s = "${s}Z".clone()
+    }
+    let ts = std.time.parse_rfc3339(s) ?? return Option.None
+    Option.Some(std.time.format_rfc3339(ts))
+}
+
+pub fn stored_time_ns(raw: str) -> Option<i64> {
+    let canon = canonical_stored_time(raw) ?? return Option.None
+    let ts = std.time.parse_rfc3339(canon) ?? return Option.None
+    Option.Some(ts.ns)
+}
+
+pub fn is_expired_at(raw: str, now: u64) -> bool {
+    let ns = stored_time_ns(raw) ?? return true
+    let now_ns_opt = (now * 1_000_000_000u64).to_i64()
+    ns <= now_ns_opt
+}
+
+/// Fail closed on malformed expiry values; only integer epochs and RFC3339-like timestamps are accepted.
+pub fn expired_text(exp: Option<str>) -> bool needs { std.sys.Clock } {
+    let v = match exp { .Some(s) => s, .None => return false }
+    is_expired_at(v, now_sec())
+}
+
+pub fn iso_from_stored(raw: Option<str>) -> Option<str> {
+    match raw {
+        .Some(v) => {
+            let t = v.trim()
+            if t.is_empty() { return Option.None }
+            if all_digits(t) {
+                let sec = parse_u64_text(t) ?? return Option.None
+                Option.Some(iso_from_sec(sec))
+            } else {
+                canonical_stored_time(t)
+            }
+        },
+        .None => Option.None,
+    }
+}
+
+pub fn session_from_cookie(req: http.Request) -> Option<str> {
+    match req.header("cookie") {
+        .Some(c) => http.Cookie.get(c, "vessel_session"),
+        .None => Option.None,
+    }
+}
+
+pub fn bearer_token(req: http.Request) -> Option<str> {
+    match req.header("authorization") {
+        .Some(v) => {
+            let t = v.trim()
+            if t.len() < 8u64 || !t.is_char_boundary(7) { return .None }
+            if !t[0..7u64].lower().eq("bearer ") { return .None }
+            let tok = t[7..t.len()].trim()
+            if tok.is_empty() { Option.None } else { Option.Some(tok.clone()) }
+        },
+        .None => Option.None,
+    }
+}
+
+pub fn credential_prefix(token: str) -> Option<str> {
+    if token.len() < 12u64 || !token.is_char_boundary(12) { return .None }
+    Option.Some(token[0..12u64].clone())
+}
+
+pub fn mcp_scopes_only(scopes: Vec<str>) -> bool {
+    for s in scopes.clone() {
+        if !MCP_SCOPES.contains(s) { return false }
+    }
+    true
+}
+
+pub fn rest_scopes_only(scopes: Vec<str>) -> bool {
+    for s in scopes.clone() {
+        if !(s == "api:read" || s == "api:write" || s == "admin") { return false }
+    }
+    true
+}
+
+pub fn stored_row_matches_scope(scope: core.TenantScope, scope_key: str, visibility: str, tenant_id: Option<str>) -> bool {
+    let expected = store.scope_row(scope)
+    scope_key == expected.scope_key && visibility == expected.visibility && tenant_id == expected.tenant_id
+}
+
+pub fn csrf_stored_value(hash: str, expires_at: u64) -> str {
+    "${hash}:${expires_at}".clone()
+}
+
+/// Validate double-submit/stored CSRF against a hashed token with embedded expiry.
+pub fn csrf_matches(stored: str, raw: str, session_expires: Option<u64>, now: u64) -> bool needs { CryptoSeam } {
+    if raw.len() < 16u64 || raw.len() > 512u64 { return false }
+    let hash = match try { sha256_hex(raw)? } { .Ok(h) => h, .Err(_) => return false }
+    if (session_expires ?? 0u64) <= now { return false }
+    let colon = stored.find(":") ?? stored.len()
+    if colon < stored.len() {
+        let hash_part = stored[0..colon].clone()
+        let exp_raw = stored[colon + 1u64..stored.len()].clone()
+        let exp = parse_u64_text(exp_raw.trim()) ?? return false
+        if exp <= now { return false }
+        return ct_equal_str(hash, hash_part)
+    }
+    false
+}

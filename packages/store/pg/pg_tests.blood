@@ -57,7 +57,7 @@ test "postgres migrations apply one at a time and a failed one leaves the last g
             broken[2].statements.push("SELECT * FROM no_such_table")
             assert (try Store.migrate(broken)) is .Err(StoreError.Backend { .. })
             assert Store.applied()?.len() == 2
-            assert Store.migrate(known)?.applied == 7
+            assert Store.migrate(known)?.applied == 9
             let moved = known.clone()
             moved[0].statements.push("SELECT 1")
             assert (try Store.migrate(moved)) is .Err(StoreError.ChecksumMismatch { .. })
@@ -72,10 +72,10 @@ test "postgres rejects a database written by a newer binary and unreachable serv
         provide { Store.Pg(move f.cfg.clone()) } { let _ = Store.migrate(Store.migrations())? }
         let c = pg_open(f.cfg.migrate_url, f.cfg.schema)?
         defer pg_close(move c)
-        let _ = pg_run(mut c, "INSERT INTO schema_migrations (version, name, checksum) VALUES (10, 'future', 'x')", [])?
+        let _ = pg_run(mut c, "INSERT INTO schema_migrations (version, name, checksum) VALUES (12, 'future', 'x')", [])?
         provide { Store.Pg(move f.cfg.clone()) } {
-            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 10, supported: 9 })
-            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 10, supported: 9 })
+            assert (try Store.find_library(core.TenantScope.Public, "/a/b")) is .Err(StoreError.SchemaTooNew { found: 12, supported: 11 })
+            assert (try Store.migrate(Store.migrations())) is .Err(StoreError.SchemaTooNew { found: 12, supported: 11 })
         }
         let dead = PgConfig { url: "postgresql://nobody@127.0.0.1:1/none?sslmode=disable", migrate_url: "", app_role: "", schema: "" }
         provide { Store.Pg(move dead) } {
@@ -94,6 +94,8 @@ test "postgres worker control parity: drain/audit/supersede/embed defer" {
             let _ = Store.migrate(Store.migrations())?
             let _ = Store.set_queue_control(ps, "draining", "op", "drain")?
             assert Store.get_queue_control(ps)? == "draining"
+            assert Store.claim_job(ps, "w1", 30, 100)?.is_none()
+            let _ = Store.set_queue_control(ps, "running", "op", "resume")?
             let id = match Store.enqueue_job(ps, JobInput { coalescing_key: "pw1", kind: "ingest", priority: 1, attempt_budget: 2, library_id: .None, requested_by: "op", source_kind: "docs_site", source_locator: "https://example.com", profile: "default", version: "1.0.0", payload_json: "# hi", retry_of: .None })? { Enqueued.Created { id } => id, Enqueued.Coalesced { id } => id }
             let claimed = Store.claim_job(ps, "w1", 30, 100)?
             assert claimed is .Some(_)
@@ -106,6 +108,42 @@ test "postgres worker control parity: drain/audit/supersede/embed defer" {
             let _ = Store.record_audit_event(ps, AuditInput { actor: "op", action: "test", target_kind: "ingestion_job", target_id: "$id", reason: "r", metadata_json: "{}" })?
             let ev = Store.list_audit_events(ps, "ingestion_job", "$id")?
             assert ev.len() >= 1
+        }
+    }
+}
+
+test "postgres migrates zero, old v7 and pending v9 databases to latest" {
+    provide { std.sys.Host } {
+        let known = pg_migrations()
+        let .Some(z) = pg_fixture("migzero")? else { return }
+        defer pg_fixture_drop(z)
+        provide { Store.Pg(move z.cfg.clone()) } {
+            let r = Store.migrate(known)?
+            assert r.applied == LATEST_MIGRATION
+            assert Store.applied()?.len() == LATEST_MIGRATION
+            assert Store.get_settings(core.TenantScope.LocalOwner, "missing")?.is_none()
+        }
+        let .Some(v7) = pg_fixture("migv7")? else { return }
+        defer pg_fixture_drop(v7)
+        provide { Store.Pg(move v7.cfg.clone()) } {
+            let r7 = Store.migrate(known.slice(0, 7))?
+            assert r7.applied == 7
+            let r = Store.migrate(known)?
+            assert r.applied == LATEST_MIGRATION - 7
+            assert Store.applied()?.len() == LATEST_MIGRATION
+            let s = Store.create_source(core.TenantScope.LocalOwner, AdminSourceInput { actor: "operator", enabled: true, library_id: .None, kind: "registry", raw_locator: "npm:x", canonical_locator: "npm/x", crawl_profile: "default", metadata_json: "{}" })?
+            assert s.enabled
+            assert Store.put_settings(core.TenantScope.LocalOwner, "policy", "{}", 10, "op")?
+        }
+        let .Some(v9) = pg_fixture("migv9")? else { return }
+        defer pg_fixture_drop(v9)
+        provide { Store.Pg(move v9.cfg.clone()) } {
+            let r9 = Store.migrate(known.slice(0, 9))?
+            assert r9.applied == 9
+            let r = Store.migrate(known)?
+            assert r.applied == 2
+            assert Store.applied()?.len() == LATEST_MIGRATION
+            assert Store.put_settings(core.TenantScope.LocalOwner, "policy", "{}", 10, "op")?
         }
     }
 }

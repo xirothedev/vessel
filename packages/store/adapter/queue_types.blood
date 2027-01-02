@@ -31,9 +31,10 @@ pub enum Enqueued {
     Coalesced { id: i64 }
 }
 
-/// `queued`, `running`, `succeeded`, `failed` or `cancelled`. Lease times are UTC epoch seconds.
+/// `queued`, `running`, `succeeded`, `failed`, `partial`, `superseded` or `cancelled`. Lease times are UTC epoch seconds.
 @derive(Eq)
 pub struct JobRow {
+    pub library_id: Option<i64>
     pub id: i64
     pub coalescing_key: str
     pub kind: str
@@ -112,6 +113,8 @@ pub struct AuditEventRow {
     pub target_kind: str
     pub target_id: str
     pub reason: str
+    pub metadata_json: Option<str>
+    pub created_at: str
 }
 
 @derive(Copy, Eq)
@@ -125,4 +128,25 @@ test "lease times sort as text" {
     assert pad_time(7) == "000000000007"
     assert pad_time(7) < pad_time(1000)
     assert pad_time(1_700_000_000) == "001700000000"
+}
+
+fn check_operator(actor: str, reason: str) fails { StoreError } {
+    if actor.trim().is_empty() || reason.trim().is_empty() || reason.len() > 512 {
+        fail StoreError.Conflict { detail: "operator and reason required" }
+    }
+}
+
+fn retry_input(job: JobRow, actor: str) -> JobInput fails { StoreError } {
+    if job.state != "failed" && job.state != "partial" { fail StoreError.Conflict { detail: "expected failed or partial job" } }
+    JobInput {
+        coalescing_key: job.coalescing_key.clone(), kind: job.kind.clone(), priority: job.priority,
+        attempt_budget: job.attempt_budget, library_id: job.library_id, requested_by: actor.clone(),
+        source_kind: job.source_kind.clone(), source_locator: job.source_locator.clone(),
+        profile: job.profile.clone(), version: job.version.clone(), payload_json: job.payload_json.clone(), retry_of: .Some(job.id),
+    }
+}
+
+pub struct JobTransition {
+    pub state: str
+    pub affected: u64
 }

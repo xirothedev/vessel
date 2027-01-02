@@ -1,0 +1,95 @@
+namespace vessel_api
+
+pub fn node_duplicate_keys(n: std.json.DocNode) -> bool {
+    if !n.is_object() { return false }
+    let seen: Vec<str> = []
+    let it: std.json.DocFields = n.fields()
+    while it.next(n) is .Some(f) {
+        let k = f.key_str().clone()
+        if seen.contains(k.clone()) { return true }
+        seen.push(k)
+    }
+    false
+}
+
+pub fn node_keys_allowed(n: std.json.DocNode, allowed: Vec<str>) -> bool {
+    if !n.is_object() { return false }
+    let it: std.json.DocFields = n.fields()
+    while it.next(n) is .Some(f) {
+        if !allowed.contains(f.key_str().clone()) { return false }
+    }
+    true
+}
+
+pub fn body_has_key(body: str, key: str) -> bool {
+    let d = decode_doc(body) ?? return false
+    let root = d.root()
+    if !root.is_object() { return false }
+    root.get(key).is_some()
+}
+
+/// Parse a strict JSON object body: object, no duplicate keys, optionally bounded to allowed keys.
+pub fn strict_json_object(body: str, allowed: Vec<str>) -> Option<std.json.Doc> {
+    let d = decode_doc(body) ?? return .None
+    let root = d.root()
+    if !root.is_object() || node_duplicate_keys(root) { return .None }
+    if allowed.len() > 0u64 && !node_keys_allowed(root, allowed) { return .None }
+    Option.Some(d)
+}
+
+/// Strict optional string field: wrong type is an error, missing is None.
+pub fn field_str_strict(body: str, key: str) -> Option<Option<str>> {
+    if !body_has_key(body, key) { return Option.Some(Option.None) }
+    match doc_str(body, key) {
+        .Some(v) => Option.Some(Option.Some(v)),
+        .None => Option.None,
+    }
+}
+
+pub fn field_bool_strict(body: str, key: str) -> Option<Option<bool>> {
+    if !body_has_key(body, key) { return Option.Some(Option.None) }
+    match doc_bool(body, key) {
+        .Some(v) => Option.Some(Option.Some(v)),
+        .None => Option.None,
+    }
+}
+
+pub fn field_u64_strict(body: str, key: str) -> Option<Option<u64>> {
+    if !body_has_key(body, key) { return Option.Some(Option.None) }
+    match doc_u64(body, key) {
+        .Some(v) => Option.Some(Option.Some(v)),
+        .None => Option.None,
+    }
+}
+
+pub fn field_strs_strict(body: str, key: str) -> Option<Option<Vec<str>>> {
+    if !body_has_key(body, key) { return Option.Some(Option.None) }
+    match doc_strs(body, key) {
+        .Some(v) => Option.Some(Option.Some(v)),
+        .None => Option.None,
+    }
+}
+
+/// Reject unknown/duplicate query parameters against the contract query schema.
+pub fn query_pairs_allowed(req: http.Request, allowed: Vec<str>) -> Option<Vec<(str, str)>> {
+    let pairs = query_pairs(req)
+    for i in 0..pairs.len() {
+        let k = pairs[i].0.clone()
+        if !allowed.contains(k.clone()) { return .None }
+        for j in (i + 1u64)..pairs.len() {
+            if pairs[j].0 == k { return .None }
+        }
+    }
+    Option.Some(pairs)
+}
+
+pub fn parse_limit_param(pairs: Vec<(str, str)>, default_v: u64, max_v: u64) -> Option<u64> {
+    match query_get(pairs, "limit") {
+        .Some(raw) => {
+            let n = parse_u64_text(raw.trim()) ?? return .None
+            if n == 0u64 || n > max_v { return .None }
+            Option.Some(n)
+        },
+        .None => Option.Some(default_v),
+    }
+}

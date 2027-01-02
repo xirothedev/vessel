@@ -1,0 +1,22 @@
+namespace vessel_api
+
+test "openssl adapter hashes, encodes and compares" {
+    provide { CryptoSeam } {
+        assert crypto_ready()
+        let a = "abc"
+        assert sha256_hex(a)? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        assert pkce_s256(verifier)? == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        let raw: Vec<u8> = [251, 255, 254]
+        assert b64url(raw.view_of())? == "-__-"
+        assert b64url_decode("-__-")? == raw
+        let tok = random_token("vsl_")?
+        assert tok.starts_with("vsl_") && tok.len() > 40
+        let h1 = sha256_hex(tok)?
+        let h2 = sha256_hex(tok)?
+        assert ct_equal_str(h1, h2)
+        assert !ct_equal_str(h1, h2.replace("a", "b"))
+        let t2 = random_token("vsl_")?
+        assert tok != t2
+    }
+}

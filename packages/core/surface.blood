@@ -6,6 +6,7 @@ pub const ANSWER_SCHEMA_ID: str = "vessel.answer/v1"
 @derive(Copy, Eq)
 pub enum ApiErrorCode {
     InvalidId
+    InvalidLibraryId
     InvalidCursor
     InvalidManifest
     PayloadTooLarge
@@ -23,12 +24,31 @@ pub enum ApiErrorCode {
     Forbidden
     Conflict
     RateLimited
+    QueueFull
+    QueuePaused
+    QueueDraining
     Internal
+    InvalidToken
+    InsufficientScope
+    InvalidTarget
+    InvalidGrant
+    AccessDenied
+    InvalidScope
+    InvalidRequest
+    UnsupportedGrantType
+    InvalidClient
+    UnauthorizedClient
+    ServerError
+    TemporarilyUnavailable
+    RegistrationDisabled
+    InvalidRedirectUri
+    InvalidClientMetadata
 }
 
 pub fn ApiErrorCode.code(e: ApiErrorCode) -> str {
     match e {
         ApiErrorCode.InvalidId => "invalid_id"
+        ApiErrorCode.InvalidLibraryId => "invalid_library_id"
         ApiErrorCode.InvalidCursor => "invalid_cursor"
         ApiErrorCode.InvalidManifest => "invalid_manifest"
         ApiErrorCode.PayloadTooLarge => "payload_too_large"
@@ -45,14 +65,33 @@ pub fn ApiErrorCode.code(e: ApiErrorCode) -> str {
         ApiErrorCode.Unauthorized => "unauthorized"
         ApiErrorCode.Forbidden => "forbidden"
         ApiErrorCode.Conflict => "conflict"
+        ApiErrorCode.QueueFull => "queue_full"
+        ApiErrorCode.QueuePaused => "queue_paused"
+        ApiErrorCode.QueueDraining => "queue_draining"
         ApiErrorCode.RateLimited => "rate_limited"
         ApiErrorCode.Internal => "internal"
+        ApiErrorCode.InvalidToken => "invalid_token"
+        ApiErrorCode.InsufficientScope => "insufficient_scope"
+        ApiErrorCode.InvalidTarget => "invalid_target"
+        ApiErrorCode.InvalidGrant => "invalid_grant"
+        ApiErrorCode.AccessDenied => "access_denied"
+        ApiErrorCode.InvalidScope => "invalid_scope"
+        ApiErrorCode.InvalidRequest => "invalid_request"
+        ApiErrorCode.UnsupportedGrantType => "unsupported_grant_type"
+        ApiErrorCode.InvalidClient => "invalid_client"
+        ApiErrorCode.UnauthorizedClient => "unauthorized_client"
+        ApiErrorCode.ServerError => "server_error"
+        ApiErrorCode.TemporarilyUnavailable => "temporarily_unavailable"
+        ApiErrorCode.RegistrationDisabled => "registration_disabled"
+        ApiErrorCode.InvalidRedirectUri => "invalid_redirect_uri"
+        ApiErrorCode.InvalidClientMetadata => "invalid_client_metadata"
     }
 }
 
 pub fn ApiErrorCode.default_message(e: ApiErrorCode) -> str {
     match e {
         ApiErrorCode.InvalidId => "invalid canonical id"
+        ApiErrorCode.InvalidLibraryId => "invalid library id"
         ApiErrorCode.InvalidCursor => "invalid cursor"
         ApiErrorCode.InvalidManifest => "invalid manifest input"
         ApiErrorCode.PayloadTooLarge => "payload too large"
@@ -69,8 +108,26 @@ pub fn ApiErrorCode.default_message(e: ApiErrorCode) -> str {
         ApiErrorCode.Unauthorized => "authentication required"
         ApiErrorCode.Forbidden => "permission denied"
         ApiErrorCode.Conflict => "conflict"
+        ApiErrorCode.QueueFull => "queue full"
+        ApiErrorCode.QueuePaused => "queue paused"
+        ApiErrorCode.QueueDraining => "queue draining"
         ApiErrorCode.RateLimited => "rate limited"
         ApiErrorCode.Internal => "internal error"
+        ApiErrorCode.InvalidToken => "invalid token"
+        ApiErrorCode.InsufficientScope => "insufficient scope"
+        ApiErrorCode.InvalidTarget => "invalid target"
+        ApiErrorCode.InvalidGrant => "invalid grant"
+        ApiErrorCode.AccessDenied => "access denied"
+        ApiErrorCode.InvalidScope => "invalid scope"
+        ApiErrorCode.InvalidRequest => "invalid request"
+        ApiErrorCode.UnsupportedGrantType => "unsupported grant type"
+        ApiErrorCode.InvalidClient => "invalid client"
+        ApiErrorCode.UnauthorizedClient => "unauthorized client"
+        ApiErrorCode.ServerError => "server error"
+        ApiErrorCode.TemporarilyUnavailable => "temporarily unavailable"
+        ApiErrorCode.RegistrationDisabled => "registration disabled"
+        ApiErrorCode.InvalidRedirectUri => "invalid redirect uri"
+        ApiErrorCode.InvalidClientMetadata => "invalid client metadata"
     }
 }
 
@@ -92,7 +149,7 @@ fn contains_str(items: Vec<str>, needle: str) -> bool {
 }
 
 pub fn source_pack_enabled(allowlist: Vec<str>, experimental: Vec<str>, all_experimental: bool) -> bool {
-    if all_experimental { return true }
+    if all_experimental || experimental.contains("diff-code") { return true }
     if contains_str(experimental, "source-code") || contains_str(experimental, "code-tools") { return true }
     for t in allowlist { if is_source_tool(t) { return true } }
     false
@@ -101,12 +158,10 @@ pub fn source_pack_enabled(allowlist: Vec<str>, experimental: Vec<str>, all_expe
 pub fn tool_allowed(name: str, allowlist: Vec<str>, experimental: Vec<str>, all_experimental: bool) -> bool {
     if is_core_tool(name) { return true }
     let listed = contains_str(allowlist, name)
-    if name == "diff-code" {
-        // requires source-code pack and enables/assumes it when switched on
-        return listed || contains_str(experimental, "diff-code") || all_experimental || contains_str(experimental, "source-code") || contains_str(experimental, "code-tools")
-    }
+    let diff = all_experimental || experimental.contains("diff-code") || allowlist.contains("diff-code")
+    if name == "diff-code" { return diff }
     if is_source_tool(name) {
-        return listed || contains_str(experimental, name) || contains_str(experimental, "source-code") || contains_str(experimental, "code-tools") || all_experimental
+        return diff || listed || experimental.contains(name) || experimental.contains("source-code") || experimental.contains("code-tools")
     }
     if allowlist.len() == 0 { return is_default_tool(name) }
     listed
@@ -139,6 +194,12 @@ test "tool policy source pack and diff-code gate" {
     let diff_only: Vec<str> = ["diff-code"]
     let diff_pack: Vec<str> = ["diff-code", "grep-code"]
     let src: Vec<str> = ["source-code"]
+    assert !tool_allowed("diff-code", [], src, false)
+    for name in ["grep-code", "glob-code", "read-code", "find-symbol"] {
+        assert tool_allowed(name, diff_only, [], false)
+        assert tool_allowed(name, [], ["diff-code"], false)
+        assert tool_allowed(name, [], ["code-tools"], false)
+    }
     assert tool_allowed("grep-code", grep, empty, false)
     let empty2: Vec<str> = []
     assert tool_allowed("diff-code", diff_only, empty2, false)

@@ -1,0 +1,234 @@
+namespace store
+
+priv fn sq_oauth_hash(tag: str) -> str {
+    "${tag}-0123456789abcdef0123456789abcdef"
+}
+
+priv fn sq_oauth_credential_input(prefix: str, tag: str) -> CredentialInput {
+    CredentialInput {
+        kind: "api_key", label: "OAuth client credential", prefix: prefix.clone(),
+        secret_hash: sq_oauth_hash(tag), scopes: "docs:read", mode: "code",
+        tool_config_json: "{\"tools\":[\"search\"]}", created_by: "alice", expires_at: .None,
+    }
+}
+
+priv fn sq_oauth_grant_input(client_id: str, credential_id: Option<i64>) -> OAuthGrantInput {
+    OAuthGrantInput {
+        client_id: client_id.clone(), principal_subject: "alice", resource: "https://vessel.local/mcp",
+        scopes: "docs:read", mode: "code", tool_config_json: "{\"tools\":[\"search\"]}",
+        credential_id, created_at: 100u64,
+    }
+}
+
+priv fn sq_oauth_consent_input(request_hash: str, session_hash: str, expires_at: u64) -> ConsentRequestInput {
+    ConsentRequestInput {
+        request_hash: request_hash.clone(), client_id: "client-1", client_name: "Test Client",
+        redirect_uri: "https://app.example/cb", response_type: "code", state: .Some("state-1"),
+        code_challenge: "challenge", code_challenge_method: "S256", resource: "https://vessel.local/mcp",
+        scopes: "docs:read", mode: "code", requested_tool_config_json: .None,
+        effective_tool_config_json: "{\"tools\":[\"search\"]}", session_hash: session_hash.clone(),
+        principal_subject: "alice", created_at: 100u64, expires_at,
+    }
+}
+
+priv fn sq_oauth_code_input(code_hash: str, expires_at: u64) -> AuthCodeInput {
+    AuthCodeInput {
+        code_hash: code_hash.clone(), client_id: "client-1", redirect_uri: "https://app.example/cb",
+        code_challenge: "challenge", code_challenge_method: "S256", resource: "https://vessel.local/mcp",
+        scopes: "docs:read", mode: "code", tool_config_json: "{\"tools\":[\"search\"]}",
+        principal_subject: "alice", grant_id: .None, credential_id: .None,
+        session_hash: sq_oauth_hash("session-auth"), created_at: 100u64, expires_at,
+    }
+}
+
+priv fn sq_oauth_exchange_input(tag: str, prefix: str, access_expires: u64) -> OAuthExchangeInput {
+    let family = sq_oauth_hash("${tag}-family")
+    OAuthExchangeInput {
+        credential: CredentialInput {
+            kind: "mcp_oauth_grant", label: "OAuth token", prefix: prefix.clone(),
+            secret_hash: sq_oauth_hash("${tag}-cred"), scopes: "docs:read", mode: "code",
+            tool_config_json: "{\"tools\":[\"search\"]}", created_by: "alice", expires_at: .None,
+        },
+        grant: sq_oauth_grant_input("client-1", .None),
+        family: TokenFamilyInput { family_hash: family.clone(), grant_id: 0i64, created_at: 0u64 },
+        access: sq_oauth_token_record(tag, "access", family, access_expires),
+        refresh: sq_oauth_token_record(tag, "refresh", family, access_expires + 1000u64),
+    }
+}
+
+priv fn sq_oauth_token_record(tag: str, kind: str, family_hash: str, expires_at: u64) -> OAuthTokenRecord {
+    OAuthTokenRecord {
+        token_hash: sq_oauth_hash("${tag}-${kind}"), kind: kind.clone(), family_hash: family_hash.clone(),
+        grant_id: 0i64, credential_id: .None, client_id: "client-1", principal_subject: "alice",
+        resource: "https://vessel.local/mcp", scopes: "docs:read", mode: "code",
+        tool_config_json: "{\"tools\":[\"search\"]}", created_at: 0u64, expires_at,
+    }
+}
+
+priv fn sq_oauth_rotation_record(tag: str, suffix: str, expires_at: u64) -> OAuthTokenRecord {
+    let real_kind: str = if suffix.starts_with("access") { "access" } else { "refresh" }
+    OAuthTokenRecord {
+        token_hash: sq_oauth_hash("${tag}-${suffix}"), kind: real_kind, family_hash: sq_oauth_hash("ignored-family"),
+        grant_id: 0i64, credential_id: .None, client_id: "client-1", principal_subject: "alice",
+        resource: "https://vessel.local/mcp", scopes: "docs:read", mode: "code",
+        tool_config_json: "{\"tools\":[\"search\"]}", created_at: 0u64, expires_at,
+    }
+}
+
+test "sqlite grants and consent bind tenants, sessions and single-use decisions" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-oauth-consent")?
+        defer dir.close()?
+        let cfg = SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { Store.Sqlite(move cfg) } {
+            let _ = Store.migrate(Store.migrations())?
+            let ps = core.TenantScope.Public
+            let a = core.TenantScope.Tenant { id: "a" }
+            let b = core.TenantScope.Tenant { id: "b" }
+            Store.put_tenant(ps, "a", "A")?
+            Store.put_tenant(ps, "b", "B")?
+
+            let cred_a = Store.put_credential(a, sq_oauth_credential_input("vk_grant_a", "grant-cred-a"))?
+            let cred_b = Store.put_credential(b, sq_oauth_credential_input("vk_grant_b", "grant-cred-b"))?
+            let grant_id = Store.put_oauth_grant(a, sq_oauth_grant_input("client-1", .Some(cred_a)))?
+            let .Some(grant) = Store.get_oauth_grant(a, grant_id)? else { fail StoreError.NotFound { what: "grant" } }
+            assert grant.scope_key == "t:a" && grant.tenant_id == .Some("a") && grant.client_id == "client-1"
+            assert grant.credential_id == .Some(cred_a) && grant.scopes == "docs:read" && grant.revoked_at.is_none()
+            assert Store.get_oauth_grant(b, grant_id)?.is_none()
+            assert Store.get_oauth_grant(ps, grant_id)?.is_none()
+            assert (try Store.put_oauth_grant(a, sq_oauth_grant_input("client-1", .Some(cred_b)))) is .Err(StoreError.NotFound { .. })
+            let grant2 = Store.put_oauth_grant(a, sq_oauth_grant_input("client-1", .Some(cred_a)))?
+            assert !(Store.revoke_oauth_grant(b, grant2, 150u64)?)
+            assert Store.revoke_oauth_grant(a, grant2, 150u64)?
+            let .Some(revoked_grant) = Store.get_oauth_grant(a, grant2)? else { fail StoreError.NotFound { what: "revoked grant" } }
+            assert revoked_grant.revoked_at == .Some(150u64)
+
+            let session = sq_oauth_hash("consent-session")
+            let request = sq_oauth_hash("consent-1")
+            let code_hash = sq_oauth_hash("consent-code")
+            let code_input = sq_oauth_code_input(code_hash, 300u64)
+            let _ = Store.put_consent_request(a, sq_oauth_consent_input(request, session, 200u64))?
+            let .Some(pending) = Store.get_consent_request(a, request)? else { fail StoreError.NotFound { what: "consent" } }
+            assert pending.scope_key == "t:a" && pending.decision == "pending" && pending.consumed_at.is_none()
+            assert pending.expires_at == 200u64 && pending.session_hash == session
+            assert Store.get_consent_request(b, request)?.is_none()
+            assert Store.get_consent_request(ps, request)?.is_none()
+            assert Store.decide_consent(b, request, session, "approve", 150u64, .Some(code_input.clone()))? is ConsentOutcome.NotFound
+            assert Store.decide_consent(a, request, "wrong-session", "approve", 150u64, .Some(code_input.clone()))? is ConsentOutcome.ExpiredOrConsumed
+            assert Store.decide_consent(a, request, session, "maybe", 150u64, .Some(code_input.clone()))? is ConsentOutcome.ExpiredOrConsumed
+            assert Store.decide_consent(a, request, session, "approve", 150u64, .None)? is ConsentOutcome.ExpiredOrConsumed
+            let .Some(still_pending) = Store.get_consent_request(a, request)? else { fail StoreError.NotFound { what: "pending consent" } }
+            assert still_pending.decision == "pending" && still_pending.consumed_at.is_none()
+            match Store.decide_consent(a, request, session, "approve", 150u64, .Some(code_input.clone()))? {
+                ConsentOutcome.Approved { code } => {
+                    assert code.id > 0 && code.scope_key == "t:a" && code.code_hash == code_hash && code.consumed_at.is_none()
+                }
+                _ => assert false,
+            }
+            let .Some(consumed) = Store.get_consent_request(a, request)? else { fail StoreError.NotFound { what: "consumed consent" } }
+            assert consumed.decision == "approve" && consumed.consumed_at == .Some(150u64)
+            assert Store.decide_consent(a, request, session, "approve", 151u64, .Some(code_input.clone()))? is ConsentOutcome.ExpiredOrConsumed
+
+            let deny_request = sq_oauth_hash("consent-deny")
+            let _ = Store.put_consent_request(a, sq_oauth_consent_input(deny_request, session, 200u64))?
+            assert Store.decide_consent(a, deny_request, session, "deny", 160u64, .None)? is ConsentOutcome.Denied
+            let .Some(denied) = Store.get_consent_request(a, deny_request)? else { fail StoreError.NotFound { what: "denied consent" } }
+            assert denied.decision == "deny" && denied.consumed_at == .Some(160u64)
+            assert Store.decide_consent(a, deny_request, session, "deny", 161u64, .None)? is ConsentOutcome.ExpiredOrConsumed
+
+            let expired_request = sq_oauth_hash("consent-expired")
+            let _ = Store.put_consent_request(a, sq_oauth_consent_input(expired_request, session, 150u64))?
+            assert Store.decide_consent(a, expired_request, session, "approve", 150u64, .Some(code_input))? is ConsentOutcome.ExpiredOrConsumed
+            let .Some(still_open) = Store.get_consent_request(a, expired_request)? else { fail StoreError.NotFound { what: "expired consent" } }
+            assert still_open.decision == "pending" && still_open.consumed_at.is_none()
+        }
+    }
+}
+
+test "sqlite auth code exchange consumes once and refresh reuse revokes the family" {
+    provide { std.sys.Host, FtsSeam } {
+        let dir = std.r#test.TempDir.with_prefix("vessel-oauth-flow")?
+        defer dir.close()?
+        let cfg = SqliteConfig { path: std.path.join(dir.path(), "vessel.db"), read_only: false }
+        provide { Store.Sqlite(move cfg) } {
+            let _ = Store.migrate(Store.migrations())?
+            let ps = core.TenantScope.Public
+            let a = core.TenantScope.Tenant { id: "a" }
+            let b = core.TenantScope.Tenant { id: "b" }
+            Store.put_tenant(ps, "a", "A")?
+            Store.put_tenant(ps, "b", "B")?
+
+            let expired_hash = sq_oauth_hash("expired-code")
+            let _ = Store.put_auth_code(a, sq_oauth_code_input(expired_hash, 140u64))?
+            assert Store.exchange_auth_code(expired_hash, 140u64, sq_oauth_exchange_input("expired", "vk_expired", 500u64))?.is_none()
+
+            let code_hash = sq_oauth_hash("exchange-code")
+            let _ = Store.put_auth_code(a, sq_oauth_code_input(code_hash, 200u64))?
+            let .Some(code_row) = Store.find_auth_code_auth(code_hash)? else { fail StoreError.NotFound { what: "auth code" } }
+            assert code_row.scope_key == "t:a" && code_row.consumed_at.is_none()
+            let exchange_input = sq_oauth_exchange_input("flow", "vk_oauth_flow", 900u64)
+            for client in ["client-1", "unused-client"] {
+                let _ = Store.put_oauth_client(OAuthClientInput {
+                    client_id: client.clone(), client_name: "Local", redirect_uris_json: "[]", grant_types: "authorization_code refresh_token",
+                    response_types: "code", token_endpoint_auth_method: "none", registration_kind: "dcr", created_at: 100, expires_at: .Some(155),
+                })?
+            }
+            let .Some(pair) = Store.exchange_auth_code(code_hash, 150u64, exchange_input)? else { fail StoreError.NotFound { what: "exchange" } }
+            assert Store.prune_oauth_clients(155)? == 1
+            assert Store.find_oauth_client("unused-client")?.is_none()
+            let .Some(active) = Store.find_oauth_client("client-1")? else { fail StoreError.NotFound { what: "active registration" } }
+            assert active.expires_at == .Some(2678550u64)
+            assert pair.family_id > 0 && pair.access.kind == "access" && pair.refresh.kind == "refresh"
+            assert pair.access.scope_key == "t:a" && pair.refresh.scope_key == "t:a"
+            assert pair.access.token_hash == sq_oauth_hash("flow-access") && pair.refresh.token_hash == sq_oauth_hash("flow-refresh")
+            assert pair.access.grant_id == pair.refresh.grant_id && pair.access.grant_id > 0
+            let .Some(cred_id) = pair.access.credential_id else { fail StoreError.NotFound { what: "exchanged credential id" } }
+            let .Some(cred) = Store.find_credential_auth("vk_oauth_flow")? else { fail StoreError.NotFound { what: "exchanged credential" } }
+            assert cred.id == cred_id && cred.scope_key == "t:a" && cred.secret_hash == sq_oauth_hash("flow-cred")
+            assert cred.scopes == .Some("docs:read") && cred.mode == .Some("code")
+            assert cred.tool_config_json == .Some("{\"tools\":[\"search\"]}") && cred.created_by == .Some("alice")
+            let .Some(grant) = Store.get_oauth_grant(a, pair.access.grant_id)? else { fail StoreError.NotFound { what: "exchanged grant" } }
+            assert grant.credential_id == .Some(cred_id) && grant.client_id == "client-1" && grant.principal_subject == "alice"
+            assert Store.get_oauth_grant(b, pair.access.grant_id)?.is_none()
+            let .Some(consumed) = Store.find_auth_code_auth(code_hash)? else { fail StoreError.NotFound { what: "consumed code" } }
+            assert consumed.consumed_at == .Some(150u64)
+            assert Store.exchange_auth_code(code_hash, 151u64, sq_oauth_exchange_input("flow", "vk_oauth_flow", 900u64))?.is_none()
+            let .Some(access_row) = Store.find_oauth_token_auth(pair.access.token_hash)? else { fail StoreError.NotFound { what: "access token" } }
+            let .Some(refresh_row) = Store.find_oauth_token_auth(pair.refresh.token_hash)? else { fail StoreError.NotFound { what: "refresh token" } }
+            assert access_row.kind == "access" && refresh_row.kind == "refresh" && access_row.scope_key == "t:a"
+            assert access_row.used_at.is_none() && refresh_row.used_at.is_none() && access_row.revoked_at.is_none()
+
+            let old_refresh = pair.refresh.token_hash.clone()
+            let old_access = pair.access.token_hash.clone()
+            match Store.rotate_refresh_token(old_refresh, "client-1", sq_oauth_rotation_record("flow", "access-2", 901u64), sq_oauth_rotation_record("flow", "refresh-2", 1901u64), 160u64)? {
+                RefreshOutcome.Rotated { access, refresh } => {
+                    assert access.token_hash == sq_oauth_hash("flow-access-2") && refresh.token_hash == sq_oauth_hash("flow-refresh-2")
+                    assert access.kind == "access" && refresh.kind == "refresh"
+                    assert access.family_hash == pair.refresh.family_hash && refresh.family_hash == pair.refresh.family_hash
+                    assert access.grant_id == pair.access.grant_id && access.credential_id == .Some(cred_id)
+                    assert access.scopes == "docs:read" && access.mode == "code" && access.created_at == 160u64
+                    assert access.expires_at == 901u64 && refresh.expires_at == 1901u64
+                    assert access.revoked_at.is_none() && refresh.revoked_at.is_none()
+                }
+                _ => assert false,
+            }
+
+            let .Some(renewed) = Store.find_oauth_client("client-1")? else { fail StoreError.NotFound { what: "renewed registration" } }
+            assert renewed.expires_at == .Some(2678560u64)
+            let .Some(used_old_refresh) = Store.find_oauth_token_auth(old_refresh)? else { fail StoreError.NotFound { what: "used refresh" } }
+            assert used_old_refresh.used_at == .Some(160u64) && used_old_refresh.revoked_at.is_none()
+            assert Store.rotate_refresh_token(sq_oauth_hash("flow-refresh-2"), "wrong-client", sq_oauth_rotation_record("flow", "access-3", 902u64), sq_oauth_rotation_record("flow", "refresh-3", 1902u64), 165u64)? is RefreshOutcome.Invalid
+            assert Store.rotate_refresh_token(old_refresh, "client-1", sq_oauth_rotation_record("flow", "access-3", 902u64), sq_oauth_rotation_record("flow", "refresh-3", 1902u64), 170u64)? is RefreshOutcome.Reused
+            assert Store.find_oauth_token_auth(old_refresh)?.is_some()
+            let .Some(revoked_old_refresh) = Store.find_oauth_token_auth(pair.refresh.token_hash)? else { fail StoreError.NotFound { what: "revoked refresh" } }
+            let .Some(revoked_old_access) = Store.find_oauth_token_auth(old_access)? else { fail StoreError.NotFound { what: "revoked access" } }
+            let .Some(revoked_new_access) = Store.find_oauth_token_auth(sq_oauth_hash("flow-access-2"))? else { fail StoreError.NotFound { what: "revoked new access" } }
+            let .Some(revoked_new_refresh) = Store.find_oauth_token_auth(sq_oauth_hash("flow-refresh-2"))? else { fail StoreError.NotFound { what: "revoked new refresh" } }
+            assert revoked_old_refresh.revoked_at == .Some(170u64) && revoked_old_access.revoked_at == .Some(170u64)
+            assert revoked_new_access.revoked_at == .Some(170u64) && revoked_new_refresh.revoked_at == .Some(170u64)
+            assert Store.find_oauth_token_auth(sq_oauth_hash("flow-access-3"))?.is_none()
+            assert Store.revoke_oauth_token(old_access, 180u64)?
+            assert !(Store.revoke_oauth_token("missing-token", 180u64)?)
+        }
+    }
+}

@@ -66,6 +66,9 @@ pub layer Store.Sqlite(move cfg: SqliteConfig): Store needs { std.sys.Fs, std.sy
     let fault: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
 
     fn capabilities() -> Capabilities { sqlite_capabilities() }
+    fn writable() -> bool fails { StoreError } { sq_writable(cfg)? }
+    fn usage(scope: core.TenantScope) -> Vec<UsageTotal> fails { StoreError } { sq_usage(cfg, scope)? }
+    fn record_usage(scope: core.TenantScope, tool: str, credits: u64, at: u64) fails { StoreError } { sq_record_usage(cfg, scope, tool, credits, at)? }
     fn health() -> bool { sq_health(cfg) }
     fn migrations() -> Vec<Migration> { sqlite_migrations() }
     fn applied() -> Vec<AppliedMigration> fails { StoreError } { sq_applied(cfg)? }
@@ -81,6 +84,7 @@ pub layer Store.Sqlite(move cfg: SqliteConfig): Store needs { std.sys.Fs, std.sy
 
     fn append_alias_revision(scope: core.TenantScope, change: AliasChange) -> resolver.AliasRevision fails { StoreError } { sq_append_alias_revision(cfg, scope, change)? }
     fn alias_history(scope: core.TenantScope, alias: str) -> Vec<resolver.AliasRevision> fails { StoreError } { sq_alias_history(cfg, scope, alias)? }
+    fn library_names(scope: core.TenantScope, name: str, canonical: str) -> Vec<str> fails { StoreError } { sq_library_names(cfg, scope, name, canonical)? }
     fn alias_rows(scope: core.TenantScope) -> Vec<resolver.AliasEntry> fails { StoreError } { sq_alias_rows(cfg, scope)? }
 
     fn commit_snapshot(scope: core.TenantScope, input: SnapshotInput) -> SnapshotReceipt fails { StoreError } {
@@ -108,10 +112,13 @@ pub layer Store.Sqlite(move cfg: SqliteConfig): Store needs { std.sys.Fs, std.sy
     fn unindexed_files(scope: core.TenantScope, snapshot_id: i64) -> Vec<UnindexedFile> fails { StoreError } { sq_unindexed_files(cfg, scope, snapshot_id)? }
     fn diff_inputs(scope: core.TenantScope, from_snapshot: i64, to_snapshot: i64) -> DiffInputs fails { StoreError } { sq_diff_inputs(cfg, scope, from_snapshot, to_snapshot)? }
 
-    fn enqueue_job(scope: core.TenantScope, input: JobInput) -> Enqueued fails { StoreError } { sq_enqueue_job(cfg, scope, input)? }
+    fn admit_job(scope: core.TenantScope, input: JobInput, capacity: u64) -> Enqueued fails { StoreError } { sq_enqueue_job(cfg, scope, input, capacity)? }
+    fn retry_job(scope: core.TenantScope, id: i64, actor: str, reason: str, capacity: u64) -> i64 fails { StoreError } { sq_retry_job(cfg, scope, id, actor, reason, capacity)? }
+    fn enqueue_job(scope: core.TenantScope, input: JobInput) -> Enqueued fails { StoreError } { sq_enqueue_job(cfg, scope, input, std.u64.MAX)? }
     fn claim_job(scope: core.TenantScope, owner: str, lease_seconds: u64, now: u64) -> Option<JobRow> fails { StoreError } { sq_claim_job(cfg, scope, owner, lease_seconds, now)? }
     fn heartbeat_job(scope: core.TenantScope, id: i64, owner: str, lease_seconds: u64, now: u64) -> Heartbeat fails { StoreError } { sq_heartbeat_job(cfg, scope, id, owner, lease_seconds, now)? }
     fn finish_job(scope: core.TenantScope, id: i64, owner: str, error: Option<str>, retryable: bool, now: u64) -> str fails { StoreError } { sq_finish_job(cfg, scope, id, owner, error, retryable, now)? }
+    fn transition_job(scope: core.TenantScope, id: i64, action: str, actor: str, reason: str) -> JobTransition fails { StoreError } { sq_transition_job(cfg, scope, id, action, actor, reason)? }
     fn cancel_job(scope: core.TenantScope, id: i64, reason: str) -> str fails { StoreError } { sq_cancel_job(cfg, scope, id, reason)? }
     fn supersede_job(scope: core.TenantScope, id: i64, reason: str) -> str fails { StoreError } { sq_supersede_job(cfg, scope, id, reason)? }
     fn bulk_cancel_jobs(scope: core.TenantScope, ids: Vec<i64>, reason: str, actor: str) -> BulkCancelResult fails { StoreError } { sq_bulk_cancel_jobs(cfg, scope, ids, reason, actor)? }
@@ -126,6 +133,61 @@ pub layer Store.Sqlite(move cfg: SqliteConfig): Store needs { std.sys.Fs, std.sy
     fn pending_embeddings_due(scope: core.TenantScope, model_revision: str, limit: u64, now: u64) -> Vec<PendingEmbedding> fails { StoreError } { sq_pending_embeddings_due(cfg, scope, model_revision, limit, now)? }
 
     fn put_credential(scope: core.TenantScope, input: CredentialInput) -> i64 fails { StoreError } { sq_put_credential(cfg, scope, input)? }
+    fn get_credential(scope: core.TenantScope, id: i64) -> Option<CredentialRow> fails { StoreError } { sq_get_credential(cfg, scope, id)? }
+    fn list_credentials(scope: core.TenantScope, kind: str) -> Vec<CredentialRow> fails { StoreError } { sq_list_credentials(cfg, scope, kind)? }
+    fn find_credential_auth(prefix: str) -> Option<CredentialRow> fails { StoreError } { sq_find_credential_auth(cfg, prefix)? }
+    fn touch_credential(scope: core.TenantScope, id: i64, at: u64) -> bool fails { StoreError } { sq_touch_credential(cfg, scope, id, at)? }
+    fn update_credential_config(scope: core.TenantScope, actor: str, id: i64, scopes: str, mode: str, tool_config_json: str) -> bool fails { StoreError } { sq_update_credential_config(cfg, scope, actor, id, scopes, mode, tool_config_json)? }
+    fn revoke_credential(scope: core.TenantScope, id: i64, at: u64) -> bool fails { StoreError } { sq_revoke_credential(cfg, scope, id, at)? }
+
+    fn create_session(scope: core.TenantScope, input: SessionInput) -> i64 fails { StoreError } { sq_create_session(cfg, scope, input)? }
+    fn find_session_auth(session_hash: str) -> Option<SessionRow> fails { StoreError } { sq_find_session_auth(cfg, session_hash)? }
+    fn touch_session(scope: core.TenantScope, id: i64, at: u64) -> bool fails { StoreError } { sq_touch_session(cfg, scope, id, at)? }
+    fn rotate_session_csrf(scope: core.TenantScope, id: i64, csrf_hash: str, at: u64) -> bool fails { StoreError } { sq_rotate_session_csrf(cfg, scope, id, csrf_hash, at)? }
+    fn revoke_session(scope: core.TenantScope, id: i64, at: u64) -> bool fails { StoreError } { sq_revoke_session(cfg, scope, id, at)? }
+
+    fn put_oauth_client(input: OAuthClientInput) -> OAuthClientRow fails { StoreError } { sq_put_oauth_client(cfg, input)? }
+    fn find_oauth_client(client_id: str) -> Option<OAuthClientRow> fails { StoreError } { sq_find_oauth_client(cfg, client_id)? }
+    fn prune_oauth_clients(now: u64) -> u64 fails { StoreError } { sq_prune_oauth_clients(cfg, now)? }
+    fn put_cimd_cache(input: CimdCacheRow) -> bool fails { StoreError } { sq_put_cimd_cache(cfg, input)? }
+    fn find_cimd_cache(client_id: str) -> Option<CimdCacheRow> fails { StoreError } { sq_find_cimd_cache(cfg, client_id)? }
+    fn put_oauth_grant(scope: core.TenantScope, input: OAuthGrantInput) -> i64 fails { StoreError } { sq_put_oauth_grant(cfg, scope, input)? }
+    fn get_oauth_grant(scope: core.TenantScope, id: i64) -> Option<OAuthGrantRow> fails { StoreError } { sq_get_oauth_grant(cfg, scope, id)? }
+    fn find_oauth_grant_by_credential(scope: core.TenantScope, credential_id: i64) -> Option<OAuthGrantRow> fails { StoreError } { sq_find_oauth_grant_by_credential(cfg, scope, credential_id)? }
+    fn revoke_oauth_grant(scope: core.TenantScope, id: i64, at: u64) -> bool fails { StoreError } { sq_revoke_oauth_grant(cfg, scope, id, at)? }
+    fn put_consent_request(scope: core.TenantScope, input: ConsentRequestInput) -> i64 fails { StoreError } { sq_put_consent_request(cfg, scope, input)? }
+    fn get_consent_request(scope: core.TenantScope, request_hash: str) -> Option<ConsentRequestRow> fails { StoreError } { sq_get_consent_request(cfg, scope, request_hash)? }
+    fn decide_consent(scope: core.TenantScope, request_hash: str, session_hash: str, decision: str, now: u64, code: Option<AuthCodeInput>) -> ConsentOutcome fails { StoreError } { sq_decide_consent(cfg, scope, request_hash, session_hash, decision, now, code)? }
+    fn put_auth_code(scope: core.TenantScope, input: AuthCodeInput) -> i64 fails { StoreError } { sq_put_auth_code(cfg, scope, input)? }
+    fn find_auth_code_auth(code_hash: str) -> Option<AuthCodeRow> fails { StoreError } { sq_find_auth_code_auth(cfg, code_hash)? }
+    fn exchange_auth_code(code_hash: str, now: u64, input: OAuthExchangeInput) -> Option<OAuthTokenPair> fails { StoreError } { sq_exchange_auth_code(cfg, code_hash, now, input)? }
+    fn find_oauth_token_auth(token_hash: str) -> Option<OAuthTokenRow> fails { StoreError } { sq_find_oauth_token_auth(cfg, token_hash)? }
+    fn rotate_refresh_token(token_hash: str, client_id: str, new_access: OAuthTokenRecord, new_refresh: OAuthTokenRecord, now: u64) -> RefreshOutcome fails { StoreError } { sq_rotate_refresh_token(cfg, token_hash, client_id, new_access, new_refresh, now)? }
+    fn revoke_oauth_token(token_hash: str, now: u64) -> bool fails { StoreError } { sq_revoke_oauth_token(cfg, token_hash, now)? }
+
+    fn get_settings(scope: core.TenantScope, key: str) -> Option<str> fails { StoreError } { sq_get_settings(cfg, scope, key)? }
+    fn put_settings(scope: core.TenantScope, key: str, json: str, at: u64, by: str) -> bool fails { StoreError } { sq_put_settings(cfg, scope, key, json, at, by)? }
+
+    fn list_sources(scope: core.TenantScope) -> Vec<SourceRow> fails { StoreError } { sq_list_sources(cfg, scope)? }
+    fn source_by_locator(scope: core.TenantScope, kind: str, locator: str) -> Option<SourceRow> fails { StoreError } { sq_source_by_locator(cfg, scope, kind, locator)? }
+    fn last_config_time(scope: core.TenantScope, id: str) -> Option<str> fails { StoreError } { sq_last_config_time(cfg, scope, id)? }
+    fn get_source(scope: core.TenantScope, id: i64) -> Option<SourceRow> fails { StoreError } { sq_get_source(cfg, scope, id)? }
+    fn create_source(scope: core.TenantScope, input: AdminSourceInput) -> SourceRow fails { StoreError } { sq_create_source(cfg, scope, input)? }
+    fn update_source(scope: core.TenantScope, id: i64, input: AdminSourceUpdate) -> Option<SourceRow> fails { StoreError } { sq_update_source(cfg, scope, id, input)? }
+    fn set_source_enabled(scope: core.TenantScope, id: i64, enabled: bool, actor: str) -> Option<SourceRow> fails { StoreError } { sq_set_source_enabled(cfg, scope, id, enabled, actor)? }
+    fn job_page(scope: core.TenantScope, status: str, before: i64, limit: u64) -> Vec<JobRow> fails { StoreError } { sq_job_page(cfg, scope, status, before, limit)? }
+    fn indexed_versions(scope: core.TenantScope, library_id: i64) -> Vec<IndexedVersion> fails { StoreError } { sq_indexed_versions(cfg, scope, library_id)? }
+    fn requirements(scope: core.TenantScope, library_id: i64, version_id: i64) -> Vec<Requirement> fails { StoreError } { sq_requirements(cfg, scope, library_id, version_id)? }
+    fn recipe_rows(scope: core.TenantScope) -> Vec<RecipeRow> fails { StoreError } { sq_recipe_rows(cfg, scope)? }
+    fn releases(scope: core.TenantScope, library_id: i64) -> Vec<ReleaseRow> fails { StoreError } { sq_releases(cfg, scope, library_id)? }
+    fn list_jobs(scope: core.TenantScope) -> Vec<JobRow> fails { StoreError } { sq_list_jobs(cfg, scope)? }
+    fn list_audit(scope: core.TenantScope, target_kind: str) -> Vec<AuditEventRow> fails { StoreError } { sq_list_audit(cfg, scope, target_kind)? }
+    fn list_library_versions(scope: core.TenantScope, library_id: i64) -> Vec<VersionRow> fails { StoreError } { sq_list_library_versions(cfg, scope, library_id)? }
+    fn find_library_version(scope: core.TenantScope, library_id: i64, normalized_version: str) -> Option<VersionRow> fails { StoreError } { sq_find_library_version(cfg, scope, library_id, normalized_version)? }
+    fn find_snapshot(scope: core.TenantScope, id: i64) -> Option<SnapshotRow> fails { StoreError } { sq_find_snapshot(cfg, scope, id)? }
+    fn snapshot_documents(scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64) -> Vec<DocumentRow> fails { StoreError } { sq_snapshot_documents(cfg, scope, snapshot_id, offset, limit)? }
+    fn ranked_documents(scope: core.TenantScope, snapshot_id: i64, offset: u64, limit: u64, language: str) -> Vec<DocumentRow> fails { StoreError } { sq_ranked_documents(cfg, scope, snapshot_id, offset, limit, language)? }
+    fn list_change_events(scope: core.TenantScope, library_id: i64) -> Vec<ChangeEventRow> fails { StoreError } { sq_list_change_events(cfg, scope, library_id)? }
 
     fn count_rows(table: str) -> u64 fails { StoreError } { sq_count_rows(cfg, table)? }
     fn bypass_mutation_accepted(table: str, mutation: Mutation) -> bool { sq_bypass_mutation(cfg, table, mutation) ?? false }

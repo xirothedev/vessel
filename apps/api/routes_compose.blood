@@ -1,0 +1,90 @@
+namespace vessel_api
+
+pub fn handle_composition(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, WorkspaceReader, std.sys.Clock } {
+    let auth_opt = resolve_rest_auth(req, cfg)
+    let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
+    if !is_json_content(req) { return err_code("invalid_request", "application/json content-type required", rid) }
+    let text = body_text(req) ?? return err_code("invalid_request", "invalid body", rid)
+    if text.trim().len() == 0u64 { return err_code("invalid_manifest", "request body is required", rid) }
+    let doc = decode_doc(text.clone()) ?? return err_code("invalid_manifest", "malformed JSON body", rid)
+    if !doc.root().is_object() { return err_code("invalid_manifest", "body must be an object", rid) }
+    let requested = doc_strs(text, "requested") ?? []
+    let manifests: Vec<resolver.ManifestInput> = try {
+        let raw = doc_raw(text, "manifests")
+        if raw == "null" { [] } else { std.json.decode<Vec<resolver.ManifestInput>>(raw)? }
+    } catch { std.json.Bad { .. } => return err_code("invalid_manifest", "manifests must be an array of {path, ecosystem, content}", rid) }
+    let lockfiles: Vec<resolver.LockfileInput> = try {
+        let raw = doc_raw(text, "lockfiles")
+        if raw == "null" { [] } else { std.json.decode<Vec<resolver.LockfileInput>>(raw)? }
+    } catch { std.json.Bad { .. } => return err_code("invalid_manifest", "lockfiles must be an array of {path, ecosystem, content}", rid) }
+    let ws_path: Option<str> = match doc_str(text, "workspacePath") {
+        .Some(v) => Option.Some(v),
+        .None => match doc_str(text, "workspace_path") {
+            .Some(v) => Option.Some(v),
+            .None => doc_str(text, "workspace"),
+        },
+    }
+    if ws_path is .Some(path) {
+        try { workspace_inputs(path, cfg, mut manifests, mut lockfiles)? } catch { err => return err_code(err.code(), "workspace files unavailable or outside allowed roots", rid) }
+    }
+    if requested.len() > resolver.MAX_INLINE_FILES { return err_code("payload_too_large", "too many requested packages", rid) }
+    if requested.len() == 0u64 && manifests.len() == 0u64 && lockfiles.len() == 0u64 {
+        return err_code("invalid_manifest", "requested, manifests, lockfiles, or workspace is required", rid)
+    }
+    let hosted = cfg.profile == DeploymentProfile.Hosted
+    let body_req = resolver.CompositionRequest {
+        requested, manifests, lockfiles, hosted, allowed_roots: cfg.allowed_roots.clone(), workspace_path: ws_path,
+    }
+    let body = try { indexed.composition(auth.scope, body_req, rid)? } catch { err => return err_code(err.code(), err.message(), rid) }
+    store.Store.record_usage(auth.scope, "composition.resolve", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
+    json_ok(200u16, body)
+}
+
+pub fn handle_upgrade_guide(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth_opt = resolve_rest_auth(req, cfg)
+    let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
+    let pairs = query_pairs(req)
+    let library = query_get(pairs, "libraryId") ?? (query_get(pairs, "library") ?? (query_get(pairs, "canonicalId") ?? ""))
+    if library.trim().len() == 0u64 { return err_code("invalid_id", "libraryId is required", rid) }
+    let from_raw = query_get(pairs, "fromVersion") ?? query_get(pairs, "from") ?? ""
+    if from_raw.trim().len() == 0u64 { return err_code("invalid_request", "fromVersion is required", rid) }
+    let to_raw: Option<str> = match query_get(pairs, "toVersion") {
+        .Some(v) => Option.Some(v),
+        .None => query_get(pairs, "to"),
+    }
+    let page = parse_u64_text(query_get(pairs, "page") ?? "1") ?? 0u64
+    let body = try { indexed.guide_page(auth.scope, library, from_raw, to_raw, page, rid)? } catch { err => return err_code(err.code(), err.message(), rid) }
+    store.Store.record_usage(auth.scope, "upgrade.guide", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
+    json_ok(200u16, body)
+}
+
+pub fn handle_plan_preview(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let auth_opt = resolve_rest_auth(req, cfg)
+    let auth = match auth_opt { .Some(v) => v, .None => return err_code("unauthorized", "authentication required", rid) }
+    if !allows_scope(auth, "api:read") { return err_code("insufficient_scope", "api:read scope required", rid) }
+    if !is_json_content(req) { return err_code("invalid_request", "application/json content-type required", rid) }
+    let text = body_text(req) ?? return err_code("invalid_request", "invalid body", rid)
+    let doc = decode_doc(text.clone()) ?? return err_code("invalid_request", "malformed JSON body", rid)
+    if !doc.root().is_object() { return err_code("invalid_request", "body must be an object", rid) }
+    if body_has_key(text, "workspace") || body_has_key(text, "workspacePath") || body_has_key(text, "workspace_path") { return err_code("workspace_path_denied", "preview accepts indexed evidence only", rid) }
+    for key in ["fromVersion", "from_version", "toVersion", "to_version"] {
+        if doc.root().get(key) is .Some(node) { if !node.is_null() && !node.is_str() { return err_code("invalid_request", "version must be a string", rid) } }
+    }
+    let target_lib = doc_str(text, "target_library") ?? (doc_str(text, "targetLibrary") ?? (doc_str(text, "libraryId") ?? ""))
+    if target_lib.trim().len() == 0u64 { return err_code("invalid_request", "targetLibrary or libraryId is required", rid) }
+    let target_eco = doc_str(text, "target_ecosystem") ?? (doc_str(text, "targetEcosystem") ?? "npm")
+    let from_version: Option<str> = match doc_str(text, "from_version") {
+        .Some(v) => Option.Some(v),
+        .None => doc_str(text, "fromVersion"),
+    }
+    let to_version: Option<str> = match doc_str(text, "to_version") {
+        .Some(v) => Option.Some(v),
+        .None => doc_str(text, "toVersion"),
+    }
+    let cid = if target_lib.starts_with("/") || target_lib.contains(":/") { target_lib } else { "/$target_eco/$target_lib" }
+    let body = try { indexed.preview(auth.scope, cid, from_version, to_version, rid)? } catch { err => return err_code(err.code(), err.message(), rid) }
+    store.Store.record_usage(auth.scope, "upgrade.plan-preview", 0, now_sec()) ?? return err_code("internal", "usage unavailable", rid)
+    json_ok(200u16, body)
+}

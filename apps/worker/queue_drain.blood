@@ -50,8 +50,13 @@ pub fn execute_claimed(scope: core.TenantScope, job: store.JobRow, owner: str, l
             let finished = store.Store.finish_job(scope, job.id, owner, .None, false, now + 1)?
             TickResult { claimed: true, job_id: job.id, state: finished }
         }
-        .Err(_) => {
-            let finished = store.Store.finish_job(scope, job.id, owner, .Some("ingest_error"), true, now + 1)?
+        .Err(err) => {
+            let code = match err {
+                store.StoreError.Unsupported { .. } => "source_adapter_required",
+                store.StoreError.Conflict { .. } => "invalid_source_job",
+                _ => "ingest_error",
+            }
+            let finished = store.Store.finish_job(scope, job.id, owner, .Some(code.clone()), code == "ingest_error", now + 1)?
             TickResult { claimed: true, job_id: job.id, state: finished }
         }
     }

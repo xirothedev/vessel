@@ -1,0 +1,159 @@
+namespace vessel_api
+
+pub fn valid_pkce_value(s: str) -> bool {
+    if s.len() < 43u64 || s.len() > 128u64 { return false }
+    for c in s.chars() {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn redirect_origin(uri: str) -> str {
+    let low = uri.lower()
+    let start = if low.starts_with("https://") { 8u64 } else if low.starts_with("http://") { 7u64 } else { 0u64 }
+    if start == 0u64 { return "" }
+    let rest = uri[start..uri.len()].clone()
+    let slash = rest.find("/") ?? rest.find("?") ?? rest.len()
+    "${uri[0..start]}${rest[0..slash]}"
+}
+
+pub fn append_query(base: str, params: Vec<(str, str)>) -> str {
+    let out = base.clone()
+    let sep = if params.len() > 0 { if out.contains("?") { "&" } else { "?" } } else { "" }
+    out.push(sep)
+    for i in 0..params.len() {
+        if i > 0u64 { out.push("&") }
+        std.url.encode_form(mut out, params[i].0.clone())
+        out.push("=")
+        std.url.encode_form(mut out, params[i].1.clone())
+    }
+    out
+}
+
+pub fn redirect_response(location: str, body: str) -> http.Response {
+    json_no_store(302u16, body)
+        .with_header("Location", location)
+}
+
+fn authorize_validation_error(code: str, desc: str) -> http.Response {
+    oauth_error(400u16, code, desc)
+}
+
+fn pairs_duplicate(pairs: Vec<(str, str)>) -> bool {
+    for i in 0..pairs.len() {
+        for j in (i + 1u64)..pairs.len() {
+            if pairs[i].0 == pairs[j].0 { return true }
+        }
+    }
+    false
+}
+
+fn state_valid(state: Option<str>) -> bool {
+    match state {
+        .Some(st) => {
+            if st.len() > 512u64 { return false }
+            for c in st.chars() { if c < 32u32 || c == 127u32 { return false } }
+            true
+        },
+        .None => true,
+    }
+}
+
+fn safe_authorize_return(q: Vec<(str, str)>) -> str {
+    let pairs: Vec<(str, str)> = []
+    for key in ["response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "scope", "state", "resource", "mode"] {
+        match query_get(q, key) {
+            .Some(v) => pairs.push((key.clone(), v)),
+            .None => (),
+        }
+    }
+    let out = "/oauth/authorize"
+    append_query(out, pairs)
+}
+
+fn requested_tool_config() -> ToolConfig {
+    ToolConfig { allowlist: DEFAULT_TOOLS.clone(), experimental: [], all_experimental: false }
+}
+
+fn authorize_params(req: http.Request, is_post: bool) -> Option<Vec<(str, str)>> {
+    if !is_post { return Option.Some(query_pairs(req)) }
+    if !is_form_content(req) { return Option.None }
+    let body = body_text(req) ?? return Option.None
+    Option.Some(http.Form.parse(body))
+}
+
+fn authorization_error_redirect(cfg: ApiConfig, redirect_uri: str, state: Option<str>, code: str, desc: str) -> http.Response {
+    let params: Vec<(str, str)> = [("error", code.clone()), ("error_description", desc.clone()), ("iss", cfg.issuer.clone())]
+    match state { .Some(st) => params.push(("state", st.clone())), .None => () }
+    let loc = append_query(redirect_uri, params)
+    let body = "{\"status\":\"error\",\"redirect_url\":${jq(loc)}}"
+    redirect_response(loc, body)
+}
+
+pub fn handle_oauth_authorize(cfg: ApiConfig, req: http.Request, is_post: bool) -> http.Response needs { store.Store, CryptoSeam, CimdFetcher, std.sys.Clock } {
+    let pairs = authorize_params(req, is_post) ?? return authorize_validation_error("invalid_request", "form-urlencoded request required")
+    if pairs.len() > 16 || pairs_duplicate(pairs) { return authorize_validation_error("invalid_request", "duplicate authorization parameters are not accepted") }
+    let response_type = query_get(pairs, "response_type") ?? ""
+    let client_id = query_get(pairs, "client_id") ?? ""
+    let redirect_uri = query_get(pairs, "redirect_uri") ?? ""
+    let code_challenge = query_get(pairs, "code_challenge") ?? ""
+    let challenge_method = query_get(pairs, "code_challenge_method") ?? ""
+    let state_opt = query_get(pairs, "state")
+    if !state_valid(state_opt) { return authorize_validation_error("invalid_request", "state is malformed or too long") }
+    if client_id.is_empty() { return authorize_validation_error("invalid_request", "client_id is required") }
+    if redirect_uri.is_empty() { return authorize_validation_error("invalid_request", "redirect_uri is required") }
+    let client = resolve_oauth_client(client_id, cfg) ?? return authorize_validation_error("invalid_client", "unknown client")
+    if !client.redirect_uris.contains(redirect_uri.clone()) { return authorize_validation_error("invalid_redirect_uri", "redirect_uri is not registered") }
+    if response_type != "code" { return authorization_error_redirect(cfg, redirect_uri, state_opt, "unsupported_response_type", "response_type must be code") }
+    if !client.grant_types.contains("authorization_code") || !client.response_types.contains("code") {
+        return authorization_error_redirect(cfg, redirect_uri, state_opt, "unauthorized_client", "client lacks authorization_code/code response")
+    }
+    let resource = query_get(pairs, "resource") ?? cfg.resource.clone()
+    if resource != cfg.resource { return authorization_error_redirect(cfg, redirect_uri, state_opt, "invalid_target", "resource must be the canonical /mcp resource") }
+    if challenge_method != "S256" { return authorization_error_redirect(cfg, redirect_uri, state_opt, "invalid_request", "code_challenge_method must be S256") }
+    if code_challenge.len() != 43 || code_challenge.contains(".") || code_challenge.contains("~") || !valid_pkce_value(code_challenge) { return authorization_error_redirect(cfg, redirect_uri, state_opt, "invalid_request", "code_challenge is malformed") }
+    let scope_raw = query_get(pairs, "scope") ?? "mcp:read"
+    let scopes = split_scopes(scope_raw)
+    if scopes.len() == 0u64 || !scopes_valid(scopes) || !scopes.contains("mcp:read") {
+        return authorization_error_redirect(cfg, redirect_uri, state_opt, "invalid_scope", "request only supported MCP scopes with mcp:read")
+    }
+    for s in scopes.clone() { if !MCP_SCOPES.contains(s) { return authorization_error_redirect(cfg, redirect_uri, state_opt, "invalid_scope", "MCP clients may not request REST scopes") } }
+    let mode = query_get(pairs, "mode") ?? "direct"
+    if mode != "direct" && mode != "code" { return authorization_error_redirect(cfg, redirect_uri, state_opt, "invalid_scope", "mode must be direct or code") }
+    if mode == "code" && !scopes.contains("mcp:code") { return authorization_error_redirect(cfg, redirect_uri, state_opt, "invalid_scope", "code mode requires mcp:code scope") }
+
+    let p = principal_from_session(cfg, req) ?? {
+        let return_to = safe_authorize_return(pairs)
+        let loc = "${cfg.public_origin}/sign-in?returnTo="
+        std.url.encode_component(mut loc, return_to)
+        let body = "{\"status\":\"sign_in_required\",\"redirect_url\":${jq(loc)}}"
+        return redirect_response(loc, body)
+    }
+    let policy = load_policy(p.scope, cfg.dcr_enabled)
+    if !policy.oauth_enabled { return authorization_error_redirect(cfg, redirect_uri, state_opt, "access_denied", "OAuth is disabled by tenant policy") }
+    if !scopes_allowed(scopes, policy) { return authorization_error_redirect(cfg, redirect_uri, state_opt, "invalid_scope", "requested scopes are not allowed by tenant policy") }
+    if !policy.allowed_modes.contains(mode.clone()) || (mode == "code" && !policy.code_mode_enabled) {
+        return authorization_error_redirect(cfg, redirect_uri, state_opt, "invalid_scope", "requested mode is not allowed by tenant policy")
+    }
+    let raw_session = session_from_cookie(req) ?? return authorize_validation_error("invalid_request", "session cookie missing")
+    let session_hash = sha256_hex(raw_session) ?? return authorize_validation_error("server_error", "session hashing unavailable")
+    let requested_tc = requested_tool_config()
+    if !scope_subset(scopes, p.scopes) { return authorization_error_redirect(cfg, redirect_uri, state_opt, "invalid_scope", "requested scopes exceed session authority") }
+    let effective_tc = tool_policy(requested_tc, policy)
+    let raw_request = random_token("oareq_") ?? return authorize_validation_error("server_error", "secure randomness unavailable")
+    let request_hash = sha256_hex(raw_request) ?? return authorize_validation_error("server_error", "hashing unavailable")
+    let now = now_sec()
+    let expires = now + 600u64
+    let _ = store.Store.put_consent_request(p.scope, store.ConsentRequestInput {
+        request_hash, client_id: client.client_id.clone(), client_name: client.client_name.clone(), redirect_uri, response_type: "code",
+        state: state_opt, code_challenge, code_challenge_method: "S256", resource,
+        scopes: join_scopes(scopes), mode: mode.clone(),
+        requested_tool_config_json: Option.Some(tool_config_to_json(requested_tc)),
+        effective_tool_config_json: tool_config_to_json(effective_tc), session_hash, principal_subject: p.subject.clone(), created_at: now, expires_at: expires,
+    }) ?? return authorize_validation_error("server_error", "could not persist consent request")
+    let loc = "${cfg.public_origin}/connect/authorize?request_id="
+    std.url.encode_component(mut loc, raw_request)
+    let body = "{\"status\":\"consent_required\",\"request_id\":${jq(raw_request)},\"redirect_url\":${jq(loc)}}"
+    redirect_response(loc, body)
+}

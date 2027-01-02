@@ -1,0 +1,142 @@
+namespace store
+
+pub fn pg_insert_family_conn(mut c: pg.Conn, scope: core.TenantScope, family: TokenFamilyInput) -> i64 needs { PgHost } fails { StoreError } {
+    let p = pg_scope_params(scope)
+    for v in [pt(family.family_hash), pi(family.grant_id), pu(family.created_at)] { p.push(v.clone()) }
+    pg_insert(mut c, "INSERT INTO oauth_token_families (tenant_id, visibility, scope_key, family_hash, grant_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", p)?
+}
+
+pub fn pg_insert_token_conn(mut c: pg.Conn, scope: core.TenantScope, rec: OAuthTokenRecord) -> OAuthTokenRow needs { PgHost } fails { StoreError } {
+    let p = pg_scope_params(scope)
+    for v in [pt(rec.token_hash), pt(rec.kind), pt(rec.family_hash), pi(rec.grant_id), poi(rec.credential_id), pt(rec.client_id), pt(rec.principal_subject), pt(rec.resource), pt(rec.scopes), pt(rec.mode), pt(rec.tool_config_json), pu(rec.created_at), pu(rec.expires_at)] { p.push(v.clone()) }
+    if rec.kind == "refresh" {
+        let until = std.num.max(rec.expires_at, rec.created_at + 2678400u64)
+        let _ = pg_run(mut c, "UPDATE oauth_clients SET expires_at = ?2 WHERE client_id = ?1 AND registration_kind = 'dcr' AND expires_at < ?2", [pt(rec.client_id), pu(until)])?
+    }
+    let id = pg_insert(mut c, "INSERT INTO oauth_tokens (tenant_id, visibility, scope_key, token_hash, kind, family_hash, grant_id, credential_id, client_id, principal_subject, resource, scopes, mode, tool_config_json, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)", p)?
+    let rs = pg_query(mut c, "SELECT ${pg_token_cols()} FROM oauth_tokens WHERE id = ?1 LIMIT 1", [pi(id)])?
+    pg_token_at(rs, 0)
+}
+
+priv fn pg_revoke_family_conn(mut c: pg.Conn, scope: core.TenantScope, family_hash: str, now: u64) needs { PgHost } fails { StoreError } {
+    let _ = pg_run(mut c, "UPDATE oauth_token_families SET revoked_at = COALESCE(revoked_at, ?3) WHERE scope_key = ?1 AND family_hash = ?2", [pt(scope.key()), pt(family_hash), pu(now)])?
+    let _ = pg_run(mut c, "UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, ?3) WHERE scope_key = ?1 AND family_hash = ?2", [pt(scope.key()), pt(family_hash), pu(now)])?
+}
+
+pub fn pg_exchange_auth_code(cfg: PgConfig, code_hash: str, now: u64, input: OAuthExchangeInput) -> Option<OAuthTokenPair> needs { PgHost } fails { StoreError } {
+    if code_hash.is_empty() { return .None }
+    let c = pg_auth_begin(cfg, "code", code_hash, "", false)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_code_cols()} FROM oauth_auth_codes WHERE code_hash = ?1 AND consumed_at IS NULL AND expires_at > ?2 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [pt(code_hash), pu(now)])?
+    if rs.len() == 0 { return .None }
+    let code = pg_code_at(rs, 0)
+    let .Some(scope) = scope_from_key(code.scope_key) else { return .None }
+    if scope == core.TenantScope.Public { return .None }
+    let .Some(owner) = pg_claim_owner(mut c, code.scope_key)? else { return .None }
+    if !auth_exchange_valid(code, input) {
+        pg_commit(mut c)?
+        return .None
+    }
+    let changed = pg_run(mut c, "UPDATE oauth_auth_codes SET consumed_at = ?2 WHERE id = ?1 AND consumed_at IS NULL AND expires_at > ?2", [pi(code.id), pu(now)])?
+    if changed <= 0 { return .None }
+    let cred_in = CredentialInput {
+        kind: input.credential.kind.clone(), label: input.credential.label.clone(), prefix: input.credential.prefix.clone(), secret_hash: input.credential.secret_hash.clone(),
+        scopes: input.credential.scopes.clone(), mode: input.credential.mode.clone(), tool_config_json: input.credential.tool_config_json.clone(),
+        created_by: code.principal_subject.clone(), expires_at: input.credential.expires_at.clone(),
+    }
+    let cred_id = pg_put_credential_row(mut c, owner, cred_in)?
+    let grant_id = pg_insert_grant_conn(mut c, owner, OAuthGrantInput {
+        client_id: code.client_id.clone(), principal_subject: code.principal_subject.clone(), resource: code.resource.clone(),
+        scopes: input.credential.scopes.clone(), mode: input.credential.mode.clone(), tool_config_json: input.credential.tool_config_json.clone(),
+        credential_id: .Some(cred_id), created_at: now,
+    })?
+    let family = TokenFamilyInput { family_hash: input.family.family_hash.clone(), grant_id, created_at: now }
+    let family_id = pg_insert_family_conn(mut c, owner, family)?
+    let access_in = OAuthTokenRecord {
+        token_hash: input.access.token_hash.clone(), kind: "access", family_hash: input.family.family_hash.clone(), grant_id,
+        credential_id: .Some(cred_id), client_id: code.client_id.clone(), principal_subject: code.principal_subject.clone(),
+        resource: code.resource.clone(), scopes: input.access.scopes.clone(), mode: input.access.mode.clone(), tool_config_json: input.access.tool_config_json.clone(),
+        created_at: now, expires_at: input.access.expires_at,
+    }
+    let refresh_in = OAuthTokenRecord {
+        token_hash: input.refresh.token_hash.clone(), kind: "refresh", family_hash: input.family.family_hash.clone(), grant_id,
+        credential_id: .Some(cred_id), client_id: code.client_id.clone(), principal_subject: code.principal_subject.clone(),
+        resource: code.resource.clone(), scopes: input.refresh.scopes.clone(), mode: input.refresh.mode.clone(), tool_config_json: input.refresh.tool_config_json.clone(),
+        created_at: now, expires_at: input.refresh.expires_at,
+    }
+    let access = pg_insert_token_conn(mut c, owner, access_in)?
+    let refresh = pg_insert_token_conn(mut c, owner, refresh_in)?
+    pg_commit(mut c)?
+    .Some(OAuthTokenPair { access, refresh, family_id })
+}
+
+pub fn pg_find_oauth_token_auth(cfg: PgConfig, token_hash: str) -> Option<OAuthTokenRow> needs { PgHost } fails { StoreError } {
+    if token_hash.is_empty() { return .None }
+    let c = pg_auth_begin(cfg, "token", token_hash, "", true)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_token_cols()} FROM oauth_tokens WHERE token_hash = ?1 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [pt(token_hash)])?
+    if rs.len() == 0 { .None } else { .Some(pg_token_at(rs, 0)) }
+}
+
+pub fn pg_rotate_refresh_token(cfg: PgConfig, token_hash: str, client_id: str, new_access: OAuthTokenRecord, new_refresh: OAuthTokenRecord, now: u64) -> RefreshOutcome needs { PgHost } fails { StoreError } {
+    if token_hash.is_empty() { return RefreshOutcome.Invalid }
+    let c = pg_auth_begin(cfg, "token", token_hash, "", false)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_token_cols()} FROM oauth_tokens WHERE token_hash = ?1 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [pt(token_hash)])?
+    if rs.len() == 0 { return RefreshOutcome.Invalid }
+    let old = pg_token_at(rs, 0)
+    if old.kind != "refresh" || old.client_id != client_id { return RefreshOutcome.Invalid }
+    if !auth_rotation_valid(old, new_access, new_refresh, client_id) {
+        pg_commit(mut c)?
+        return RefreshOutcome.Invalid
+    }
+    let .Some(scope) = scope_from_key(old.scope_key) else { return RefreshOutcome.Invalid }
+    if scope == core.TenantScope.Public { return RefreshOutcome.Invalid }
+    let .Some(owner) = pg_claim_owner(mut c, old.scope_key)? else { return RefreshOutcome.Invalid }
+    if old.used_at.is_some() {
+        pg_revoke_family_conn(mut c, owner, old.family_hash, now)?
+        pg_commit(mut c)?
+        return RefreshOutcome.Reused
+    }
+    if old.revoked_at.is_some() || old.expires_at <= now { return RefreshOutcome.Invalid }
+    let fam = pg_query(mut c, "SELECT revoked_at FROM oauth_token_families WHERE scope_key = ?1 AND family_hash = ?2 LIMIT 1", [pt(owner.key()), pt(old.family_hash)])?
+    if fam.len() == 0 || pg_cell_opt_u64(fam, 0, 0).is_some() { return RefreshOutcome.Invalid }
+    let changed = pg_run(mut c, "UPDATE oauth_tokens SET used_at = ?2 WHERE id = ?1 AND used_at IS NULL", [pi(old.id), pu(now)])?
+    if changed <= 0 {
+        pg_revoke_family_conn(mut c, owner, old.family_hash, now)?
+        pg_commit(mut c)?
+        return RefreshOutcome.Reused
+    }
+    let access_in = OAuthTokenRecord {
+        token_hash: new_access.token_hash.clone(), kind: "access", family_hash: old.family_hash.clone(), grant_id: old.grant_id,
+        credential_id: old.credential_id, client_id: old.client_id.clone(), principal_subject: old.principal_subject.clone(),
+        resource: old.resource.clone(), scopes: new_access.scopes.clone(), mode: new_access.mode.clone(), tool_config_json: new_access.tool_config_json.clone(),
+        created_at: now, expires_at: new_access.expires_at,
+    }
+    let refresh_in = OAuthTokenRecord {
+        token_hash: new_refresh.token_hash.clone(), kind: "refresh", family_hash: old.family_hash.clone(), grant_id: old.grant_id,
+        credential_id: old.credential_id, client_id: old.client_id.clone(), principal_subject: old.principal_subject.clone(),
+        resource: old.resource.clone(), scopes: new_refresh.scopes.clone(), mode: new_refresh.mode.clone(), tool_config_json: new_refresh.tool_config_json.clone(),
+        created_at: now, expires_at: new_refresh.expires_at,
+    }
+    let access = pg_insert_token_conn(mut c, owner, access_in)?
+    let refresh = pg_insert_token_conn(mut c, owner, refresh_in)?
+    pg_commit(mut c)?
+    RefreshOutcome.Rotated { access, refresh }
+}
+
+pub fn pg_revoke_oauth_token(cfg: PgConfig, token_hash: str, now: u64) -> bool needs { PgHost } fails { StoreError } {
+    if token_hash.is_empty() { return false }
+    let c = pg_auth_begin(cfg, "token", token_hash, "", false)?
+    defer pg_close(move c)
+    let rs = pg_query(mut c, "SELECT ${pg_token_cols()} FROM oauth_tokens WHERE token_hash = ?1 AND scope_key <> 'public' ORDER BY id DESC LIMIT 1", [pt(token_hash)])?
+    if rs.len() == 0 { return false }
+    let row = pg_token_at(rs, 0)
+    let .Some(scope) = scope_from_key(row.scope_key) else { return false }
+    if scope == core.TenantScope.Public { return false }
+    let .Some(owner) = pg_claim_owner(mut c, row.scope_key)? else { return false }
+    let _ = pg_run(mut c, "UPDATE oauth_tokens SET revoked_at = COALESCE(revoked_at, ?2) WHERE id = ?1", [pi(row.id), pu(now)])?
+    if row.kind == "refresh" { pg_revoke_family_conn(mut c, owner, row.family_hash, now)? }
+    pg_commit(mut c)?
+    true
+}

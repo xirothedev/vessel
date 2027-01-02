@@ -1,0 +1,123 @@
+namespace vessel_api
+
+pub fn handle_protected_resource_metadata(cfg: ApiConfig) -> http.Response {
+    let body = "{\"resource\":${jq(cfg.resource)},\"authorization_servers\":[${jq(cfg.issuer)}],\"scopes_supported\":[\"mcp:read\",\"mcp:code\"],\"bearer_methods_supported\":[\"header\"],\"resource_name\":\"Vessel MCP\",\"resource_documentation\":${jq("${cfg.public_origin}/docs")}}"
+    json_ok(200u16, body)
+}
+
+fn registration_available(cfg: ApiConfig) -> bool needs { store.Store } {
+    if !cfg.dcr_enabled { return false }
+    if cfg.profile == DeploymentProfile.Hosted { return true }
+    let policy = load_policy(core.TenantScope.LocalOwner, cfg.dcr_enabled)
+    policy.dcr_enabled && policy.registration_enabled && policy.oauth_enabled
+}
+
+pub fn handle_as_metadata(cfg: ApiConfig) -> http.Response needs { CimdFetcher, store.Store } {
+    let origin = cfg.public_origin.clone()
+    let reg = if registration_available(cfg) { ",\"registration_endpoint\":${jq("$origin/oauth/register")}".clone() } else { "" }
+    let cimd = CimdFetcher.supported()
+    let body = "{\"issuer\":${jq(origin)},\"authorization_endpoint\":${jq("$origin/oauth/authorize")},\"token_endpoint\":${jq("$origin/oauth/token")}$reg,\"revocation_endpoint\":${jq("$origin/oauth/revoke")},\"response_types_supported\":[\"code\"],\"response_modes_supported\":[\"query\"],\"grant_types_supported\":[\"authorization_code\",\"refresh_token\"],\"code_challenge_methods_supported\":[\"S256\"],\"token_endpoint_auth_methods_supported\":[\"none\"],\"revocation_endpoint_auth_methods_supported\":[\"none\"],\"client_id_metadata_document_supported\":${jbool(cimd)},\"authorization_response_iss_parameter_supported\":true,\"scopes_supported\":[\"mcp:read\",\"mcp:code\"],\"documentation\":${jq("$origin/docs")}}"
+    json_ok(200u16, body)
+}
+
+fn dcr_keys() -> Vec<str> {
+    ["client_name", "redirect_uris", "grant_types", "response_types", "token_endpoint_auth_method", "scope", "client_uri", "logo_uri", "contacts", "software_id", "software_version"]
+}
+
+fn valid_metadata_uri(raw: str) -> bool {
+    raw.starts_with("https://") && redirect_uri_valid(raw)
+}
+
+pub fn handle_oauth_register(cfg: ApiConfig, req: http.Request, rid: str) -> http.Response needs { ApiState, store.Store, CryptoSeam, std.sys.Clock } {
+    if !ApiState.allow_request("oauth:register", std.sys.Clock.now()) {
+        return oauth_error(429u16, "temporarily_unavailable", "client registration rate limit exceeded")
+    }
+    if !registration_available(cfg) { return err_code("registration_disabled", "dynamic client registration is disabled", rid) }
+    if !is_json_content(req) { return err_code("invalid_client_metadata", "JSON content-type required", rid) }
+    let body = body_text(req) ?? return err_code("invalid_client_metadata", "invalid client metadata", rid)
+    let _ = match strict_json_object(body.clone(), dcr_keys()) { .Some(v) => v, .None => return err_code("invalid_client_metadata", "client metadata must be an object with known, non-duplicate keys", rid) }
+    let name = doc_str(body, "client_name") ?? return err_code("invalid_client_metadata", "client_name is required", rid)
+    if name.trim().len() == 0u64 || name.len() > 128u64 || has_control_chars(name) {
+        return err_code("invalid_client_metadata", "client_name must be 1..128 printable chars", rid)
+    }
+    let uris_raw = doc_strs(body, "redirect_uris") ?? return err_code("invalid_client_metadata", "redirect_uris must be a string array", rid)
+    if uris_raw.len() == 0u64 || uris_raw.len() > 16u64 { return err_code("invalid_client_metadata", "redirect_uris must contain 1..16 entries", rid) }
+    let uris_seen: Vec<str> = []
+    for u in uris_raw.clone() {
+        if has_control_chars(u) || !redirect_uri_valid(u) || uris_seen.contains(u.clone()) {
+            return err_code("invalid_redirect_uri", "redirect_uris must be unique HTTPS or explicit loopback http URIs", rid)
+        }
+        uris_seen.push(u.clone())
+    }
+    if body_has_key(body, "token_endpoint_auth_method") {
+        match doc_str(body, "token_endpoint_auth_method") {
+            .Some(m) => if m != "none" { return err_code("invalid_client_metadata", "public clients only (none)", rid) },
+            .None => return err_code("invalid_client_metadata", "token_endpoint_auth_method must be a string", rid),
+        }
+    }
+    let grants: Vec<str> = match doc_strs(body, "grant_types") {
+        .Some(v) => {
+            if v.len() == 0u64 || !unique_all(v) { return err_code("invalid_client_metadata", "grant_types must be unique and non-empty", rid) }
+            for g in v.clone() { if g != "authorization_code" && g != "refresh_token" { return err_code("invalid_client_metadata", "unsupported grant_type", rid) } }
+            if !v.contains("authorization_code") { return err_code("invalid_client_metadata", "authorization_code grant required", rid) }
+            v
+        },
+        .None => {
+            if body_has_key(body, "grant_types") { return err_code("invalid_client_metadata", "grant_types must be a string array", rid) }
+            default_grants()
+        },
+    }
+    let responses: Vec<str> = match doc_strs(body, "response_types") {
+        .Some(v) => {
+            if v.len() != 1u64 || v[0] != "code" || !grants.contains("authorization_code") {
+                return err_code("invalid_client_metadata", "response_types must contain only code", rid)
+            }
+            v
+        },
+        .None => {
+            if body_has_key(body, "response_types") { return err_code("invalid_client_metadata", "response_types must be a string array", rid) }
+            default_responses()
+        },
+    }
+    let scope: Option<str> = match doc_str(body, "scope") {
+        .Some(s) => {
+            for part in s.split(" ") { if part.trim().len() > 0u64 && !MCP_SCOPES.contains(part.trim().clone()) { return err_code("invalid_scope", "unsupported scope", rid) } }
+            let parsed = requested_mcp_scopes(s) ?? return err_code("invalid_scope", "scope is malformed or unsupported", rid)
+            Option.Some(join_scopes(parsed))
+        },
+        .None => {
+            if body_has_key(body, "scope") { return err_code("invalid_scope", "scope must be a string", rid) }
+            Option.None
+        },
+    }
+    for uri_key in ["client_uri", "logo_uri"] {
+        if body_has_key(body, uri_key) {
+            let v = doc_str(body, uri_key) ?? return err_code("invalid_client_metadata", "metadata URI must be a string", rid)
+            if !valid_metadata_uri(v) { return err_code("invalid_client_metadata", "metadata URI must be https", rid) }
+        }
+    }
+    if body_has_key(body, "contacts") {
+        let contacts = doc_strs(body, "contacts") ?? return err_code("invalid_client_metadata", "contacts must be a string array", rid)
+        if contacts.len() > 8u64 { return err_code("invalid_client_metadata", "contacts must contain at most 8 entries", rid) }
+        for c in contacts { if c.trim().len() == 0u64 || c.len() > 256u64 || has_control_chars(c) { return err_code("invalid_client_metadata", "contact entry is malformed", rid) } }
+    }
+    for id_key in ["software_id", "software_version"] {
+        if body_has_key(body, id_key) {
+            let v = doc_str(body, id_key) ?? return err_code("invalid_client_metadata", "metadata field must be a string", rid)
+            if v.trim().len() == 0u64 || v.len() > 128u64 || has_control_chars(v) { return err_code("invalid_client_metadata", "metadata field is malformed", rid) }
+        }
+    }
+    let now = now_sec()
+    let cid = random_token("dcr_") ?? return err_code("internal", "secure randomness unavailable", rid)
+    let exp = now + 2678400u64
+    let _ = store.Store.prune_oauth_clients(now) ?? 0u64
+    let row = store.Store.put_oauth_client(store.OAuthClientInput {
+        client_id: cid.clone(), client_name: name.trim().clone(),
+        redirect_uris_json: jstr_array(uris_raw), grant_types: join_scopes(grants),
+        response_types: join_scopes(responses), token_endpoint_auth_method: "none",
+        registration_kind: "dcr", created_at: now, expires_at: Option.Some(exp),
+    }) ?? return err_code("conflict", "could not register client", rid)
+    let scope_json = match scope { .Some(s) => ",\"scope\":${jq(s)}".clone(), .None => "" }
+    let out = "{\"client_id\":${jq(row.client_id)},\"client_id_issued_at\":$now,\"client_name\":${jq(row.client_name)},\"redirect_uris\":${jstr_array(uris_raw)},\"grant_types\":${jstr_array(grants)},\"response_types\":${jstr_array(responses)},\"token_endpoint_auth_method\":\"none\",\"registration_kind\":\"dcr\"$scope_json}"
+    json_no_store(201u16, out)
+}

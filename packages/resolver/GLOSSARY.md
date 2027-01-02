@@ -17,4 +17,4 @@ Resolved domain terms for this context. Keep definitions free of implementation 
 - **Candidate**: A ranked fuzzy suggestion for an unresolved name; it never resolves a library on its own.
 - **Resolution precedence**: The fixed global order for resolving a name: canonical ID, then exact active alias or package name, then ranked candidates; fuzzy matches never auto-resolve. Storage-backed alias rows are read through the same order in every backend.
 
-- **Alias resolution follow-up**: Composition currently canonicalizes package names deterministically (`/ecosystem/package`). Wiring registry alias/`AliasView` resolution into the shared request contract is deferred to #30 transport integration; alias lookup remains available in `resolver.alias`.
+- **Composition lookup**: The indexed package tries a canonical identity and then scoped alias resolution before selecting active versions.

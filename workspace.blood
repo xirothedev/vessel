@@ -9,6 +9,7 @@ Workspace {
         "packages/store/bench",
         "packages/ingest",
         "packages/resolver",
+        "packages/indexed",
         "packages/search",
         "packages/codemod",
     ]
@@ -16,5 +17,6 @@ Workspace {
     grants: [
         Grant { via: ["pg", "tls"], caps: [.Fs] }
         Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
     ]
 }

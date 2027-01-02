@@ -24,7 +24,7 @@ test "postgres logical backup restores data, excludes secrets and rebuilds deriv
         provide { Store.Pg(move f.cfg.clone()) } {
             let _ = Store.migrate(Store.migrations())?
             seed_catalog()?
-            let _ = Store.put_credential(core.TenantScope.LocalOwner, CredentialInput { kind: "api_key", label: "ci", secret: "PLANTED-SECRET-7f3a9c2e51", created_by: "owner" })?
+            let _ = Store.put_credential(core.TenantScope.LocalOwner, CredentialInput { kind: "api_key", label: "ci", prefix: "vsl_test", secret_hash: ingest.content_hash("PLANTED-SECRET-7f3a9c2e51"), scopes: "read", mode: "read_only", tool_config_json: "{}", created_by: "owner", expires_at: .None })?
         }
         let bcfg = PgBackupConfig.standard(f.cfg)
         let report = provide { Backup.Pg(move bcfg.clone()) } { Backup.backup(dest)? }
@@ -53,8 +53,8 @@ test "postgres logical backup restores data, excludes secrets and rebuilds deriv
         assert (try { provide { Backup.Pg(move bcfg.clone()) } { Backup.restore(broken)? } }) is .Err(StoreError.Corrupt { .. })
         let newer = std.path.join(dir.path(), "newer.dump")
         std.sys.Fs.write(newer, dump)?
-        std.sys.Fs.write("$newer.meta", std.bytes.of_str("schema_version=10\nmigration_10=x"))?
-        assert (try { provide { Backup.Pg(move bcfg.clone()) } { Backup.verify(newer)? } }) is .Err(StoreError.SchemaTooNew { found: 10, supported: 9 })
+        std.sys.Fs.write("$newer.meta", std.bytes.of_str("schema_version=12\nmigration_12=x"))?
+        assert (try { provide { Backup.Pg(move bcfg.clone()) } { Backup.verify(newer)? } }) is .Err(StoreError.SchemaTooNew { found: 12, supported: 11 })
         provide { Store.Pg(move f.cfg.clone()) } { assert Store.find_library(ps, "/vercel/next.js")?.is_some() }
     }
 }

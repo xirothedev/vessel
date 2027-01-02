@@ -1,0 +1,273 @@
+namespace vessel_api
+
+pub const ACCESS_TOKEN_TTL_SECONDS: u64 = 900
+pub const REFRESH_TOKEN_TTL_SECONDS: u64 = 2592000
+
+fn token_invalid_scope(desc: str) -> http.Response {
+    oauth_error(400u16, "invalid_scope", desc)
+}
+
+fn handle_auth_code_grant(cfg: ApiConfig, pairs: Vec<(str, str)>, client: OAuthClient, client_id: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let code = match query_get(pairs, "code") { .Some(v) => v, .None => return oauth_error(400u16, "invalid_request", "code is required") }
+    if code.is_empty() { return oauth_error(400u16, "invalid_request", "code is required") }
+    let redirect_uri = match query_get(pairs, "redirect_uri") { .Some(v) => v, .None => return oauth_error(400u16, "invalid_request", "redirect_uri is required") }
+    let verifier = match query_get(pairs, "code_verifier") { .Some(v) => v, .None => return oauth_error(400u16, "invalid_request", "code_verifier is required") }
+    if !valid_pkce_value(verifier) { return oauth_error(400u16, "invalid_request", "code_verifier is malformed") }
+    let resource = query_get(pairs, "resource") ?? cfg.resource.clone()
+    if resource != cfg.resource { return oauth_error(400u16, "invalid_target", "resource must match the canonical MCP resource") }
+    if !client.grant_types.contains("authorization_code") { return oauth_error(400u16, "unauthorized_client", "client lacks authorization_code grant") }
+    let requested_scope = query_get(pairs, "scope")
+    match requested_scope.clone() {
+        .Some(raw) => if requested_mcp_scopes(raw).is_none() { return token_invalid_scope("scope is malformed or unsupported") },
+        .None => (),
+    }
+    let code_hash = sha256_hex(code) ?? return oauth_error(500u16, "server_error", "cryptographic hashing unavailable")
+    let row = match store.Store.find_auth_code_auth(code_hash) ?? return oauth_error(500u16, "server_error", "token store unavailable") {
+        .Some(r) => r,
+        .None => return oauth_error(400u16, "invalid_grant", "authorization code is invalid"),
+    }
+    let now = now_sec()
+    if row.visibility == "public" || row.scope_key == "public" || expired_or_revoked_code(row, now) {
+        return oauth_error(400u16, "invalid_grant", "authorization code is invalid or expired")
+    }
+    if row.client_id != client_id || row.redirect_uri != redirect_uri || !client.redirect_uris.contains(redirect_uri.clone()) {
+        return oauth_error(400u16, "invalid_grant", "authorization code is invalid for this client or redirect_uri")
+    }
+    if row.resource != cfg.resource || row.code_challenge_method != "S256" {
+        return oauth_error(400u16, "invalid_grant", "authorization code is bound to a different resource or challenge method")
+    }
+    let computed = pkce_s256(verifier) ?? return oauth_error(500u16, "server_error", "cryptographic hashing unavailable")
+    if !ct_equal_str(computed, row.code_challenge) {
+        return oauth_error(400u16, "invalid_grant", "PKCE verification failed")
+    }
+    let scope = scope_from_key(row.scope_key) ?? return oauth_error(400u16, "invalid_grant", "authorization code scope is invalid")
+    let session = store.Store.find_session_auth(row.session_hash) ?? return oauth_error(500u16, "server_error", "session unavailable")
+    let active = session ?? return oauth_error(400u16, "invalid_grant", "session is no longer active")
+    if active.scope_key != row.scope_key || active.principal_subject != row.principal_subject || active.revoked_at.is_some() || active.expires_at <= now {
+        return oauth_error(400u16, "invalid_grant", "session is no longer active")
+    }
+    let policy = load_policy(scope, cfg.dcr_enabled)
+    let code_scopes = split_scopes(row.scopes)
+    if !code_scopes.contains("mcp:read") || !scopes_valid(code_scopes) || !mcp_scopes_only(code_scopes) || !scopes_allowed(code_scopes, policy) {
+        return token_invalid_scope("authorized scopes are not allowed by policy")
+    }
+    if !policy.oauth_enabled { return oauth_error(400u16, "invalid_grant", "OAuth is disabled by tenant policy") }
+    if row.mode != "direct" && row.mode != "code" { return oauth_error(400u16, "invalid_grant", "authorization code mode is invalid") }
+    let granted = code_scopes.clone()
+    match requested_scope {
+        .Some(raw) => {
+            let req = requested_mcp_scopes(raw) ?? return token_invalid_scope("scope is malformed or unsupported")
+            if !scope_subset(req, code_scopes) { return token_invalid_scope("scope cannot widen beyond the authorization code") }
+            granted = req
+        },
+        .None => (),
+    }
+    let mode = row.mode.clone()
+    if mode == "code" && (!policy.code_mode_enabled || !policy.allowed_modes.contains("code") || !granted.contains("mcp:code")) {
+        mode = "direct"
+    }
+    if mode != "code" { mode = "direct"; granted = without_scope(granted, "mcp:code") }
+    if !policy.allowed_modes.contains(mode.clone()) { return token_invalid_scope("mode is disabled by tenant policy") }
+    if !scopes_allowed(granted, policy) || !granted.contains("mcp:read") {
+        return token_invalid_scope("authorized scopes are not allowed by policy")
+    }
+    let tc = parse_tool_config_strict(row.tool_config_json) ?? return oauth_error(400u16, "invalid_grant", "authorization code tool configuration is invalid")
+    if !validate_tool_config(tc, policy) { return token_invalid_scope("authorized tool configuration is not allowed by policy") }
+    let stored_scopes = join_scopes(granted)
+    let raw_access = random_token("vsoa_") ?? return oauth_error(500u16, "server_error", "secure randomness unavailable")
+    let raw_refresh = random_token("vsor_") ?? return oauth_error(500u16, "server_error", "secure randomness unavailable")
+    let family_raw = random_token("vsf_") ?? return oauth_error(500u16, "server_error", "secure randomness unavailable")
+    let access_hash = sha256_hex(raw_access) ?? return oauth_error(500u16, "server_error", "cryptographic hashing unavailable")
+    let refresh_hash = sha256_hex(raw_refresh) ?? return oauth_error(500u16, "server_error", "cryptographic hashing unavailable")
+    let family_hash = sha256_hex(family_raw) ?? return oauth_error(500u16, "server_error", "cryptographic hashing unavailable")
+    let generated = generate_credential_secret("vsg_") ?? return oauth_error(500u16, "server_error", "secure randomness unavailable")
+    let cred_raw = generated.0.clone()
+    let cred_hash = generated.1.clone()
+    let cred_prefix = cred_raw[0..12u64].clone()
+    let exchange = store.OAuthExchangeInput {
+        credential: store.CredentialInput {
+            kind: "mcp_oauth_grant", label: "OAuth grant: ${client.client_name}".clone(), prefix: cred_prefix, secret_hash: cred_hash,
+            scopes: stored_scopes.clone(), mode: mode.clone(), tool_config_json: row.tool_config_json.clone(),
+            created_by: row.principal_subject.clone(), expires_at: Option<str>.None,
+        },
+        grant: store.OAuthGrantInput {
+            client_id: client_id.clone(), principal_subject: row.principal_subject.clone(), resource: row.resource.clone(),
+            scopes: stored_scopes.clone(), mode: mode.clone(), tool_config_json: row.tool_config_json.clone(),
+            credential_id: Option.None, created_at: now,
+        },
+        family: store.TokenFamilyInput { family_hash: family_hash.clone(), grant_id: 0i64, created_at: now },
+        access: store.OAuthTokenRecord {
+            token_hash: access_hash, kind: "access", family_hash: family_hash.clone(), grant_id: 0i64, credential_id: Option.None,
+            client_id: client_id.clone(), principal_subject: row.principal_subject.clone(), resource: row.resource.clone(),
+            scopes: stored_scopes.clone(), mode: mode.clone(), tool_config_json: row.tool_config_json.clone(),
+            created_at: now, expires_at: now + ACCESS_TOKEN_TTL_SECONDS,
+        },
+        refresh: store.OAuthTokenRecord {
+            token_hash: refresh_hash, kind: "refresh", family_hash: family_hash.clone(), grant_id: 0i64, credential_id: Option.None,
+            client_id: client_id.clone(), principal_subject: row.principal_subject.clone(), resource: row.resource.clone(),
+            scopes: stored_scopes, mode: mode.clone(), tool_config_json: row.tool_config_json, created_at: now, expires_at: now + REFRESH_TOKEN_TTL_SECONDS,
+        },
+    }
+    let pair = match store.Store.exchange_auth_code(code_hash, now, exchange) ?? return oauth_error(500u16, "server_error", "token store unavailable") {
+        .Some(p) => p,
+        .None => return oauth_error(400u16, "invalid_grant", "authorization code is invalid or already used"),
+    }
+    token_response(raw_access, raw_refresh, split_scopes(pair.access.scopes), cfg.resource)
+}
+
+fn intersect_scopes(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in a {
+        if b.contains(s.clone()) && !out.contains(s.clone()) { out.push(s.clone()) }
+    }
+    out
+}
+
+fn refresh_credential(row: store.OAuthTokenRow, scope: core.TenantScope, cid: i64) -> Option<store.CredentialRow> needs { store.Store, std.sys.Clock } {
+    let cred = match store.Store.get_credential(scope, cid) ?? return .None { .Some(c) => c, .None => return .None }
+    if cred.kind != "mcp_oauth_grant" || cred.revoked_at.is_some() || expired_text(cred.expires_at) { return .None }
+    if cred.scope_key != row.scope_key || cred.tenant_id != row.tenant_id || cred.visibility != row.visibility || cred.visibility != "private" { return .None }
+    Option.Some(cred)
+}
+
+fn refresh_grant_row(row: store.OAuthTokenRow, scope: core.TenantScope, cid: i64) -> Option<store.OAuthGrantRow> needs { store.Store } {
+    let grant = match store.Store.get_oauth_grant(scope, row.grant_id) ?? return .None { .Some(g) => g, .None => return .None }
+    if grant.revoked_at.is_some() || grant.client_id != row.client_id || grant.principal_subject != row.principal_subject || grant.resource != row.resource { return .None }
+    if grant.scope_key != row.scope_key || grant.tenant_id != row.tenant_id || grant.visibility != row.visibility || grant.visibility != "private" { return .None }
+    if grant.credential_id != Option.Some(cid) { return .None }
+    Option.Some(grant)
+}
+
+fn handle_refresh_grant(cfg: ApiConfig, pairs: Vec<(str, str)>, client: OAuthClient, client_id: str) -> http.Response needs { store.Store, CryptoSeam, std.sys.Clock } {
+    let raw_refresh = match query_get(pairs, "refresh_token") { .Some(v) => v, .None => return oauth_error(400u16, "invalid_request", "refresh_token is required") }
+    if raw_refresh.is_empty() { return oauth_error(400u16, "invalid_request", "refresh_token is required") }
+    let resource = query_get(pairs, "resource") ?? cfg.resource.clone()
+    if resource != cfg.resource { return oauth_error(400u16, "invalid_target", "resource must match the canonical MCP resource") }
+    if !client.grant_types.contains("refresh_token") { return oauth_error(400u16, "unauthorized_client", "client lacks refresh_token grant") }
+    let requested_scope = query_get(pairs, "scope")
+    match requested_scope.clone() {
+        .Some(raw) => if requested_mcp_scopes(raw).is_none() { return token_invalid_scope("scope is malformed or unsupported") },
+        .None => (),
+    }
+    let hash = sha256_hex(raw_refresh) ?? return oauth_error(500u16, "server_error", "cryptographic hashing unavailable")
+    let row = match store.Store.find_oauth_token_auth(hash) ?? return oauth_error(500u16, "server_error", "token store unavailable") {
+        .Some(r) => r,
+        .None => return oauth_error(400u16, "invalid_grant", "refresh token is invalid"),
+    }
+    let now = now_sec()
+    if row.kind != "refresh" || row.client_id != client_id || row.resource != cfg.resource || row.visibility == "public" || row.scope_key == "public" || row.visibility != "private" {
+        return oauth_error(400u16, "invalid_grant", "refresh token is invalid")
+    }
+    if row.revoked_at.is_some() || row.expires_at <= now { return oauth_error(400u16, "invalid_grant", "refresh token is expired or revoked") }
+    let scope = scope_from_key(row.scope_key) ?? return oauth_error(400u16, "invalid_grant", "refresh token scope is invalid")
+    let policy = load_policy(scope, cfg.dcr_enabled)
+    if !policy.oauth_enabled { return oauth_error(400u16, "invalid_grant", "OAuth is disabled by tenant policy") }
+    let cid = match row.credential_id { .Some(v) => v, .None => return oauth_error(400u16, "invalid_grant", "refresh token is not bound to a grant credential") }
+    let cred = refresh_credential(row, scope, cid) ?? return oauth_error(400u16, "invalid_grant", "grant credential is missing, revoked, or mismatched")
+    let grant = refresh_grant_row(row, scope, cid) ?? return oauth_error(400u16, "invalid_grant", "grant is missing, revoked, or mismatched")
+    let token_scopes = split_scopes(row.scopes)
+    let grant_scopes = split_scopes(grant.scopes)
+    let cred_scopes = split_scopes(cred.scopes.clone().unwrap_or(""))
+    if !scopes_valid(token_scopes) || !scopes_valid(grant_scopes) || !scopes_valid(cred_scopes) {
+        return oauth_error(400u16, "invalid_grant", "grant scopes are invalid")
+    }
+    if !mcp_scopes_only(token_scopes) || !mcp_scopes_only(grant_scopes) || !mcp_scopes_only(cred_scopes) {
+        return oauth_error(400u16, "invalid_grant", "grant scopes are not MCP scopes")
+    }
+    let scopes = intersect_scopes(token_scopes, grant_scopes)
+    scopes = intersect_scopes(scopes, cred_scopes)
+    scopes = intersect_scopes(scopes, policy.allowed_scopes)
+    let raw_mode = row.mode.clone()
+    if raw_mode != "direct" && raw_mode != "code" { return oauth_error(400u16, "invalid_grant", "grant mode is invalid") }
+    let cred_mode = cred.mode.clone().unwrap_or("direct")
+    if cred_mode != "direct" && cred_mode != "code" { return oauth_error(400u16, "invalid_grant", "grant credential mode is invalid") }
+    let mode = raw_mode.clone()
+    if grant.mode == "direct" || cred_mode == "direct" { mode = "direct" }
+    if mode == "code" && (!policy.code_mode_enabled || !policy.allowed_modes.contains("code") || !scopes.contains("mcp:code")) {
+        mode = "direct"
+    }
+    if !policy.allowed_modes.contains(mode.clone()) { return token_invalid_scope("grant mode is disabled by tenant policy") }
+    if mode != "code" { mode = "direct"; scopes = without_scope(scopes, "mcp:code") }
+    match requested_scope {
+        .Some(raw) => {
+            let req = requested_mcp_scopes(raw) ?? return token_invalid_scope("scope is malformed or unsupported")
+            if !scope_subset(req, scopes) { return token_invalid_scope("requested scope exceeds the grant") }
+            scopes = req
+            if mode != "code" { scopes = without_scope(scopes, "mcp:code") }
+        },
+        .None => (),
+    }
+    if !scopes.contains("mcp:read") { return token_invalid_scope("grant has no usable read scope") }
+    if parse_tool_config_strict(row.tool_config_json).is_none()
+        || parse_tool_config_strict(grant.tool_config_json).is_none() {
+        return oauth_error(400u16, "invalid_grant", "grant tool configuration is malformed")
+    }
+    match cred.tool_config_json.clone() {
+        .Some(raw) => if parse_tool_config_strict(raw).is_none() { return oauth_error(400u16, "invalid_grant", "grant tool configuration is malformed") },
+        .None => (),
+    }
+    if mode == "code" && !scopes.contains("mcp:code") { mode = "direct" }
+    let stored_scopes = join_scopes(scopes)
+    let raw_access = random_token("vsoa_") ?? return oauth_error(500u16, "server_error", "secure randomness unavailable")
+    let raw_new_refresh = random_token("vsor_") ?? return oauth_error(500u16, "server_error", "secure randomness unavailable")
+    let access_hash = sha256_hex(raw_access) ?? return oauth_error(500u16, "server_error", "cryptographic hashing unavailable")
+    let refresh_hash = sha256_hex(raw_new_refresh) ?? return oauth_error(500u16, "server_error", "cryptographic hashing unavailable")
+    if access_hash == refresh_hash { return oauth_error(500u16, "server_error", "secure randomness unavailable") }
+    let new_access = store.OAuthTokenRecord {
+        token_hash: access_hash, kind: "access", family_hash: row.family_hash.clone(), grant_id: row.grant_id, credential_id: row.credential_id,
+        client_id: row.client_id.clone(), principal_subject: row.principal_subject.clone(), resource: row.resource.clone(),
+        scopes: stored_scopes.clone(), mode: mode.clone(), tool_config_json: row.tool_config_json.clone(),
+        created_at: now, expires_at: now + ACCESS_TOKEN_TTL_SECONDS,
+    }
+    let new_refresh = store.OAuthTokenRecord {
+        token_hash: refresh_hash, kind: "refresh", family_hash: row.family_hash.clone(), grant_id: row.grant_id, credential_id: row.credential_id,
+        client_id: row.client_id.clone(), principal_subject: row.principal_subject.clone(), resource: row.resource.clone(),
+        scopes: stored_scopes, mode: mode.clone(), tool_config_json: row.tool_config_json, created_at: now, expires_at: now + REFRESH_TOKEN_TTL_SECONDS,
+    }
+    match store.Store.rotate_refresh_token(hash, client_id, new_access, new_refresh, now) ?? return oauth_error(500u16, "server_error", "token store unavailable") {
+        store.RefreshOutcome.Rotated { access: _access, refresh: _refresh } => token_response(raw_access, raw_new_refresh, scopes, cfg.resource),
+        store.RefreshOutcome.Reused => oauth_error(400u16, "invalid_grant", "refresh token reuse detected; grant family revoked"),
+        store.RefreshOutcome.Invalid => oauth_error(400u16, "invalid_grant", "refresh token is invalid"),
+    }
+}
+
+pub fn handle_oauth_token(cfg: ApiConfig, req: http.Request) -> http.Response needs { store.Store, CryptoSeam, CimdFetcher, std.sys.Clock } {
+    let pairs = strict_form(req) ?? return oauth_error(400u16, "invalid_request", "application/x-www-form-urlencoded body required")
+    let grant_type = match query_get(pairs, "grant_type") { .Some(v) => v, .None => return oauth_error(400u16, "invalid_request", "grant_type is required") }
+    let client_id = match query_get(pairs, "client_id") { .Some(v) => v, .None => return oauth_error(400u16, "invalid_request", "client_id is required") }
+    if client_id.is_empty() { return oauth_error(400u16, "invalid_request", "client_id is required") }
+    let resource = query_get(pairs, "resource") ?? cfg.resource.clone()
+    if resource != cfg.resource { return oauth_error(400u16, "invalid_target", "resource must match the canonical MCP resource") }
+    let client = resolve_oauth_client(client_id, cfg) ?? return oauth_error(400u16, "invalid_client", "unknown client")
+    if grant_type == "authorization_code" { return handle_auth_code_grant(cfg, pairs, client, client_id) }
+    if grant_type == "refresh_token" { return handle_refresh_grant(cfg, pairs, client, client_id) }
+    oauth_error(400u16, "unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
+}
+
+pub fn handle_oauth_revoke(cfg: ApiConfig, req: http.Request) -> http.Response needs { store.Store, CryptoSeam, CimdFetcher, std.sys.Clock } {
+    let pairs = strict_form(req) ?? return oauth_error(400u16, "invalid_request", "application/x-www-form-urlencoded body required")
+    let token = match query_get(pairs, "token") { .Some(v) => v, .None => return oauth_error(400u16, "invalid_request", "token is required") }
+    if token.is_empty() { return oauth_error(400u16, "invalid_request", "token is required") }
+    let client_id = match query_get(pairs, "client_id") { .Some(v) => v, .None => return oauth_error(400u16, "invalid_request", "client_id is required") }
+    if client_id.is_empty() { return oauth_error(400u16, "invalid_request", "client_id is required") }
+    let hint = query_get(pairs, "token_type_hint")
+    match hint.clone() {
+        .Some(h) => if h != "access_token" && h != "refresh_token" { return oauth_error(400u16, "invalid_request", "token_type_hint must be access_token or refresh_token") },
+        .None => (),
+    }
+    match resolve_oauth_client(client_id, cfg) {
+        .Some(_) => (),
+        .None => return oauth_error(400u16, "invalid_client", "unknown client"),
+    }
+    let hash = sha256_hex(token) ?? return oauth_error(500u16, "server_error", "cryptographic hashing unavailable")
+    let now = now_sec()
+    let row_opt = store.Store.find_oauth_token_auth(hash) ?? return oauth_error(500u16, "server_error", "token store unavailable")
+    let revoked = false
+    if row_opt is .Some(row) {
+        if row.client_id == client_id && row.visibility != "public" && row.scope_key != "public" && row.visibility == "private" {
+            revoked = store.Store.revoke_oauth_token(hash, now) ?? return oauth_error(500u16, "server_error", "token store unavailable")
+        }
+    }
+    let hint_json = match hint { .Some(h) => ",\"token_type_hint\":${jq(h)}".clone(), .None => "" }
+    json_no_store(200u16, "{\"revoked\":${jbool(revoked)}$hint_json}")
+}
