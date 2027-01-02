@@ -1,99 +1,157 @@
 namespace vessel_cli
 
-priv fn err_json(code: str, message: str) -> str {
-    "{\"ok\":false,\"error\":{\"code\":\"$code\",\"message\":\"$message\"}}"
+fn problem(code: str, message: str) -> (i32, str) {
+    (exit_code_for_error(code), "{\"schemaVersion\":\"1\",\"ok\":false,\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}")
 }
 
-fn render_plan_preview_json(library_id: str, from_version: str, to_version: Option<str>) -> str {
-    let to = match to_version { .Some(v) => "\"$v\"", .None => "null" }
-    "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"upgrades\":{\"preview\":{\"targetLibrary\":\"$library_id\",\"fromVersion\":\"$from_version\",\"toVersion\":$to,\"summary\":\"Deterministic read-only preview. No model call, no apply.\",\"evidenceRefs\":[],\"findings\":[],\"warnings\":[],\"unknowns\":[],\"nextSteps\":[\"Run user-side vessel upgrade plan with your own model key to generate a plan file\"],\"citations\":[],\"applyAvailable\":false}}}"
+fn unavailable() -> (i32, str) {
+    problem("temporarily_unavailable", "Check database connectivity and permissions; run vessel doctor or init")
 }
 
-pub fn run(args: Vec<str>) -> (i32, str) {
-    let cmd = parse_command(args)
+fn usage() -> (i32, str) {
+    problem("invalid_request", "unknown command or invalid arguments; run vessel --help")
+}
+
+priv fn valid_options(args: Vec<str>, start: u64, flags: Vec<str>) -> bool {
+    if args.len() < start { return false }
+    for i in 0..start { if args[i].starts_with("-") { return false } }
+    let seen: Vec<str> = []
+    let i = start
+    while i < args.len() {
+        let key = args[i].clone()
+        if key != "--json" && key != "--non-interactive" && !flags.contains(key) { return false }
+        if key != "--manifest" && key != "--lockfile" && seen.contains(key) { return false }
+        seen.push(key.clone())
+        i += 1
+        if key != "--json" && key != "--non-interactive" && key != "--stdin" && key != "--confirm" && key != "--quiesced" {
+            if i >= args.len() || args[i].starts_with("-") || args[i].trim().is_empty() { return false }
+            i += 1
+        }
+    }
+    true
+}
+
+priv fn positive(value: str) -> bool {
+    let n = std.num.parse_i64(value) ?? return false
+    n > 0 && "$n" == value
+}
+
+priv fn validate(args: Vec<str>, cmd: Command) -> Option<(i32, str)> {
+    if cmd is .Operator { name, .. } {
+        if name == "restore" && (!valid(args, cmd) || !has_flag(args, "--confirm") || !has_flag(args, "--quiesced") || !has_flag(args, "--reason")) {
+            return .Some(problem("invalid_request", "Stop API, worker, MCP and all writers; check idle, then restore with --quiesced --confirm --reason TEXT"))
+        }
+    }
+    if !valid(args, cmd) { return .Some(usage()) }
+    if cmd is .LibraryDependents { .. } || cmd is .UpgradeGuide { .. } || cmd is .UpgradePlan { .. } {
+        if (try core.parse_canonical_id(args[2])).is_err() { return .Some(problem("invalid_id", "Use a canonical library ID")) }
+    }
+    if flag_value(args, "--limit") is .Some(n) {
+        if !positive(n) || (std.num.parse_u64(n) ?? 0) > 200 { return .Some(problem("invalid_request", "Use --limit 1 through 200")) }
+    }
+    if flag_value(args, "--reason") is .Some(reason) {
+        if reason.len() > 512 || reason.contains("\n") || reason.contains("\r") { return .Some(problem("invalid_request", "Use a single-line reason up to 512 bytes")) }
+    }
+    .None
+}
+
+priv fn operator_options(args: Vec<str>, name: str) -> bool {
+    if name == "restore" { return valid_options(args, 1, ["--file", "--confirm", "--quiesced", "--reason"]) }
+    if name == "backup" || name == "migrate" { return valid_options(args, 1, ["--file"]) }
+    if name == "init" || name == "doctor" { return valid_options(args, 1, []) }
+    if args.len() < 2 { return false }
+    let sub = args[1].clone()
+    if name == "job" {
+        if sub == "bulk-cancel" {
+            if !valid_options(args, 2, ["--state", "--library-id", "--source-kind", "--reason"]) || !has_flag(args, "--reason") { return false }
+            if flag_value(args, "--library-id") is .Some(id) { if !positive(id) { return false } }
+            if flag_value(args, "--source-kind") is .Some(kind) { if !ingest.is_supported_source_kind(kind) { return false } }
+            let state = flag_value(args, "--state") ?? ""
+            return state == "queued" || state == "running"
+        }
+        if sub == "list" { return valid_options(args, 2, []) }
+        if !positive(flag_value(args, "--id") ?? "") { return false }
+        if sub == "status" { return valid_options(args, 2, ["--id"]) }
+        return (sub == "cancel" || sub == "retry") && valid_options(args, 2, ["--id", "--reason"]) && has_flag(args, "--reason")
+    }
+    if sub == "status" || (name == "diagnostics" && sub == "audit") { return valid_options(args, 2, []) }
+    if name != "queue" { return false }
+    if sub == "estimate" { return valid_options(args, 2, ["--profile", "--pages", "--docs-site"]) && estimate(args).is_some() }
+    (sub == "pause" || sub == "resume" || sub == "drain") && valid_options(args, 2, ["--reason"]) && has_flag(args, "--reason")
+}
+
+priv fn valid(args: Vec<str>, cmd: Command) -> bool {
     match cmd {
-        Command.Help => (EXIT_OK, help_text())
-        Command.Unknown { name } => (exit_code_for_error("invalid_manifest"), err_json("invalid_manifest", "unknown command: $name"))
-        Command.LibraryDependents { library_id, version, json } => {
-            if library_id.len() == 0 { return (EXIT_USAGE, err_json("invalid_id", "library id required")) }
-            let ver = match version { .Some(v) => "\"$v\"", .None => "null" }
-            let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"libraryId\":\"$library_id\",\"version\":$ver,\"dependents\":[],\"citations\":[],\"warnings\":[{\"code\":\"preparing\",\"message\":\"No local store connected; run against Vessel API/store backend.\"}],\"nextSteps\":[]}"
-            let _ = json
-            (EXIT_OK, body)
-        }
-        Command.CompositionResolve { manifests, lockfiles, stdin, json } => {
-            if manifests.len() == 0 && lockfiles.len() == 0 && !stdin {
-                return (EXIT_USAGE, err_json("invalid_manifest", "provide --manifest/--lockfile or --stdin"))
-            }
-            let _ = manifests
-            let _ = lockfiles
-            let _ = stdin
-            let _ = json
-            (EXIT_UNAVAILABLE, err_json("preparing", "composition resolve requires runtime file I/O wiring; use API endpoint /api/composition/resolve"))
-        }
-        Command.UpgradeGuide { library_id, from_version, to_version, json } => {
-            if library_id.len() == 0 || from_version.len() == 0 { return (EXIT_USAGE, err_json("invalid_manifest", "libraryId and --from required")) }
-            let to = match to_version { .Some(v) => "\"$v\"", .None => "null" }
-            let body = "{\"schemaVersion\":\"1\",\"schemaId\":\"vessel.answer/v1\",\"status\":\"ok\",\"upgrades\":{\"guide\":{\"targetLibrary\":\"$library_id\",\"fromVersion\":\"$from_version\",\"toVersion\":$to,\"breaking\":[],\"deprecations\":[],\"behaviorChanges\":[],\"citations\":[],\"warnings\":[{\"code\":\"preparing\",\"message\":\"No local store connected; run against Vessel API/store backend.\"}]}}}"
-            let _ = json
-            (EXIT_OK, body)
-        }
-        Command.UpgradePlan { library_id, from_version, to_version, json } => {
-            if library_id.len() == 0 || from_version.len() == 0 { return (EXIT_USAGE, err_json("invalid_manifest", "libraryId and --from required")) }
-            let _ = json
-            (EXIT_OK, render_plan_preview_json(library_id, from_version, to_version))
-        }
-        Command.Operator { name, json } => {
-            let body = "{\"schemaVersion\":\"1\",\"status\":\"ok\",\"operator\":\"$name\",\"message\":\"Operator command requires configured store/backend runtime.\",\"nextSteps\":[{\"kind\":\"doc\",\"label\":\"Operator runbook\",\"value\":\"docs/ops/operator-runbook.md\"}]}"
-            let _ = json
-            (EXIT_OK, body)
-        }
-        Command.Setup { agent, json } => {
-            let agents: Vec<str> = match agent { .Some(a) => { let v: Vec<str> = []; v.push(a); v }, .None => setup_agents() }
-            let parts: Vec<str> = []
-            for a in agents {
-                parts.push("{\"agent\":\"$a\",\"status\":\"planned\",\"note\":\"writes local MCP config with backup/rollback; BYOK keys remain user-side\"}")
-            }
-            let joined = std.text.join(parts, ",")
-            let body = "{\"agents\":[$joined],\"note\":\"BYOK model keys remain user-side; Vessel never stores model keys.\"}"
-            let _ = json
-            (EXIT_OK, body)
-        }
-        Command.Update { json } => {
-            let body = "{\"ok\":true,\"update\":{\"mode\":\"manual\",\"message\":\"Use scripts/bootstrap-cli.sh to download and verify a pinned release artifact.\"}}"
-            let _ = json
-            (EXIT_OK, body)
-        }
+        .Help => true,
+        .Unknown { .. } => true,
+        .LibraryDependents { .. } => valid_options(args, 3, ["--version", "--cursor", "--limit"]),
+        .CompositionResolve { .. } => valid_options(args, 2, ["--manifest", "--lockfile", "--stdin", "--workspace"]),
+        .UpgradeGuide { .. } | .UpgradePlan { .. } => valid_options(args, 3, ["--from", "--to"]) && has_flag(args, "--from"),
+        .Operator { name, .. } => operator_options(args, name),
+        .Setup { .. } => valid_options(args, 1, ["--agent", "--agents", "--mode"]),
+        .Update { .. } => valid_options(args, 1, []),
     }
 }
 
-pub fn main() {
-    let (code, out) = run(["--help"])
-    let _ = code
-    let _ = out
+// Use Stage 3A defaults and validation. Never load credentials or overrides from a project's .env.
+fn configuration() -> vessel_api.ApiConfig needs { std.sys.Host } fails { vessel_api.ConfigError } {
+    let defaults = vessel_api.default_pairs()
+    let keys: Vec<str> = []
+    for pair in defaults { let (key, _) = pair; keys.push(key.clone()) }
+    let snap = config.Loader.new().with_defaults(defaults).with_env_keys(keys).finish() ?? fail vessel_api.ConfigError.Invalid { key: "config", detail: "Invalid environment" }
+    vessel_api.parse_config_snapshot(snap)?
 }
 
-test "cli run returns json for dependents" {
-    let (code, out) = run(["library", "dependents", "npm:/vercel/next.js", "--version", "15.0.0", "--json"])
-    assert code == EXIT_OK
-    assert out.contains("\"schemaVersion\":\"1\"")
-    assert out.contains("dependents")
+pub fn run(args: Vec<str>) -> (i32, str) needs { std.sys.Host, store.PgHost, store.FtsSeam, vessel_api.WorkspaceReader, std.sys.FsSys } {
+    let cmd = parse_command(args)
+    if validate(args, cmd) is .Some(err) { return err }
+    if cmd is .Unknown { .. } { return problem("invalid_request", "unknown command; run vessel help") }
+    if cmd is .Help {
+        if has_flag(args, "--json") { return (0, "{\"schemaVersion\":\"1\",\"help\":${std.json.encode(help_text())}}") }
+        return (0, help_text())
+    }
+    if cmd is .Update { return update() }
+    if cmd is .Setup { .. } { return setup(args) }
+    let cfg = configuration() catch { vessel_api.ConfigError.Invalid { key, detail } => return problem("invalid_request", "$key: $detail") }
+    if !(cmd is .CompositionResolve { .. }) {
+        if std.sys.Env.var("VESSEL_API_URL").is_some() { return remote(args) }
+        if cfg.profile == vessel_api.DeploymentProfile.Hosted {
+            return problem("forbidden", "Hosted commands require VESSEL_API_URL and a scoped API token")
+        }
+    }
+    if cfg.db_backend == vessel_api.DbBackend.Sqlite {
+        let db = store.SqliteConfig { path: cfg.sqlite_path.clone(), read_only: false }
+        let backup = db.clone()
+        provide { store.Store.Sqlite(move db), store.Backup.Sqlite(move backup) } {
+            return dispatch(args, cmd, cfg)
+        }
+    }
+    let pg = store.PgConfig { url: cfg.pg_url.clone(), schema: cfg.pg_schema.clone(), app_role: cfg.pg_app_role.clone(), migrate_url: cfg.pg_migrate_url.clone() }
+    let backup = store.PgBackupConfig.standard(pg)
+    provide { store.Store.Pg(move pg), store.Backup.Pg(move backup) } {
+        dispatch(args, cmd, cfg)
+    }
 }
 
-test "cli composition resolve missing input" {
-    let (code, out) = run(["composition", "resolve", "--json"])
-    assert code == EXIT_USAGE
-    assert out.contains("invalid_manifest")
+priv fn dispatch(args: Vec<str>, cmd: Command, cfg: vessel_api.ApiConfig) -> (i32, str) needs { store.Store, store.Backup, std.sys.Host, vessel_api.WorkspaceReader, std.sys.FsSys } {
+    match cmd {
+        .CompositionResolve { manifests, lockfiles, stdin, .. } => compose(cfg, manifests, lockfiles, stdin, flag_value(args, "--workspace")),
+        .Operator { name, .. } => operator(args, name, cfg),
+        .LibraryDependents { library_id, version, .. } => dependents(args, library_id, version),
+        .UpgradeGuide { library_id, from_version, to_version, .. } => upgrade(library_id, from_version, to_version, false),
+        .UpgradePlan { library_id, from_version, to_version, .. } => upgrade(library_id, from_version, to_version, true),
+        _ => usage(),
+    }
 }
 
-test "cli upgrade plan preview is read only" {
-    let (code, out) = run(["upgrade", "plan", "npm:/vercel/next.js", "--from", "14.0.0", "--json"])
-    assert code == EXIT_OK
-    assert out.contains("applyAvailable\":false")
+priv extern service Permissions {
+    fn mask(mode: u32) -> u32 = "umask"
 }
 
-test "cli unknown command" {
-    let (code, out) = run(["nope"])
-    assert code == EXIT_USAGE
-    assert out.contains("unknown command")
+pub fn main() -> u8 needs { std.sys.Host, store.PgHost } {
+    provide { Permissions } { let _ = Permissions.mask(63) }
+    let args = std.os.args()
+    let (code, out) = provide { store.FtsSeam, vessel_api.WorkspaceReader, std.sys.FsSys } { run(args) }
+    std.sys.Stdio.write_out("$out\n") ?? return 1
+    code.to_u8()
 }

@@ -21,12 +21,12 @@ pub enum Command {
     Unknown { name: str }
 }
 
-priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+fn has_flag(args: Vec<str>, flag: str) -> bool {
     for a in args { if a == flag { return true } }
     false
 }
 
-priv fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
+fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
     let i: u64 = 0
     while i < args.len() {
         if args[i] == flag && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
@@ -46,7 +46,7 @@ priv fn flag_values(args: Vec<str>, flag: str) -> Vec<str> {
 }
 
 pub fn parse_command(args: Vec<str>) -> Command {
-    if args.len() == 0 || has_flag(args, "--help") || has_flag(args, "-h") { return Command.Help }
+    if args.len() == 0 || args[0] == "help" || has_flag(args, "--help") || has_flag(args, "-h") { return Command.Help }
     let json = has_flag(args, "--json")
     let a0 = args[0].clone()
     if a0 == "setup" { return Command.Setup { agent: flag_value(args, "--agent"), json: json } }
@@ -73,16 +73,16 @@ pub fn parse_command(args: Vec<str>) -> Command {
 }
 
 pub fn exit_code_for_error(code: str) -> i32 {
-    if code == "invalid_manifest" || code == "invalid_id" || code == "invalid_cursor" { return EXIT_USAGE }
+    if code == "invalid_request" || code == "payload_too_large" || code == "unsupported_ecosystem" || code == "invalid_manifest" || code == "invalid_id" || code == "invalid_cursor" { return EXIT_USAGE }
     if code == "not_found" || code == "version_not_found" || code == "source_not_indexed" { return EXIT_NOT_FOUND }
-    if code == "workspace_path_denied" || code == "unauthorized" || code == "forbidden" { return EXIT_DENIED }
-    if code == "conflict" { return EXIT_CONFLICT }
-    if code == "preparing" || code == "code_search_unavailable" || code == "rate_limited" { return EXIT_UNAVAILABLE }
+    if code == "workspace_path_denied" || code == "insufficient_scope" || code == "unauthorized" || code == "forbidden" { return EXIT_DENIED }
+    if code == "conflict" || code == "queue_paused" || code == "queue_draining" { return EXIT_CONFLICT }
+    if code == "temporarily_unavailable" || code == "preparing" || code == "code_search_unavailable" || code == "rate_limited" || code == "queue_full" { return EXIT_UNAVAILABLE }
     EXIT_INTERNAL
 }
 
 pub fn help_text() -> str {
-    "vessel commands:\n  library dependents <libraryId> [--version V] [--json]\n  composition resolve [--manifest FILE] [--lockfile FILE] [--stdin] [--json]\n  upgrade guide <libraryId> --from V [--to V] [--json]\n  upgrade plan <libraryId> --from V [--to V] [--json]\n  init|migrate|backup|restore|doctor [--json]\n  job|queue|diagnostics|runtime <subcommand> [--json]\n  setup [--agent NAME] [--json]\n  update [--json]"
+    "vessel commands (all support --json and --non-interactive):\n  library dependents <libraryId> [--version V] [--cursor C] [--limit N] [--json]\n  composition resolve [--manifest FILE] [--lockfile FILE] [--stdin] [--workspace DIR] [--json]\n  upgrade guide <libraryId> --from V [--to V] [--json]\n  upgrade plan <libraryId> --from V [--to V] [--json]\n  init|doctor\n  migrate|backup [--file PATH]\n  restore [--file PATH] --confirm --quiesced --reason TEXT (stop API, worker, MCP and all writers first)\n  job list | job status --id ID | job cancel|retry --id ID --reason TEXT\n  job bulk-cancel --state queued|running [--library-id ID] [--source-kind KIND] --reason TEXT\n  queue status | queue estimate [--docs-site URL] [--profile PROFILE] [--pages N] | queue pause|resume|drain --reason TEXT\n  diagnostics status|audit\n  runtime status [--json]\n  setup [--agent NAME | --agents NAME,...] [--mode local|hosted] [--json]\n    agents: ${std.text.join(setup_agents(), ", ")}\n  update [--json]"
 }
 
 pub fn setup_agents() -> Vec<str> {

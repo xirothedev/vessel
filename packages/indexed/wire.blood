@@ -122,7 +122,7 @@ fn next_step_objects(items: Vec<str>) -> str {
     out
 }
 
-fn answer_with_library(rid: str, status: str, c: resolver.CompositionResult) -> str {
+pub fn answer_with_library(rid: str, status: str, c: resolver.CompositionResult) -> str {
     let comp = composition_body_json(c)
     let cites = citation_objects(c.citations)
     let warns = warning_objects(c.warnings)

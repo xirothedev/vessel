@@ -1,0 +1,26 @@
+namespace vessel_cli
+
+fn dependents(args: Vec<str>, target: str, version: Option<str>) -> (i32, str) needs { store.Store } {
+    let limit = std.num.parse_u64(flag_value(args, "--limit") ?? "50") ?? return usage()
+    let input = vessel_api.DependentsInput { library: target.clone(), version: version.clone(), kinds: [], cursor: flag_value(args, "--cursor"), limit }
+    let result = try { vessel_api.read_dependents(core.TenantScope.LocalOwner, input, "cli")? } catch {
+        vessel_api.DependentsError.Catalog(err) => return problem(err.code(), err.message()),
+        vessel_api.DependentsError.VersionNotFound(_) => return problem("version_not_found", "Choose an indexed version"),
+        vessel_api.DependentsError.InvalidLimit => return usage(),
+        vessel_api.DependentsError.InvalidCursor => return problem("invalid_cursor", "Restart pagination without --cursor"),
+        vessel_api.DependentsError.Unavailable { .. } => return unavailable(),
+    }
+    match result {
+        .Answer(body) => (0, body),
+        .Ambiguous(_) => problem("conflict", "Choose one canonical library ID"),
+    }
+}
+
+fn upgrade(target: str, from: str, to: Option<str>, preview: bool) -> (i32, str) needs { store.Store } {
+    let scope = core.TenantScope.LocalOwner
+    let result = try {
+        if preview { indexed.preview(scope, target, .Some(from.clone()), to, "cli")? }
+        else { indexed.guide(scope, target, from, to, "cli")? }
+    } catch { err => return problem(err.code(), err.message()) }
+    (0, result)
+}

@@ -1,0 +1,149 @@
+namespace vessel_cli
+
+// Restore is external to Store; queue and job operations own their atomic audit.
+fn audit(action: str, target: (str, str), reason: str, meta: str) -> bool needs { store.Store } {
+    let (kind, id) = target
+    let _ = store.Store.record_audit_event(core.TenantScope.LocalOwner, store.AuditInput {
+        actor: "local-owner", action: action.clone(), target_kind: kind.clone(), target_id: id.clone(), reason: reason.clone(), metadata_json: meta.clone(),
+    }) ?? return false
+    true
+}
+
+priv fn job_fields(row: store.JobRow) -> str {
+    let link = match row.retry_of { .Some(id) => "\"$id\"", .None => "null" }
+    "\"retryOf\":$link,\"id\":\"${row.id}\",\"state\":${std.json.encode(row.state)},\"attempt\":${row.attempt},\"control\":${std.json.encode(row.control_state)}"
+}
+
+priv fn bulk_cancel(args: Vec<str>, reason: str) -> (i32, str) needs { store.Store } {
+    let scope = core.TenantScope.LocalOwner
+    let state = flag_value(args, "--state") ?? return usage()
+    let source = flag_value(args, "--source-kind") ?? ""
+    let library = std.num.parse_i64(flag_value(args, "--library-id") ?? "0") ?? return usage()
+    let jobs = store.Store.list_jobs(scope) ?? return unavailable()
+    let ids: Vec<i64> = []
+    let matched: u64 = 0
+    for row in jobs {
+        if row.state != state { continue }
+        if !source.is_empty() && row.source_kind != source { continue }
+        if library != 0 && row.library_id != .Some(library) { continue }
+        matched += 1
+        if row.control_state != "cancel_requested" { ids.push(row.id) }
+    }
+    let result = if ids.is_empty() {
+        store.BulkCancelResult { affected: 0, queued_cancelled: 0, running_requested: 0 }
+    } else {
+        store.Store.bulk_cancel_jobs(scope, ids, reason, "local-owner") ?? return unavailable()
+    }
+    let cancelled = result.queued_cancelled
+    let requested = result.running_requested
+    let noop = matched - cancelled - requested
+    let fields = "\"matched\":$matched,\"cancelled\":$cancelled,\"requested\":$requested,\"noop\":$noop"
+    success(fields)
+}
+
+priv fn diagnostics() -> (i32, str) needs { store.Store } {
+    let (code, body) = doctor()
+    if code != 0 { return (code, body) }
+    let jobs = store.Store.list_jobs(core.TenantScope.LocalOwner) ?? return unavailable()
+    let counts: Map<str, u64> = Map.new()
+    let leases: u64 = 0
+    let pending: u64 = 0
+    for row in jobs {
+        let state = if ingest.job_state_from_store(row.state).is_some() { row.state.clone() } else { "unknown" }
+        let count = counts.get(state) ?? 0
+        counts.insert(state, count + 1)
+        if row.state == "running" && row.lease_owner.is_some() { leases += 1 }
+        if row.state == "running" && row.control_state == "cancel_requested" { pending += 1 }
+    }
+    let queue = vessel_api.doc_raw(body, "queue")
+    success("\"queue\":$queue,\"readiness\":$body,\"jobCounts\":${std.json.encode(counts)},\"leased\":$leases,\"cancelRequested\":$pending,\"sidecars\":{\"checked\":false}")
+}
+priv fn job_error(err: store.StoreError) -> (i32, str) {
+    let code = err.code()
+    if code == "queue_paused" || code == "queue_draining" {
+        let message = "Check vessel queue status after the delay; retry only after an operator resumes the queue"
+        return (exit_code_for_error(code), "{\"schemaVersion\":\"1\",\"ok\":false,\"error\":{\"code\":\"$code\",\"message\":\"$message\",\"retryAfterSeconds\":30}}")
+    }
+    if code == "conflict" || code == "not_found" || code == "queue_full" { return problem(code, "Check job state and queue capacity") }
+    unavailable()
+}
+
+priv fn job(args: Vec<str>, sub: str, capacity: u64) -> (i32, str) needs { store.Store } {
+    let scope = core.TenantScope.LocalOwner
+    if sub == "bulk-cancel" { return bulk_cancel(args, flag_value(args, "--reason") ?? return usage()) }
+    if sub == "list" && !has_flag(args, "--id") {
+        let jobs = store.Store.list_jobs(scope) ?? return unavailable()
+        let rows: Vec<str> = []
+        for row in jobs { rows.push("{${job_fields(row)}}") }
+        return success("\"jobs\":[${std.text.join(rows, ",")}]")
+    }
+    if sub != "status" && sub != "cancel" && sub != "retry" { return usage() }
+    let id = std.num.parse_i64(flag_value(args, "--id") ?? "") ?? return usage()
+    if id <= 0 { return usage() }
+    let found = store.Store.get_job(scope, id) ?? return unavailable()
+    let orig = found ?? return problem("not_found", "Check --id against job list")
+    if sub == "status" { return success(job_fields(orig)) }
+    let reason = flag_value(args, "--reason") ?? return usage()
+    if sub == "cancel" {
+        let result = store.Store.transition_job(scope, id, "cancel", "local-owner", reason) catch { err => return job_error(err) }
+        let queued = if result.state == "cancelled" { result.affected } else { 0 }
+        let requested = if result.state == "running" { result.affected } else { 0 }
+        let outcome = if queued > 0 { "cancelled" } else if requested > 0 { "cancel_requested" } else { "noop" }
+        let fields = "\"cancelled\":$queued,\"requested\":$requested,\"outcome\":\"$outcome\""
+        return success(fields)
+    }
+    let new_id = store.Store.retry_job(scope, id, "local-owner", reason, capacity) catch { err => return job_error(err) }
+    success("\"id\":\"$new_id\",\"retryOf\":\"$id\"")
+}
+
+fn controls(args: Vec<str>, name: str, capacity: u64) -> (i32, str) needs { store.Store } {
+    let sub = args[1].clone()
+    let scope = core.TenantScope.LocalOwner
+    if name == "job" { return job(args, sub, capacity) }
+    if name == "diagnostics" && sub == "audit" {
+        let rows = store.Store.list_audit(scope, "") ?? return unavailable()
+        let events: Vec<str> = []
+        let actions: Vec<str> = []
+        for row in rows {
+            actions.push(row.action.clone())
+            let has_reason = !row.reason.trim().is_empty()
+            events.push("{\"id\":\"${row.id}\",\"action\":${std.json.encode(row.action)},\"targetKind\":${std.json.encode(row.target_kind)},\"reasonPresent\":$has_reason,\"createdAt\":${std.json.encode(row.created_at)}}")
+        }
+        return success("\"actions\":${std.json.encode(actions)},\"events\":[${std.text.join(events, ",")}]")
+    }
+    if sub == "status" { return diagnostics() }
+    if name != "queue" { return usage() }
+    if sub == "estimate" {
+        let rows = store.Store.list_jobs(scope) ?? return unavailable()
+        let queued: u64 = 0
+        let running: u64 = 0
+        for row in rows {
+            if row.state == "queued" { queued += 1 }
+            if row.state == "running" { running += 1 }
+        }
+        let plan = estimate(args) ?? return usage()
+        return success("$plan,\"queued\":$queued,\"running\":$running")
+    }
+    let state = match sub { "pause" => "paused", "resume" => "running", "drain" => "draining", _ => return usage() }
+    let reason = flag_value(args, "--reason") ?? return usage()
+    let applied = store.Store.set_queue_control(scope, state, "local-owner", reason) ?? return unavailable()
+    success("\"queue\":${std.json.encode(applied)}")
+}
+
+fn estimate(args: Vec<str>) -> Option<str> {
+    let profile = ingest.parse_crawl_profile(flag_value(args, "--profile") ?? "default") ?? return .None
+    let cap = profile.max_pages()
+    let pages = std.num.parse_u64(flag_value(args, "--pages") ?? "$cap") ?? return .None
+    if pages == 0 || pages > cap { return .None }
+    let plan = ingest.estimate_job(profile, pages)
+    let source = "null"
+    if flag_value(args, "--docs-site") is .Some(site) {
+        let _ = ingest.validate_docs_site_url(site) ?? return .None
+        if site.contains("@") || site.contains("?") || site.contains("#") || site.contains(" ") { return .None }
+        let parts = site.split("://")
+        if parts.len() != 2 || parts[1].is_empty() || parts[1].starts_with("/") { return .None }
+        let canonical = ingest.Source.new(ingest.SourceKind.DocsSite, site).canonical
+        source = "{\"kind\":\"docs_site\",\"locator\":${std.json.encode(canonical)}}"
+    }
+    .Some("\"estimate\":{\"source\":$source,\"kind\":\"crawl\",\"profile\":\"${profile.label()}\",\"pages\":$pages,\"depth\":${plan.depth},\"pageCap\":$cap,\"hardCap\":${ingest.HARD_CAP_PAGES},\"estimatedCredits\":${plan.credits}}")
+}

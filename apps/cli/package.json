@@ -6,9 +6,10 @@
     "build": "blood build -o dist/vessel-cli"
   },
   "dependencies": {
+    "@vessel/api": "workspace:*",
     "@vessel/core": "workspace:*",
     "@vessel/resolver": "workspace:*",
-    "@vessel/search": "workspace:*",
+    "@vessel/store": "workspace:*",
     "@vessel/codemod": "workspace:*"
   }
 }
