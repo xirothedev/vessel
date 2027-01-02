@@ -112,6 +112,7 @@ test.each([
   ["workspace.blood", true, true],
   ["tsconfig.base.json", true, false],
   ["turbo.json", true, false],
+  ["scripts/generate-openapi.mjs", true, false],
   ["scripts/test-pg.sh", false, true],
   ["scripts/bench-storage.sh", false, false],
   [".github/actions/setup-bun/action.yml", true, false],

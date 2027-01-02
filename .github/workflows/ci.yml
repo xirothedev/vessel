@@ -60,6 +60,7 @@ jobs:
               - 'workspace.blood'
               - 'tsconfig.base.json'
               - 'turbo.json'
+              - 'scripts/generate-openapi.mjs'
               - '.github/workflows/ci.yml'
               - '.github/actions/setup-bun/action.yml'
               - '.github/actions/setup-blood/action.yml'
