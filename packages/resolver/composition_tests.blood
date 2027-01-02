@@ -247,7 +247,7 @@ test "contract request hosted workspace denied" {
 
 test "bun/yarn/pnpm lockfiles do not crash" {
     let l = LockfileInput { path: "yarn.lock", ecosystem: "npm", content: "react@18.3.1:\n  version \"18.3.1\"\n" }
-    let v = lockfile_versions(l.path.clone(), l.content.clone())
+    let v = lockfile_versions(l.path, l.content)
     // best-effort; no crash
     assert v.len() >= 0
 }

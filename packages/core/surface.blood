@@ -3,7 +3,7 @@ namespace core
 pub const ANSWER_SCHEMA_VERSION: str = "1"
 pub const ANSWER_SCHEMA_ID: str = "vessel.answer/v1"
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub enum ApiErrorCode {
     InvalidId
     InvalidCursor
@@ -100,13 +100,13 @@ pub fn source_pack_enabled(allowlist: Vec<str>, experimental: Vec<str>, all_expe
 
 pub fn tool_allowed(name: str, allowlist: Vec<str>, experimental: Vec<str>, all_experimental: bool) -> bool {
     if is_core_tool(name) { return true }
-    let listed = contains_str(allowlist, name.clone())
+    let listed = contains_str(allowlist, name)
     if name == "diff-code" {
         // requires source-code pack and enables/assumes it when switched on
         return listed || contains_str(experimental, "diff-code") || all_experimental || contains_str(experimental, "source-code") || contains_str(experimental, "code-tools")
     }
     if is_source_tool(name) {
-        return listed || contains_str(experimental, name.clone()) || contains_str(experimental, "source-code") || contains_str(experimental, "code-tools") || all_experimental
+        return listed || contains_str(experimental, name) || contains_str(experimental, "source-code") || contains_str(experimental, "code-tools") || all_experimental
     }
     if allowlist.len() == 0 { return is_default_tool(name) }
     listed
